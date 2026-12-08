@@ -6,6 +6,8 @@ claude-statusline.py (any system, no token). Without that file, on macOS only,
 the OAuth usage endpoint with Claude Code's own token from the macOS Keychain.
 Codex: the latest `rate_limits` that Codex writes into its session logs.
 Antigravity: the installed `agy` CLI (`agy -p /usage --output-format json`).
+CloseRouter: the whole account's spending from CloseRouter's own billing, with
+Hermes' key (closerouter.py), a different shape: {"balance": USD, "D": {...}, ...}.
 Each window: {"used": percent, "resets": unix seconds, "minutes": window length}.
 
 The Keychain source is macOS-only and is not ported to Windows or Linux: it
@@ -223,6 +225,14 @@ def antigravity():
     return parse_antigravity_usage(payload)
 
 
+def closerouter():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("closerouter", Path(__file__).with_name("closerouter.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.usage()
+
+
 def main():
     config_path = Path(__file__).with_name("limits.local.json")
     try:
@@ -231,7 +241,7 @@ def main():
             config = {}
     except (OSError, ValueError):
         config = {}
-    sources = (("claude", claude), ("codex", codex), ("antigravity", antigravity))
+    sources = (("claude", claude), ("codex", codex), ("antigravity", antigravity), ("closerouter", closerouter))
     enabled = [(name, fn) for name, fn in sources if config.get(name) is True]
     result = {"at": time.time()}
     if len(enabled) == 1:

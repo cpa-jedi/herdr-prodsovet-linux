@@ -225,6 +225,27 @@ class Status {
     if (!parts.length) return div().flex_none().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(`${label} -`);
     return h_flex().flex_none().gap(5).items_center().child(div().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(label)).children(parts);
   }
+  // CloseRouter spending for the whole account (closerouter.py): D / 7D / 30D
+  // cost, the tokens behind it on hover, then the balance.
+  spending(t, src) {
+    const usd = (v) => typeof v !== "number" ? "-" : v > 0 && v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`;
+    const count = (v) => v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}k` : `${v ?? 0}`;
+    if (!src || src.error || !src.D) return div().flex_none().text_color(t.dim).tooltip(`CloseRouter: ${src?.error ?? "-"}`).child("CR -");
+    const periods = ["D", "7D", "30D"];
+    const tip = ["CloseRouter", ...periods.map((p) => {
+      const w = src[p];
+      return `${p}  ${usd(w.cost)}  in ${count(w.prompt_tokens)} · out ${count(w.completion_tokens)} · cache ${count(w.cache_read_tokens)} · ${w.requests} req`;
+    })].join("\n");
+    return h_flex().flex_none().gap(5).items_center()
+      .child(h_flex().flex_none().gap(5).items_center().tooltip(tip)
+        .child(div().text_color(t.dim).child("CR"))
+        .children(periods.map((p) => h_flex().flex_none().gap(3)
+          .child(div().text_color(t.dim).child(p))
+          .child(div().text_color(src[p].cost > 0 ? t.foreground : t.muted).child(usd(src[p].cost))))))
+      .when(typeof src.balance === "number", (el) => el.child(h_flex().flex_none().gap(3).tooltip(L("CloseRouter balance", "Баланс CloseRouter"))
+        .child(div().text_color(t.dim).child("BAL"))
+        .child(div().text_color(src.balance < 1 ? t.blocked : t.foreground).child(usd(src.balance)))));
+  }
   // EN / RU: the whole ProdAdvice interface follows shared("ui.lang").
   language(t) {
     const option = (code) => div().id(`lang-${code}`).flex_none().px(3).cursor_pointer()
@@ -274,6 +295,7 @@ class Status {
       .when(Boolean(this.limits?.claude), el => el.child(this.limit(t, "CLAUDE", this.limits.claude)))
       .when(Boolean(this.limits?.codex), el => el.child(this.limit(t, "CODEX", this.limits.codex)))
       .when(Boolean(this.limits?.antigravity), el => el.child(this.limit(t, "AGY", this.limits.antigravity, "Antigravity")))
+      .when(Boolean(this.limits?.closerouter), el => el.child(this.spending(t, this.limits.closerouter)))
       .child(div().flex_1().min_w(0))
       .child(this.language(t))
       .child(div().id("palette").flex_none().text_color(t.dim).hover((s) => s.text_color(t.foreground))
