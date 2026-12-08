@@ -6,6 +6,10 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+## 0.7.0-linux.1 (2026-12-08)
+
+First release of the Linux edition (cpa-jedi/herdr-prodsovet-linux), based on v0.7.0.
+
 - Status bar: CloseRouter spending for Hermes Agent users (opt-in `"closerouter": true`): the account's charged
   cost for today (D), 7 and 30 days (7D, 30D) and the balance, from CloseRouter's own billing with Hermes' key;
   tokens per period on hover.

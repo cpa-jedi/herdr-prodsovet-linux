@@ -1,7 +1,9 @@
 # Development and releases
 
-Repository: https://github.com/Dan4eck/herdr-prodsovet (public). Description:
-"ProdAdvice: workspace-aware files, editor tabs, search and animated agents for Herdr. macOS and Windows."
+Repository: https://github.com/cpa-jedi/herdr-prodsovet-linux (public), the Linux
+edition of https://github.com/Dan4eck/herdr-prodsovet. Description:
+"ProdAdvice for Herdr, Linux edition: files, editor tabs, search and animated agents. Linux, macOS, Windows."
+Releases are tagged `v<upstream>-linux.<n>` (for example v0.7.0-linux.1).
 
 ## Day to day
 

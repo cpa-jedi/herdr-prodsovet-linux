@@ -2,6 +2,13 @@
 
 English · [Русский](README.ru.md)
 
+> **Linux edition.** This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prodsovet-linux),
+> an independent edition of [ProdAdvice / herdr-prodsovet](https://github.com/Dan4eck/herdr-prodsovet) by Dan4eck.
+> It adds Linux as a third platform, Claude limits through Claude Code's own status line (no token),
+> commit subjects through Claude Code when Codex is absent, CloseRouter spending in the status bar for
+> Hermes users, and personal sizes in `appearance.local.json` that survive updates. macOS and Windows code
+> paths are kept. Not affiliated with or endorsed by the original author; report issues here, not upstream.
+
 **Every agent, under its project.**
 
 A layout for the [Herdr](https://github.com/herdrdev/herdr-app) desktop app: projects,
@@ -18,8 +25,8 @@ clipboard program (`xclip` or `xsel` on X11, `wl-clipboard` on Wayland), `gio` a
 `xdg-open`. Give this to your agent:
 
 ```text
-Install the Herdr layout PA-Advanced from https://github.com/Dan4eck/herdr-prodsovet
-at tag v0.7.0. Clone that tag, read ACCESS.md and tell me what the mods run and read.
+Install the Herdr layout PA-Advanced from https://github.com/cpa-jedi/herdr-prodsovet-linux
+at tag v0.7.0-linux.1. Clone that tag, read ACCESS.md and tell me what the mods run and read.
 Run `python3 install.py` on macOS and Linux or `py install.py` on Windows (a dry run,
 it writes nothing) and show me the plan. After I agree, run it again with --apply, without
 --with-limits. If a name or a key is already taken, stop and ask me. Then run
@@ -37,9 +44,9 @@ the thumbnails, the keys and the update receipt.
 macOS:
 
 ```sh
-git clone https://github.com/Dan4eck/herdr-prodsovet
-cd herdr-prodsovet
-git checkout v0.7.0
+git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
+cd herdr-prodsovet-linux
+git checkout v0.7.0-linux.1
 python3 install.py           # the plan; writes nothing
 python3 install.py --apply
 herdr-app do layout.switch --name PA-Advanced
@@ -49,24 +56,24 @@ Windows 10/11 x64, in PowerShell, with [Python 3](https://www.python.org/downloa
 
 ```powershell
 winget install BurntSushi.ripgrep.MSVC   # if rg is missing; then restart Herdr
-git clone https://github.com/Dan4eck/herdr-prodsovet
-cd herdr-prodsovet
-git checkout v0.7.0
+git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
+cd herdr-prodsovet-linux
+git checkout v0.7.0-linux.1
 py install.py --apply
 herdr-app do layout.switch --name PA-Advanced
 ```
 
 The Windows port has been there since v0.5.0, but v0.7.0 itself was not run natively on
-Windows. Reports are welcome in [Issues](https://github.com/Dan4eck/herdr-prodsovet/issues).
+Windows. Reports are welcome in [Issues](https://github.com/cpa-jedi/herdr-prodsovet-linux/issues).
 
-Linux, from the first release after v0.7.0 (on Debian, Ubuntu and Mint; other systems
+Linux (on Debian, Ubuntu and Mint; other systems
 need the same programs from their own packages):
 
 ```sh
 sudo apt install git ripgrep xclip   # wl-clipboard instead of xclip on Wayland
-git clone https://github.com/Dan4eck/herdr-prodsovet
-cd herdr-prodsovet
-git checkout vX.Y.Z                  # the release tag
+git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
+cd herdr-prodsovet-linux
+git checkout v0.7.0-linux.1                  # the release tag
 python3 install.py --apply
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -143,12 +150,12 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 
 ## Update and remove
 
-Update, from the clone (`py` instead of `python3` on Windows). `v0.7.0` is an example,
+Update, from the clone (`py` instead of `python3` on Windows). `v0.7.0-linux.1` is an example,
 use the tag of the release you want:
 
 ```sh
 git fetch --tags
-git checkout v0.7.0
+git checkout v0.7.0-linux.1
 python3 install.py --update          # the plan
 python3 install.py --update --apply
 ```

@@ -1,6 +1,15 @@
 ProdAdvice
 Copyright 2026 ProdAdvice contributors.
 
+herdr-prodsovet-linux (https://github.com/cpa-jedi/herdr-prodsovet-linux)
+Modified in 2026 by cpa-jedi from ProdAdvice / herdr-prodsovet v0.7.0
+(https://github.com/Dan4eck/herdr-prodsovet), Apache License 2.0.
+Changes: Linux platform support across the mods, installer and keys; Claude
+limits through Claude Code's status line; Claude Code commit subjects;
+CloseRouter spending in the status bar; personal appearance.local.json.
+The changed files are listed in this repository's Git history and CHANGELOG.md.
+This edition is not affiliated with or endorsed by the original author.
+
 This distribution includes modified interface code derived from Herdr App:
 https://github.com/herdrdev/herdr-app
 Herdr App contributors, Apache License 2.0 (see LICENSE).

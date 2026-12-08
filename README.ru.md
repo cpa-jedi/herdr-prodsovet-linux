@@ -2,6 +2,13 @@
 
 [English](README.md) · Русский
 
+> **Linux-редакция.** Это [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prodsovet-linux),
+> самостоятельная редакция [ProdAdvice / herdr-prodsovet](https://github.com/Dan4eck/herdr-prodsovet) от Dan4eck.
+> Добавлены: Linux как третья платформа, лимиты Claude через строку состояния самого Claude Code (без токена),
+> подсказки коммитов через Claude Code, если нет Codex, траты CloseRouter в строке состояния для пользователей
+> Hermes и личные размеры в `appearance.local.json`, которые переживают обновления. Код для macOS и Windows
+> сохранён. Автор оригинала к этой редакции отношения не имеет; об ошибках пишите сюда, а не ему.
+
 **Every agent, under its project.** Каждый агент - при своём проекте.
 
 Оформление для [Herdr](https://github.com/herdrdev/herdr-app) на macOS,
@@ -17,9 +24,9 @@ Windows и Linux: проекты и сессии агентов в одной б
 хотя бы раз; v0.7.0 проверен с App 0.1.18 и Core 0.1.22), `python3` и `rg` (`brew install ripgrep`).
 
 ```sh
-git clone https://github.com/Dan4eck/herdr-prodsovet
-cd herdr-prodsovet
-git checkout v0.7.0                  # последний релиз, см. Releases
+git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
+cd herdr-prodsovet-linux
+git checkout v0.7.0-linux.1                  # последний релиз, см. Releases
 python3 install.py --apply           # или --apply --with-limits, см. ниже
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -49,9 +56,9 @@ PowerShell:
 
 ```powershell
 winget install BurntSushi.ripgrep.MSVC   # если rg ещё нет; затем перезапустите Herdr
-git clone https://github.com/Dan4eck/herdr-prodsovet
-cd herdr-prodsovet
-git checkout v0.7.0                      # последний релиз
+git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
+cd herdr-prodsovet-linux
+git checkout v0.7.0-linux.1                      # последний релиз
 py install.py --apply                    # или --apply --with-limits (Codex и Antigravity)
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -70,7 +77,7 @@ herdr-app do layout.switch --name PA-Advanced
 
 ### Linux
 
-Linux поддерживается с первого релиза после v0.7.0. Проверено на Linux Mint 22.3
+Linux поддерживается в этой редакции. Проверено на Linux Mint 22.3
 (Cinnamon, X11) с Herdr App 0.1.20 и Core 0.1.23; Wayland, GNOME и KDE не
 запускались.
 
@@ -80,9 +87,9 @@ Linux поддерживается с первого релиза после v0.
 
 ```sh
 sudo apt install git ripgrep xclip   # на Wayland wl-clipboard вместо xclip
-git clone https://github.com/Dan4eck/herdr-prodsovet
-cd herdr-prodsovet
-git checkout vX.Y.Z                  # тег релиза
+git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
+cd herdr-prodsovet-linux
+git checkout v0.7.0-linux.1                  # тег релиза
 python3 install.py --apply           # или --apply --with-limits
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -107,7 +114,7 @@ herdr-app do layout.switch --name PA-Advanced
 
 ```sh
 git fetch --tags
-git checkout v0.7.0                  # номер нового релиза
+git checkout v0.7.0-linux.1                  # номер нового релиза
 python3 install.py --update --apply
 ```
 
