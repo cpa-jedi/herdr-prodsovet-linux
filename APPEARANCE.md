@@ -61,6 +61,26 @@ Each profile owns all values, with no inheritance from the other. Keep the
 profile names and layout filenames aligned. Generated `appearance.js` files
 must not be edited directly; regeneration replaces them.
 
+## Personal sizes that survive updates
+
+Editing `appearance_profiles.json`, a layout or a theme in the installed home
+changes package files, and the next `install.py --update` stops at them. Put
+personal values in `appearance.local.json` in the Herdr home instead:
+
+```json
+{"PA-Advanced": {"text": {"status": {"body": 13}}, "blocks": {"status": 26}}}
+```
+
+Each profile part is laid over that profile and may hold only fields the
+profile already has (`text`, `metrics`, `fonts`, colors…); a typo or a wrong
+type is refused with its path. `blocks` sets the height or width in px of a
+layout block by its `id` (here the status strip; larger text needs a taller
+row). Run `python3 ~/.config/herdr-app/sync_appearance.py` after editing it.
+The installer applies the file again after every install and update, and
+`sync_appearance.py` records the files it regenerates in the install receipt,
+so an update does not take them for hand edits. Delete the file and run the
+script again to return to the package look.
+
 ## Layout and host boundaries
 
 For panel widths, padding and overall arrangement, edit the corresponding

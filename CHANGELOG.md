@@ -9,6 +9,8 @@ committed; the release moves it under the new version.
 - Status bar: CloseRouter spending for Hermes Agent users (opt-in `"closerouter": true`): the account's charged
   cost for today (D), 7 and 30 days (7D, 30D) and the balance, from CloseRouter's own billing with Hermes' key;
   tokens per period on hover.
+- Personal appearance in `appearance.local.json` (for example a larger status strip: text size and row height),
+  laid over a profile, applied again after every install and update and not counted as a hand edit.
 - Linux support, tested on Linux Mint 22.3 (Cinnamon, X11) with Herdr App 0.1.20. The installer accepts Linux,
   names missing programs and merges `keys.linux.json` (the Windows keys without `Ctrl+T`, which shells and fzf use).
   Clipboard through `wl-clipboard`, `xclip` or `xsel`; files open with `xdg-open` and show in the file manager
