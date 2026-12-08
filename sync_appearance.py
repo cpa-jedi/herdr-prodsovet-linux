@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
-"""Compile independent appearance profiles into native themes/layouts and mod helpers."""
+"""Compile independent appearance profiles into native themes/layouts and mod helpers.
+
+Personal sizes and colors go in appearance.local.json in the Herdr home, never
+in the package's files: {"PA-Advanced": {"text": {"status": {"body": 13}},
+"blocks": {"status": 26}}}. Each profile part is laid over that profile (only
+fields the profile already has); "blocks" sets the height or width in px of a
+layout block by its id. The installer re-applies the file after every install
+and update, and this script records what it wrote in the install receipt, so
+an update does not take these generated files for hand edits."""
 import argparse
 import copy
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -146,9 +155,70 @@ def validate(config):
     return profiles
 
 
+LOCAL = 'appearance.local.json'
+RECEIPT = '.herdr-prodsovet-install.json'
+
+
+def overlay(base, extra, where):
+    """`extra` laid over `base`: only keys `base` has, values of the same kind."""
+    if not isinstance(extra, dict):
+        raise ValueError(f'{LOCAL}: {where} must be an object')
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    out = copy.deepcopy(base)
+    for key, value in extra.items():
+        if key not in base:
+            raise ValueError(f'{LOCAL}: unknown field {where}.{key}')
+        if isinstance(base[key], dict):
+            out[key] = overlay(base[key], value, f'{where}.{key}')
+        elif type(value) is type(base[key]) or number(value) and number(base[key]):
+            out[key] = value
+        else:
+            raise ValueError(f'{LOCAL}: {where}.{key} has the wrong type')
+    return out
+
+
+def personal(home):
+    """(profile overlays, {profile: {block id: px}}) from appearance.local.json; empty without it."""
+    path = Path(home) / LOCAL
+    if not path.exists():
+        return {}, {}
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError(f'{LOCAL}: expected an object of profiles')
+    overlays, blocks = {}, {}
+    for name, part in data.items():
+        if not isinstance(part, dict):
+            raise ValueError(f'{LOCAL}: {name} must be an object')
+        part = dict(part)
+        sizes = part.pop('blocks', {})
+        if not isinstance(sizes, dict) or any(not isinstance(v, (int, float)) or isinstance(v, bool) or not 8 <= v <= 2000 for v in sizes.values()):
+            raise ValueError(f'{LOCAL}: {name}.blocks maps block ids to px from 8 to 2000')
+        overlays[name], blocks[name] = part, sizes
+    return overlays, blocks
+
+
+def resize(node, sizes, found):
+    """Sets size.px of each block whose id is in `sizes`."""
+    if isinstance(node, dict):
+        if node.get('id') in sizes and isinstance(node.get('size'), dict):
+            node['size'] = {'px': sizes[node['id']]}
+            found.add(node['id'])
+        for value in node.values():
+            resize(value, sizes, found)
+    elif isinstance(node, list):
+        for value in node:
+            resize(value, sizes, found)
+
+
 def plan(home, config_path=None):
     home = Path(home).resolve()
-    profiles = validate(json.loads(Path(config_path or ROOT / 'appearance_profiles.json').read_text(encoding='utf-8')))
+    config = json.loads(Path(config_path or ROOT / 'appearance_profiles.json').read_text(encoding='utf-8'))
+    overlays, blocks = personal(home)
+    for name, part in overlays.items():
+        if name not in config.get('profiles', {}):
+            raise ValueError(f'{LOCAL}: unknown profile {name}')
+        config['profiles'][name] = overlay(config['profiles'][name], part, name)
+    profiles = validate(config)
     result = {}
     helper = generated(profiles)
     for mod in MODS:
@@ -162,6 +232,11 @@ def plan(home, config_path=None):
         layout = json.loads(path.read_text(encoding='utf-8')) if path.exists() else copy.deepcopy(base)
         layout.update(ui_font=p['fonts']['ui'], font=p['fonts']['terminal'], font_size=p['fonts']['terminalSize'],
                       theme={'light': p['lightTheme'], 'dark': p['darkThemeName']}, preview=p['preview'])
+        if blocks.get(name):
+            found = set()
+            resize(layout, blocks[name], found)
+            if set(blocks[name]) - found:
+                raise ValueError(f'{LOCAL}: {name} has no sized block ' + ', '.join(sorted(set(blocks[name]) - found)))
         result[path] = json.dumps(layout, ensure_ascii=False, indent=2) + '\n'
         result[home / 'themes' / (p['darkThemeName'] + '.json')] = json.dumps(p['darkTheme'], indent=2) + '\n'
         if p.get('lightPalette') is not None:
@@ -171,6 +246,41 @@ def plan(home, config_path=None):
     keys.setdefault('layout:PA-Advanced', copy.deepcopy(keys['layout:PA-Light']))
     result[keys_path] = json.dumps(keys, ensure_ascii=False, indent=2) + '\n'
     return result
+
+
+def record(home, written):
+    """In an installed home, the receipt keeps the digest of each package file
+    this script rewrote, so the installer's update sees no hand edit there."""
+    path = Path(home).resolve() / RECEIPT
+    if not path.exists():
+        return
+    receipt = json.loads(path.read_text(encoding='utf-8'))
+    files = receipt.get('files', {})
+    root = Path(home).resolve()
+    touched = False
+    for p in written:
+        name = p.relative_to(root).as_posix()
+        # Layouts keep the package's digest: Herdr writes window state into
+        # them and the installer already treats them as live files.
+        if name in files and not (name.startswith('layouts/') and name.endswith('.json')):
+            files[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+            touched = True
+    if touched:
+        temp = path.with_name(path.name + '.appearance-tmp')
+        temp.write_text(json.dumps(receipt, indent=2), encoding='utf-8')
+        temp.replace(path)
+
+
+def apply(home, config_path=None):
+    """Writes the planned files that differ; returns them."""
+    changes = [(p, text) for p, text in plan(home, config_path).items() if not p.exists() or p.read_text(encoding='utf-8') != text]
+    for p, text in changes:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        temp = p.with_name(p.name + '.appearance-tmp')
+        with temp.open('x', encoding='utf-8', newline='\n') as f: f.write(text)
+        temp.replace(p)
+    record(home, [p for p, _ in changes])
+    return [p for p, _ in changes]
 
 
 def main():
@@ -186,12 +296,8 @@ def main():
         return
     # Everything is validated/planned before writing. Never switch the active
     # layout or overwrite unrelated state; the selected profile remains in place.
-    for p, text in changes:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        temp = p.with_name(p.name + '.appearance-tmp')
-        with temp.open('x', encoding='utf-8', newline='\n') as f: f.write(text)
-        temp.replace(p)
-    print(f'Synchronized {len(changes)} files. Active layout unchanged.')
+    written = apply(args.home)
+    print(f'Synchronized {len(written)} files. Active layout unchanged.')
 
 
 if __name__ == '__main__':

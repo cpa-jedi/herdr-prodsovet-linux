@@ -33,6 +33,23 @@ def live(name):
 GENERATED = 'mods/file-tab/app-icons'
 
 
+def personal_appearance(home):
+    """Re-applies appearance.local.json (personal sizes and colors) over the
+    files just installed; sync_appearance records them in the receipt."""
+    if not (home / 'appearance.local.json').exists():
+        return
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('sync_appearance', ROOT / 'sync_appearance.py')
+    sync = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync)
+    try:
+        written = sync.apply(home, home / 'appearance_profiles.json')
+    except (ValueError, OSError) as error:
+        print(f'Personal appearance not applied, the package look is in place: {error}')
+        return
+    print(f'Personal appearance (appearance.local.json) applied: {len(written)} files.')
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -157,6 +174,7 @@ def install(home, apply=False, skip_conflicts=False, with_limits=False):
                 except OSError: break
                 parent = parent.parent
         raise
+    personal_appearance(home)
     print(f'Installed. Check all five mods, then switch to layout {MANIFEST["layout"]}. Layout was not activated.')
     print('  ' + switch_command(MANIFEST['layout']))
 
@@ -258,6 +276,7 @@ def update(home, apply=False, skip_conflicts=False):
             try: parent.rmdir()
             except OSError: break
             parent = parent.parent
+    personal_appearance(home)
     print(f'Updated. Check all five mods. Layouts are now {" and ".join(MANIFEST["layouts"])}.')
     try:
         current = json.loads((home / 'shared.json').read_text(encoding='utf-8')).get('layout')
