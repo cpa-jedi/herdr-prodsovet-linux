@@ -1,5 +1,26 @@
 # Validation record
 
+## Unreleased: Agent roles (2026-12-09)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py` passed: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 11 Node
+  suites, including `test_roles.mjs` (12 tests) and `test_projects.mjs` (52 tests).
+- `test_roles.mjs` covers the 3 project-key states (`undefined` / role / `null`), 4-step card click cycle, `defaults`
+  inheritance, `HOME` rejection before Git, real temporary Git repositories with symlink, linked worktree, and separate
+  `--git-dir`, Windows case/separator and `.git` normalization, generic program key fallback to `app` (and refusal
+  without `app`), CAS conflict replay between two editors including deletions and same-key last-saved-wins,
+  corrupt/newer-version file preservation, `roles-rules.md` generation and CAS maintenance, and 2 s focus refresh
+  throttling.
+- `test_projects.mjs` covers the `SESSIONS` role badge (shown only in `SESSIONS`, 4-state cycle, isolation of
+  `mouse_down`/`mouse_up`/`click` from row focus and drag while normal clicks and drags work, exclusion of `HOME`,
+  remote cards even with matching local paths, and generic keys without `app`), and `OPEN PROJECT` (`01..04` order,
+  CAS save before `space.new`/`space.select`, keeping the dialog open with draft on write error or `HOME` project draft,
+  and skipping saves on remote machines).
+- Not checked live: interactive clicks in the Herdr GUI window, `herdr-app check` after installation, global agent
+  instruction files (excluded from this phase), live agents re-reading `roles.json` / `roles-rules.md`, remote
+  machines, macOS, and Windows.
+
 ## Unreleased: ARCHIVE tab (2026-12-09)
 
 On the same machine (Linux Mint 22.3, Herdr App 0.1.20, Core 0.1.23).

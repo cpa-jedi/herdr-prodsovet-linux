@@ -98,6 +98,24 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Remote machines have no session ID lookup, so **Resume** starts the agent afresh there.
 - Verified with automated tests and live core/resolver probes on Linux Mint 22.3; live clicks on the ARCHIVE tab in the Herdr window, live core-crash recovery, remote machines, macOS, and Windows were not tested live yet (see [VALIDATION.md](VALIDATION.md)).
 
+## Agent roles (`roles.json`)
+
+**What it does**
+
+- Lets you assign each agent type (`claude`, `agy`, `hermes`, `codex`, and other specific keys or generic keys with OSC 7501 `app`) a role — **Orchestrator** (`orchestrator`), **Helper** (`helper`), or unassigned — globally in `defaults` and per project in `projects`.
+- Stores roles in `~/.config/herdr-app/data/prodsovet/roles.json` and maintains `~/.config/herdr-app/data/prodsovet/roles-rules.md` beside it (under `$HERDR_APP_HOME`), both written atomically with compare-and-swap and a key-level operation queue (re-reading on dialog open, window focus throttled to 2 s, and before writes; corrupt or newer-version files are left untouched and surfaced as an error).
+- Adds section `03 ROLES` before `04 FOLDER` in the **OPEN PROJECT** dialog (hidden for remote machines; saves via CAS before `space.new` / `space.select` and rejects project-scoped overrides for `HOME`), and adds a compact role badge on local **SESSIONS** cards that cycles `inherit default -> orchestrator -> helper -> disabled in project (null) -> inherit default` without focusing or dragging the row.
+
+**How to enable / configure**
+
+- Built into `PA-Advanced` (`prodsovet` mod); requires Herdr `readTextFile` and `writeTextFile`.
+- Global agent instructions (`CLAUDE.md`, `GEMINI.md`, `SOUL.md`, `AGENTS.md`) are not modified by the package or installer; reference `roles-rules.md` and `roles.json` separately if desired.
+
+**Limitations**
+
+- Project overrides apply to local folders only; `HOME` (`~`) and remote machines use defaults only (or remain read-only on cards).
+- Verified with unit and mocked-host UI tests (`test_roles.mjs`, `test_projects.mjs`, `verify.py`); live Herdr window clicks, live agent re-reads, remote machines, macOS, and Windows were not tested live here.
+
 ## Planned
 
 Future improvements will be added here.
