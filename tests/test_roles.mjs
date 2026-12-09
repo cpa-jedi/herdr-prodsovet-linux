@@ -176,9 +176,19 @@ try {
     assert.equal(M.normalizeAgentType({ program: { key: 'agent' }, app: 'agent' }), null);
     assert.equal(M.normalizeAgentType({ program: { key: 'program' }, app: 'bad app!' }), null);
     assert.equal(M.normalizeAgentType(null, null), null);
+    // Prototype property names (e.g. "constructor") are safe specific keys and survive save -> parse -> resolve
+    assert.equal(M.normalizeAgentType('constructor'), 'constructor');
+    const protoData = M.applyOperations(M.emptyRoles(), [
+      { scope: 'default', agentType: 'constructor', value: 'orchestrator' },
+      { scope: 'project', projectKey: '/work/proto', agentType: 'constructor', value: 'helper' },
+    ]);
+    const protoParsed = M.parseRoles(M.serializeRoles(protoData));
+    assert.equal(protoParsed.status, 'ok');
+    assert.equal(M.resolveRole(protoParsed.data, 'constructor', '/work/other').role, 'orchestrator');
+    assert.equal(M.resolveRole(protoParsed.data, 'constructor', '/work/proto').role, 'helper');
   });
 
-  await test('parseRoles rejects corrupt JSON, invalid roles, bad shapes, and newer versions', () => {
+  await test('parseRoles rejects corrupt JSON, invalid roles, bad shapes, relative/duplicate keys, and newer versions', () => {
     assert.equal(M.parseRoles(null).status, 'empty');
     assert.equal(M.parseRoles('').status, 'corrupt');
     assert.equal(M.parseRoles('{').status, 'corrupt');
@@ -189,9 +199,15 @@ try {
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, defaults: { claude: null } })).status, 'corrupt');
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, projects: { '/x': 'bad' } })).status, 'corrupt');
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, projects: { '/x': { claude: 'boss' } } })).status, 'corrupt');
+    // Relative project key and duplicate normalized keys are rejected as corrupt
+    assert.equal(M.parseRoles(JSON.stringify({ version: 1, projects: { 'rel/path': { claude: 'helper' } } })).status, 'corrupt');
+    assert.equal(M.parseRoles(JSON.stringify({ version: 1, projects: { '/work/app': { claude: 'helper' }, '/work/app/': { agy: 'helper' } } })).status, 'corrupt');
+    assert.equal(M.parseRoles(JSON.stringify({ version: 1, defaults: { claude: 'helper', 'claude-code': 'orchestrator' } })).status, 'corrupt');
+    assert.equal(M.projectKey({ cwd: '/work/app', home: null, meta: { kind: 'folder', cwd: '/work/app' } }), null);
+    assert.equal(M.projectKey({ cwd: 'rel/app', home: '/home/dev', meta: { kind: 'folder', cwd: 'rel/app' } }), null);
   });
 
-  await test('roles-rules.md includes required reread sentence, examples, null rule, and stays compact', () => {
+  await test('roles-rules.md includes required reread sentence, HOME-after-Git, Git error vs non-Git, unconditional helper, and stays compact', () => {
     const md = M.renderRulesMarkdown({ dataDir: '/tmp/custom-herdr/data/prodsovet' });
     assert.ok(md.includes('перечитай roles.json и этот файл перед каждой новой задачей'));
     assert.ok(md.includes('/tmp/custom-herdr/data/prodsovet/roles.json'));
@@ -199,6 +215,10 @@ try {
     assert.ok(md.includes('worktree'));
     assert.ok(md.includes('git-dir'));
     assert.ok(md.includes('null'));
+    assert.ok(md.includes('проверь повторно'));
+    assert.ok(md.includes('not a git repository'));
+    assert.ok(md.includes('Не делает `git push` и не запускает других агентов.'));
+    assert.ok(!md.includes('без явного задания'));
     assert.ok(M.byteLength(md) < 16384);
   });
 
@@ -264,18 +284,48 @@ try {
       return m;
     };
     const pending = [];
-    const envCx = {
-      notify: () => { notifyCount++; },
-      spawn: fn => { const p = fn(envCx); pending.push(p); return p; },
-      get notifies() { return notifyCount; },
+    const timers = [];
+    const makeAsyncCx = () => {
+      const acx = {
+        notify: () => { notifyCount++; },
+        timer: {
+          every: (ms, fn) => { timers.push({ ms, fn, acx }); return { cancel() {}, is_done: () => false }; },
+          after: (ms, fn) => { timers.push({ ms, fn, acx }); return { cancel() {}, is_done: () => false }; },
+        },
+        spawn: fn => {
+          let done = false;
+          const p = Promise.resolve().then(() => fn(makeAsyncCx())).finally(() => { done = true; });
+          pending.push(p);
+          // Host Task has no `.then` method
+          return { cancel() {}, is_done: () => done };
+        },
+      };
+      return acx;
     };
+    const makeSyncCx = () => {
+      let expired = false;
+      return {
+        notify: () => { if (expired) throw new Error('Sync Context used after return'); notifyCount++; },
+        spawn: fn => {
+          let done = false;
+          const p = Promise.resolve().then(() => fn(makeAsyncCx())).finally(() => { done = true; });
+          pending.push(p);
+          return { cancel() {}, is_done: () => done };
+        },
+        expire: () => { expired = true; },
+      };
+    };
+    const envCx = makeAsyncCx();
     return {
       disk,
       host,
+      timers,
       advance: ms => { now += ms; },
       setReadHook: fn => { readHook = fn; },
       setWriteHook: fn => { writeHook = fn; },
       cx: envCx,
+      makeSyncCx,
+      makeAsyncCx,
       async flush() { while (pending.length) await Promise.all(pending.splice(0)); },
       async loadRoles() {
         const mod = await load(path.join(root, 'mods/prodsovet/roles.js'));
@@ -434,7 +484,7 @@ try {
     const svc = new RolesService();
 
     await svc.refresh(env.cx, { force: true });
-    await new Promise(r => setTimeout(r, 10));
+    await env.flush();
     const rulesText = env.disk.get(rulesPath);
     assert.ok(rulesText && rulesText.includes('перечитай roles.json и этот файл перед каждой новой задачей'));
     // Second ensureRulesFile is a no-op
@@ -445,13 +495,154 @@ try {
     env.disk.set(rolesPath, updated);
     env.advance(1000);
     svc.refreshOnFocus(env.cx);
-    await new Promise(r => setTimeout(r, 10));
+    await env.flush();
     assert.equal(svc.data.defaults.hermes, undefined);
 
     env.advance(1500);
     svc.refreshOnFocus(env.cx);
-    await new Promise(r => setTimeout(r, 10));
+    await env.flush();
     assert.equal(svc.data.defaults.hermes, 'orchestrator');
+  });
+
+  await test('host-faithful spawn/AsyncContext: refresh waits for read, never uses expired sync cx, and delayed read does not overwrite newer commit', async () => {
+    const appDir = path.join(temp, 'race-app');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const initial = M.serializeRoles({ version: 1, defaults: { claude: 'helper' }, projects: {} });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+
+    // 1) Sync cx expired immediately after calling refresh()
+    const syncCx = env.makeSyncCx();
+    const refreshP = svc.refresh(syncCx, { force: true });
+    syncCx.expire();
+    await refreshP;
+    assert.equal(svc.loaded, true);
+    assert.equal(svc.data.defaults.claude, 'helper');
+
+    // 2) Delayed read starts before commit, finishes after commit -> stale read is discarded
+    let releaseRead;
+    env.setReadHook(async (p) => {
+      if (p === rolesPath && !releaseRead) {
+        await new Promise(r => { releaseRead = r; });
+      }
+    });
+    env.advance(5000);
+    const slowRefresh = svc.refresh(env.makeSyncCx(), { force: true });
+    // Wait a tick so slowRefresh is paused inside readTextFile
+    await new Promise(r => setTimeout(r, 10));
+    env.setReadHook(null);
+    await svc.commit([{ scope: 'default', agentType: 'claude', value: 'orchestrator' }], env.makeAsyncCx());
+    const committedAt = svc.lastLoadedAt;
+    env.advance(500);
+    releaseRead();
+    await slowRefresh;
+    assert.equal(svc.data.defaults.claude, 'orchestrator');
+    assert.equal(svc.lastLoadedAt, committedAt);
+  });
+
+  await test('rapid clicks compute cycle from fresh queue state, handle external edits, and notify outside CAS try', async () => {
+    const appDir = path.join(temp, 'rapid-app');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const initial = M.serializeRoles({ version: 1, defaults: { claude: 'helper' }, projects: {} });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+    await svc.refresh(env.cx, { force: true });
+
+    // Pause first writeTextFile so two clicks queue before first CAS finishes
+    let releaseWrite;
+    let paused = false;
+    env.setWriteHook(async (p) => {
+      if (p === rolesPath && !paused) {
+        paused = true;
+        await new Promise(r => { releaseWrite = r; });
+      }
+    });
+    const click1 = svc.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx());
+    const click2 = svc.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx());
+    await new Promise(r => setTimeout(r, 10));
+    releaseWrite();
+    await Promise.all([click1, click2]);
+    // Click 1: undefined -> orchestrator; Click 2: orchestrator -> helper
+    assert.equal(svc.data.projects['/work/p1'].claude, 'helper');
+
+    // External editor changes state to null -> next click sees null and deletes key (back to inherit default)
+    env.disk.set(rolesPath, M.serializeRoles({ version: 1, defaults: { claude: 'helper' }, projects: { '/work/p1': { claude: null } } }));
+    await svc.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx());
+    assert.equal(svc.data.projects['/work/p1'], undefined);
+
+    // Dead subscriber throwing on notify() does not trigger CAS retry or fail commit
+    const deadSub = { notify() { throw new Error('view closed'); } };
+    svc.register(deadSub);
+    let writeCount = 0;
+    env.setWriteHook(async p => { if (p === rolesPath) writeCount++; });
+    await svc.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx());
+    assert.equal(writeCount, 1);
+    assert.equal(svc.subscribers.has(deadSub), false);
+    assert.equal(svc.data.projects['/work/p1'].claude, 'orchestrator');
+  });
+
+  await test('HOME subfolder in git repo rooted at HOME matches rules, physicalHome failure blocks writes, and generation/TTL caches refresh', async () => {
+    const dotfilesHome = path.join(temp, 'dot-home');
+    const subFolder = path.join(dotfilesHome, 'sub');
+    fs.mkdirSync(subFolder, { recursive: true });
+    git(dotfilesHome, 'init', '-q');
+    git(dotfilesHome, '-c', 'user.name=T', '-c', 'user.email=t@e', 'commit', '--allow-empty', '-qm', 'init');
+
+    const env = makeService({ homeDir: dotfilesHome });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+    svc.inspectTerminalProject(env.cx, 't-dot', subFolder, null, 100);
+    await env.flush();
+    const dotRes = svc.inspectTerminalProject(env.cx, 't-dot', subFolder, null, 100);
+    assert.equal(dotRes.status, 'home');
+    assert.equal(dotRes.projectKey, null);
+
+    // Physical HOME failure never falls back to raw home()
+    const brokenEnv = makeService({ homeDir: path.join(temp, 'nonexistent-home') });
+    const { RolesService: BrokenSvc } = await brokenEnv.loadRoles();
+    const bsvc = new BrokenSvc();
+    assert.equal(await bsvc.physicalHome(), null);
+    assert.equal(await bsvc.resolveProjectKey({ cwd: subFolder, meta: { kind: 'folder', cwd: subFolder } }), null);
+
+    // Symlink repoint + generation change + TTL refresh
+    const repoA = path.join(temp, 'gen-a'), repoB = path.join(temp, 'gen-b'), sym = path.join(temp, 'gen-link');
+    fs.mkdirSync(repoA); fs.mkdirSync(repoB);
+    fs.symlinkSync(repoA, sym);
+    svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000);
+    await env.flush();
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000).projectKey, fs.realpathSync(repoA));
+
+    // Repoint symlink; within TTL stays cached, after 15s TTL revalidates to repoB
+    fs.unlinkSync(sym); fs.symlinkSync(repoB, sym);
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000).projectKey, fs.realpathSync(repoA));
+    env.advance(16000);
+    svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000);
+    await env.flush();
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000).projectKey, fs.realpathSync(repoB));
+
+    // New generation (createdMs=2000) does not reuse stale fallback cwd from createdMs=1000
+    svc.termCwds.set('t-gen2', { createdMs: 1000, cwd: repoA });
+    const g2 = svc.inspectTerminalProject(env.cx, 't-gen2', null, null, 2000);
+    await env.flush();
+    assert.notEqual(g2.projectKey, fs.realpathSync(repoA));
+  });
+
+  await test('ensureRulesFile surfaces errors in rulesError and clears on recovery', async () => {
+    const appDir = path.join(temp, 'rules-err-app');
+    const rulesPath = path.join(appDir, 'data/prodsovet/roles-rules.md');
+    const env = makeService({ initialDisk: M.serializeRoles(M.emptyRoles()), appDir });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+
+    env.setWriteHook(async p => { if (p === rulesPath) throw new Error('disk full'); });
+    await svc.refresh(env.cx, { force: true });
+    assert.ok(svc.rulesError && svc.rulesError.includes('disk full'));
+
+    env.setWriteHook(null);
+    assert.equal(await svc.ensureRulesFile(), true);
+    assert.equal(svc.rulesError, null);
   });
 
   console.log(`${n} role tests passed`);

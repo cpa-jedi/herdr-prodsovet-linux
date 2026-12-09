@@ -53,6 +53,7 @@ const host={
  knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
  exec:async(cmd,args,opts)=>{
    if(execFixture)return execFixture(cmd,args,opts);
+   if(cmd==='pwd'&&opts?.cwd==='/home/test'&&!opts?.on)return {code:0,stdout:'/home/test\n',stderr:''};
    if(cmd==='test')return {code:0,stdout:'',stderr:''};
    if(['py','python','python3'].includes(cmd)){const r=spawnSync(cmd,args,{encoding:'utf8'});return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??String(r.error??'')};}
    if(opts?.cwd?.startsWith(temp)) {const r=spawnSync(cmd,args,{cwd:opts.cwd,encoding:'utf8'});return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??String(r.error??'')};}
@@ -75,7 +76,26 @@ const openerModule=await load(path.join(root,'mods/prodsovet/open-project.js'));
 const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));await subMenuModule.evaluate();
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
-const cx={notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn(fn){const p=fn(cx);pending.push(p);return p;}};
+const makeAsyncCx=()=>({notify(){},timer:{every(){},after(){}},spawn(fn){let done=false;const p=Promise.resolve(fn(makeAsyncCx())).finally(()=>{done=true;});pending.push(p);return {cancel(){},is_done:()=>done};}});
+const cx={notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn(fn){let done=false;const p=Promise.resolve(fn(makeAsyncCx())).finally(()=>{done=true;});pending.push(p);return {cancel(){},is_done:()=>done};}};
+function findPath(node,id){
+ if(!node||typeof node!=='object')return null;
+ if(node.attrs?.id===id)return [node];
+ for(const ch of node._children??[]){const p=findPath(ch,id);if(p)return [node,...p];}
+ return null;
+}
+function dispatch(tree,id,eventName,arg={}){
+ const chain=findPath(tree,id);
+ assert.ok(chain,'target not found: '+id);
+ let stopped=false,stops=0;
+ for(let i=chain.length-1;i>=0&&!stopped;i--){
+   const fn=chain[i].events?.[eventName];
+   if(!fn)continue;
+   const evCx={...cx,stop_propagation(){stopped=true;stops++;}};
+   fn(arg,evCx);
+ }
+ return {stopped,stops};
+}
 async function flush(){while(pending.length)await Promise.all(pending.splice(0));}
 const nodes=n=>typeof n==='object'&&n?[n,...n._children.flatMap(nodes)]:[];
 const byId=(tree,id)=>nodes(tree).find(n=>n.attrs.id===id);
@@ -595,14 +615,27 @@ try {
  const rolesSvc=rolesModule.namespace.roles;
  const rolesJsonPath=()=>path.join(temp,'app/data/prodsovet/roles.json');
 
- await test('Sessions role badge appears only in Sessions, cycles 4 states, and never focuses or starts drag',async()=>{
+ await test('Sessions role badge appears only in Sessions, uses two-repo initial cwd, cycles 4 states with bubbling isolation, and queues rapid clicks',async()=>{
    rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
    const savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1');
+   const repo2=path.join(temp,'second-project');fs.mkdirSync(repo2);
+   git(repo2,'init','-q');git(repo2,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init2');
    try {
-     // Set default codex=helper and terminal cwd in repo (different from pane cwd wt, to verify terminal initial cwd wins)
+     // Two distinct repos: a1 terminal started in repo2 while its pane/space is in repo.
      rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
-     ts=ts.map(t=>({...t,cwd:t.address==='a1'?repo:t.address==='a2'?wt:t.cwd}));
-     ps=ps.map(p=>p.terminal==='a1'?{...p,cwd:wt}:p);
+     ts=ts.map(t=>({...t,cwd:t.address==='a1'?repo2:t.address==='a2'?wt:t.cwd}));
+     ps=ps.map(p=>p.terminal==='a1'?{...p,cwd:repo}:p);
+
+     // Before rolesSvc is loaded, badge renders disabled and does not write on click
+     rolesSvc.loaded=false;
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);
+     const preLoadBadge=byId(tree,'role-a1');
+     if(preLoadBadge){
+       assert.equal(preLoadBadge.attrs.opacity,0.5);
+       dispatch(tree,'role-a1','on_click');
+       assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)],undefined);
+     }
      await rolesSvc.refresh(cx,{force:true});
 
      // Projects view has no role badge
@@ -610,7 +643,7 @@ try {
      tree=owner.render(cx);await flush();
      assert.equal(byId(tree,'role-a1'),undefined);
 
-     // Sessions view shows role badge
+     // Sessions view shows role badge pointing to repo2 (actual write target), not repo
      state.set('projects.view.v1','sessions');
      tree=owner.render(cx);await flush();
      tree=owner.render(cx);
@@ -618,55 +651,50 @@ try {
      assert.ok(badge);
      assert.equal(text(badge),'ПОМ');
      assert.ok(badge.attrs.tooltip.includes('по умолчанию для codex'));
+     assert.ok(badge.attrs.tooltip.includes(fs.realpathSync(repo2)));
 
-     // Clicking badge stops propagation, clears drag, never focuses pane or sets manual sort
-     let stops=0;
-     const spyCx={...cx,stop_propagation(){stops++;}};
+     // Dispatch through bubbling tree: clicking role-a1 must NOT reach parent ag-a1 (no focus, no drag)
      calls.length=0;
-     // Simulate mousedown on row then mousedown/mouseup/click on badge
-     byId(tree,'ag-a1').events.on_mouse_down();
-     assert.ok(owner.projects.pressed);
-     badge.events.on_mouse_down({},spyCx);
+     const dDown=dispatch(tree,'role-a1','on_mouse_down');
+     assert.equal(dDown.stopped,true);
      assert.equal(owner.projects.pressed,null);
-     badge.events.on_mouse_up({},spyCx);
-     badge.events.on_click({},spyCx);
+     const dUp=dispatch(tree,'role-a1','on_mouse_up');
+     assert.equal(dUp.stopped,true);
+     const dClick=dispatch(tree,'role-a1','on_click');
+     assert.equal(dClick.stopped,true);
      await flush();
-     assert.equal(stops,3);
      assert.equal(calls.some(c=>c.name==='pane.focus'),false);
      assert.notEqual(state.get('projects.sessionsManual.v1'),true);
 
-     // State 1 -> orchestrator
+     // State 1 -> orchestrator written to repo2 (never repo)
      tree=owner.render(cx);
      assert.equal(text(byId(tree,'role-a1')),'ОРК');
-     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('для этого проекта'));
-     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)].codex,'orchestrator');
+     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes(`для проекта ${fs.realpathSync(repo2)}`));
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)].codex,'orchestrator');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)],undefined);
 
-     // State 2 -> helper (explicit for project)
-     byId(tree,'role-a1').events.on_click({},spyCx);await flush();
-     tree=owner.render(cx);
-     assert.equal(text(byId(tree,'role-a1')),'ПОМ');
-     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('для этого проекта'));
-
-     // State 3 -> explicit null (stops default helper!)
-     byId(tree,'role-a1').events.on_click({},spyCx);await flush();
+     // Two rapid clicks before flush advance state sequentially: orchestrator -> helper -> null
+     dispatch(tree,'role-a1','on_click');
+     dispatch(tree,'role-a1','on_click');
+     await flush();
      tree=owner.render(cx);
      assert.equal(text(byId(tree,'role-a1')),'—');
-     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)].codex,null);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)].codex,null);
 
      // State 4 -> back to inherit default (helper)
-     byId(tree,'role-a1').events.on_click({},spyCx);await flush();
+     dispatch(tree,'role-a1','on_click');await flush();
      tree=owner.render(cx);
      assert.equal(text(byId(tree,'role-a1')),'ПОМ');
      assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('по умолчанию для codex'));
-     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)],undefined);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)],undefined);
 
-     // Ordinary row click and drag still work
+     // Ordinary row click and drag still bubble and work when targeting ag-a1 directly
      calls.length=0;
-     byId(tree,'ag-a1').events.on_click();
+     dispatch(tree,'ag-a1','on_click');
      assert.deepEqual(plain(calls.filter(c=>c.name==='pane.focus')),[{name:'pane.focus',args:{pane:'p1'}}]);
-     byId(tree,'ag-a1').events.on_mouse_down();
-     byId(tree,'ag-a2').events.on_mouse_move({},cx);
-     byId(tree,'ag-a2').events.on_mouse_up({},cx);
+     dispatch(tree,'ag-a1','on_mouse_down');
+     dispatch(tree,'ag-a2','on_mouse_move');
+     dispatch(tree,'ag-a2','on_mouse_up');
      assert.equal(state.get('projects.sessionsManual.v1'),true);
    } finally {
      rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
@@ -676,7 +704,7 @@ try {
    }
  });
 
- await test('Sessions excludes HOME, remote cards (even with matching local path), and generic keys without app from writing project roles',async()=>{
+ await test('Sessions excludes HOME, remote cards (neutral state, even with matching local path), and generic keys without app',async()=>{
    rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
    const savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1'),savedMachines=machineList;
    try {
@@ -710,13 +738,18 @@ try {
      // Generic agent without app gets no role badge
      assert.equal(byId(tree,'role-tGen'),undefined);
 
+     // Remote card shows neutral "—" (never local default) and local-only tooltip
+     const remBadge=byId(tree,'role-vps/tRem');
+     assert.equal(text(remBadge),'—');
+     assert.ok(remBadge.attrs.tooltip.includes('Удалённая машина'));
+
      // HOME and remote cards render disabled badges that do not write to roles.json on click
      const before=rolesDisk.get(rolesJsonPath());
-     byId(tree,'role-tHome').events.on_click({},cx);await flush();
-     byId(tree,'role-vps/tRem').events.on_click({},cx);await flush();
+     dispatch(tree,'role-tHome','on_click');await flush();
+     dispatch(tree,'role-vps/tRem','on_click');await flush();
      assert.equal(rolesDisk.get(rolesJsonPath()),before);
      assert.equal(byId(tree,'role-tHome').attrs.opacity,0.5);
-     assert.equal(byId(tree,'role-vps/tRem').attrs.opacity,0.5);
+     assert.equal(remBadge.attrs.opacity,0.5);
    } finally {
      rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
      ts=savedTs;ps=savedPs;ag=savedAg;sp=savedSp;machineList=savedMachines;
@@ -724,24 +757,35 @@ try {
    }
  });
 
- await test('OPEN PROJECT orders 01..04, saves roles before space.new/select, keeps dialog open on write error, and skips save on remote',async()=>{
+ await test('OPEN PROJECT orders 01..04 (04 kept on remote), separates scope from role, saves before space.new/select, and handles errors/close',async()=>{
    rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
    const savedProps=pr,savedMachines=machineList;
    const targetDir=path.join(temp,'open-proj-roles');fs.mkdirSync(targetDir);
    try {
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
      pr={role:'open-project'};
      const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
      const ui=dialog.render();
-     const labels=nodes(ui).map(n=>text(n)).filter(Boolean);
-     const allText=text(ui);
-     assert.ok(allText.indexOf('01') < allText.indexOf('02'));
-     assert.ok(allText.indexOf('02') < allText.indexOf('03'));
-     assert.ok(allText.indexOf('РОЛИ') !== -1);
-     assert.ok(allText.indexOf('03') < allText.indexOf('04'));
-     assert.ok(allText.indexOf('ПАПКА') > allText.indexOf('РОЛИ'));
+     // Section order by explicit labels and container IDs
+     const body=byId(ui,'open-project-body');
+     const flatText=body._children.map(c=>c.attrs?.id?`#${c.attrs.id}`:text(c)).filter(Boolean);
+     const idx01=flatText.findIndex(s=>s.includes('01')&&s.includes('КОМПЬЮТЕР'));
+     const idx02=flatText.findIndex(s=>s.includes('02')&&s.includes('ПЕРВАЯ СЕССИЯ'));
+     const idx03=flatText.findIndex(s=>s.includes('03')&&s.includes('РОЛИ'));
+     const idxRoles=flatText.indexOf('#open-project-roles');
+     const idx04=flatText.findIndex(s=>s.includes('04')&&s.includes('ПАПКА'));
+     assert.ok(idx01>=0&&idx02>idx01&&idx03>idx02&&idxRoles>idx03&&idx04>idxRoles);
+
+     // Untouched row shows default as info text, not highlighted as chosen; toggling Default checkbox alone creates no role change
+     assert.equal(dialog.roleDraft.size,0);
+     assert.ok(text(byId(ui,'open-project-role-codex')).includes('по умолчанию: Помощник'));
+     byId(ui,'open-project-role-codex-default').events.on_click({},cx);
+     assert.equal(dialog.roleDraft.get('codex').role,null);
+     byId(dialog.render(),'open-project-role-codex-default').events.on_click({},cx);
+     assert.equal(dialog.roleDraft.size,0);
 
      // Choose orchestrator for codex in this project, verify saved BEFORE space.new
-     byId(ui,'open-project-role-codex-orchestrator').events.on_click({},cx);
+     byId(dialog.render(),'open-project-role-codex-orchestrator').events.on_click({},cx);
      dialog.path=targetDir;calls.length=0;dialog.submit(cx);await flush();
      const writeIdx=calls.findIndex(c=>c.write===rolesJsonPath());
      const openIdx=calls.findIndex(c=>c.name==='space.new');
@@ -759,7 +803,7 @@ try {
      assert.equal(dialogErr.roleDraft.get('codex').role,'helper');
      assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
 
-     // Project-scoped draft for HOME is rejected; checking Default allows saving for HOME
+     // Project-scoped draft for HOME is rejected
      execFixture=async(cmd,args,opts)=>{
        if(cmd==='pwd'&&!opts?.on)return {code:0,stdout:'/home/test\n',stderr:''};
        if(cmd==='git'&&!opts?.on)return {code:1,stdout:'',stderr:'not a git repository'};
@@ -769,7 +813,7 @@ try {
      assert.ok(dialogErr.error);
      assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
 
-     // Remote machine hides 03 ROLES and skips saving even when local draft existed
+     // Remote machine hides 03 ROLES, keeps section 04 for FOLDER ON THE SERVER, and skips saving even when local draft existed
      machineList=[{name:null,layout:'ready'},{name:'server',layout:'ready'}];
      execFixture=async(cmd,args,opts)=>{
        if(cmd==='pwd'&&opts?.on==='server'&&!opts.cwd)return {code:0,stdout:'/home/remote\n',stderr:''};
@@ -778,7 +822,10 @@ try {
        return {code:1,stdout:'',stderr:'unavailable'};
      };
      dialogErr.machine('server',cx);await flush();
-     assert.equal(byId(dialogErr.render(),'open-project-roles'),undefined);
+     const remoteUi=dialogErr.render();
+     assert.equal(byId(remoteUi,'open-project-roles'),undefined);
+     const remBody=byId(remoteUi,'open-project-body')._children.map(c=>text(c));
+     assert.ok(remBody.some(s=>s.includes('04')&&s.includes('ПАПКА НА СЕРВЕРЕ')));
      const beforeRemote=rolesDisk.get(rolesJsonPath());
      dialogErr.path='/srv/app';calls.length=0;dialogErr.submit(cx);await flush();
      assert.equal(rolesDisk.get(rolesJsonPath()),beforeRemote);
@@ -787,12 +834,31 @@ try {
      // Switching back to local and selecting an already open project saves default before space.select
      execFixture=null;
      dialogErr.machine(null,cx);await flush();
+     byId(dialogErr.render(),'open-project-role-codex-orchestrator').events.on_click({},cx);
      byId(dialogErr.render(),'open-project-role-codex-default').events.on_click({},cx);
      dialogErr.path=repo;calls.length=0;dialogErr.submit(cx);await flush();
      const w2=calls.findIndex(c=>c.write===rolesJsonPath());
      const s2=calls.findIndex(c=>c.name==='space.select');
      assert.ok(w2>=0&&s2>w2);
-     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).defaults.codex,'helper');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).defaults.codex,'orchestrator');
+
+     // External close before roles.commit aborts without writing or opening
+     const dialogClosed=new openerModule.namespace.default();dialogClosed.init({},cx);await flush();
+     byId(dialogClosed.render(),'open-project-role-codex-orchestrator').events.on_click({},cx);
+     dialogClosed.path=targetDir;
+     const beforeClosed=rolesDisk.get(rolesJsonPath());
+     let releaseResolve;
+     execFixture=async(cmd,args,opts)=>{
+       if(cmd==='pwd')return new Promise(r=>{releaseResolve=()=>r({code:0,stdout:targetDir+'\n',stderr:''});});
+       return {code:1,stdout:'',stderr:'unavailable'};
+     };
+     calls.length=0;dialogClosed.submit(cx);
+     await new Promise(r=>setTimeout(r,5));
+     dialogClosed.close();
+     releaseResolve();
+     await flush();
+     assert.equal(rolesDisk.get(rolesJsonPath()),beforeClosed);
+     assert.equal(calls.length,0);
    } finally {
      execFixture=null;rolesFailWrite=false;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
      pr=savedProps;machineList=savedMachines;calls.length=0;
