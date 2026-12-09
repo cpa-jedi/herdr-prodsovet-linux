@@ -701,6 +701,67 @@ try {
     assert.equal(clickOutcome.actualKey, fs.realpathSync(repoB));
     assert.equal(svc.data.projects[fs.realpathSync(repoA)], undefined);
     assert.equal(svc.inspectTerminalProject(env.cx, 't-click', symClick, null, 3000).projectKey, fs.realpathSync(repoB));
+
+    // Terminal replaced after render (hc get reports new created_ms / cwd) -> click rejected without writing
+    const symTerm = path.join(temp, 'term-change-link');
+    fs.symlinkSync(repoA, symTerm);
+    svc.inspectTerminalProject(env.cx, 't-swap', symTerm, null, 4000);
+    await env.flush();
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-swap', symTerm, null, 4000).projectKey, fs.realpathSync(repoA));
+    env.setHcFixture(args => args[0] === 'get' && args[1] === 't-swap'
+      ? { code: 0, stdout: JSON.stringify({ state: 'live', created_ms: 4001, cwd: symTerm }), stderr: '' }
+      : { code: 1, stdout: '', stderr: '' });
+    const swapOutcome = await svc.verifyAndCycleProjectRole({
+      address: 't-swap',
+      rawCwd: symTerm,
+      machine: null,
+      createdMs: 4000,
+      expectedKey: fs.realpathSync(repoA),
+      agentType: 'claude',
+    }, env.cx);
+    assert.equal(swapOutcome.ok, false);
+    assert.equal(swapOutcome.reason, 'stale-terminal');
+    assert.equal(svc.data.projects[fs.realpathSync(repoA)], undefined);
+    env.setHcFixture(null);
+
+    // Symlink redirected A -> B WHILE click was waiting in queue behind a slow write -> no write to A
+    const symQueued = path.join(temp, 'queued-link');
+    fs.symlinkSync(repoA, symQueued);
+    svc.inspectTerminalProject(env.cx, 't-q', symQueued, null, 5000);
+    await env.flush();
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-q', symQueued, null, 5000).projectKey, fs.realpathSync(repoA));
+
+    let releaseSlow;
+    let slowBlocked = false;
+    const rolesFile = path.join(temp, 'app-home', 'data/prodsovet/roles.json');
+    env.setWriteHook(async p => {
+      if (p === rolesFile && !slowBlocked) {
+        slowBlocked = true;
+        await new Promise(r => { releaseSlow = r; });
+      }
+    });
+    const slowWrite = svc.commit([{ scope: 'default', agentType: 'hermes', value: 'helper' }], env.cx);
+    const queuedClick = svc.verifyAndCycleProjectRole({
+      address: 't-q',
+      rawCwd: symQueued,
+      machine: null,
+      createdMs: 5000,
+      expectedKey: fs.realpathSync(repoA),
+      agentType: 'claude',
+    }, env.cx);
+    await new Promise(r => setTimeout(r, 10));
+    // Redirect A -> B while queuedClick is still waiting behind slowWrite
+    fs.unlinkSync(symQueued);
+    fs.symlinkSync(repoB, symQueued);
+    env.setWriteHook(null);
+    releaseSlow();
+    await slowWrite;
+    const queuedOutcome = await queuedClick;
+    assert.equal(queuedOutcome.ok, false);
+    assert.equal(queuedOutcome.reason, 'stale-target');
+    assert.equal(queuedOutcome.actualKey, fs.realpathSync(repoB));
+    assert.equal(svc.data.projects[fs.realpathSync(repoA)], undefined);
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-q', symQueued, null, 5000).projectKey, fs.realpathSync(repoB));
   });
 
   await test('bare repository resolves identically to separate git-dir in UI and rules', async () => {
@@ -767,17 +828,25 @@ try {
     await svc.refresh(v4, { force: true });
     assert.equal(svc.data.defaults.agy, 'orchestrator');
 
-    // Forced cancellation during write queue clears writeActive/committing for next commit
+    // Forced cancellation of active write rejects active, continues ALREADY-QUEUED operation with fresh disk read, and runs new operation
     let stuckWrite = false;
     env.setWriteHook(async p => { if (p === rolesPath && !stuckWrite) { stuckWrite = true; await new Promise(() => {}); } });
-    svc.commit([{ scope: 'default', agentType: 'codex', value: 'helper' }], v4);
+    const activeOp = svc.commit([{ scope: 'default', agentType: 'codex', value: 'helper' }], v4);
+    const alreadyQueuedOp = svc.commit([{ scope: 'default', agentType: 'hermes', value: 'helper' }], v4);
     await new Promise(r => setTimeout(r, 10));
+    env.setWriteHook(null);
     v4.closeView({ forceCancelAll: true });
     svc.detach(v4);
-    env.setWriteHook(null);
+    await assert.rejects(() => activeOp, /cancelled|отменено/i);
+    await alreadyQueuedOp; // already-queued op must NOT hang!
+    assert.equal(svc.data.defaults.codex, undefined);
+    assert.equal(svc.data.defaults.hermes, 'helper');
+
     const v5 = env.makeViewCx();
-    await svc.commit([{ scope: 'default', agentType: 'codex', value: 'orchestrator' }], v5);
+    const newOp = svc.commit([{ scope: 'default', agentType: 'codex', value: 'orchestrator' }], v5);
+    await newOp;
     assert.equal(svc.data.defaults.codex, 'orchestrator');
+    assert.equal(svc.data.defaults.hermes, 'helper');
   });
 
   await test('ensureRulesFile surfaces errors in rulesError and clears on recovery', async () => {

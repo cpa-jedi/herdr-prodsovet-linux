@@ -77,10 +77,12 @@ const openerModule=await load(path.join(root,'mods/prodsovet/open-project.js'));
 const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));await subMenuModule.evaluate();
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
+const allViewTasks=[];
 const spawnWithCancel=(fn,opts,viewTasks=null)=>{
  let done=false,cancelled=false,resolveFlush;
  const flushHandle=new Promise(r=>{resolveFlush=r;});
  const task={cancel(){cancelled=true;done=true;resolveFlush();},is_done:()=>done};
+ allViewTasks.push(task);
  if(opts?.owner!==null&&viewTasks)viewTasks.push(task);
  Promise.resolve(fn(makeAsyncCx(viewTasks))).then(r=>cancelled?new Promise(()=>{}):r).finally(()=>{done=true;resolveFlush();});
  pending.push(flushHandle);
@@ -96,7 +98,7 @@ const makeViewCx=()=>{
    timer:{every(){},after(){}},
    focus_handle:()=>({focus(){}}),
    spawn:(fn,opts)=>spawnWithCancel(fn,opts,viewTasks),
-   closeView(){closed=true;for(const t of viewTasks)t.cancel();},
+   closeView({forceCancelAll=false}={}){closed=true;for(const t of forceCancelAll?allViewTasks:viewTasks)t.cancel();},
    get viewTasks(){return viewTasks;},
  };
 };
@@ -931,7 +933,32 @@ try {
      assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'helper');
      assert.ok(calls.some(c=>c.name==='space.new'));
 
-     // 3) SESSIONS click on badge rendered for dirA after symlink A -> B aborts stale write to dirA and updates card to dirB
+     // 2b) Forced task cancellation of d4's active write unblocks ALREADY-QUEUED d5 dialog (d5 does not hang)
+     let stuckD4=false;
+     rolesWriteHook=async p=>{if(p===rolesJsonPath()&&!stuckD4){stuckD4=true;await new Promise(()=>{});}};
+     const d4Cx=makeViewCx(),d5Cx=makeViewCx();
+     const d4=new openerModule.namespace.default();d4.init({},d4Cx);
+     const d5=new openerModule.namespace.default();d5.init({},d5Cx);
+     await flush();
+     byId(d4.render(),'open-project-role-codex-none').events.on_click({},d4Cx);
+     byId(d5.render(),'open-project-role-codex-orchestrator').events.on_click({},d5Cx);
+     d4.path=dirA;d5.path=dirB;
+     calls.length=0;
+     allViewTasks.length=0;
+     d4.submit(d4Cx);
+     await new Promise(r=>setTimeout(r,15));
+     const d4Tasks=allViewTasks.splice(0);
+     d5.submit(d5Cx); // queued behind d4 BEFORE d4 is cancelled
+     rolesWriteHook=null;
+     d4.close();for(const t of d4Tasks)t.cancel();rolesSvc.detach(d4Cx);
+     await flush();
+     assert.equal(d4.closed,true);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirA)].codex,'orchestrator');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
+     assert.equal(calls.filter(c=>c.name==='space.new').length,1);
+     assert.equal(calls.find(c=>c.name==='space.new').args.folder,fs.realpathSync(dirB));
+
+     // 3) SESSIONS click: terminal replacement after render AND symlink A -> B during queue wait both abort stale write
      pr={role:'projects'};
      sp=[{id:'symSp',name:'sym',machine:null,folder:symClick,active:true,tabs:[{id:'tsym',name:'1'}]}];
      ps=[{pane:'psym',tab:'tsym',terminal:'aSym',cwd:symClick,program:{agent:true,name:'Codex',key:'codex'}}];
@@ -942,12 +969,28 @@ try {
      tree=owner.render(cx);
      assert.ok(byId(tree,'role-aSym').attrs.tooltip.includes(fs.realpathSync(dirA)));
 
-     fs.unlinkSync(symClick);fs.symlinkSync(dirB,symClick);
-     calls.length=0;
+     // 3a) Terminal generation changed after render -> click rejected without writing to dirA
+     ts=[{address:'aSym',state:'live',cwd:symClick,created_ms:888,program:ps[0].program}];
      dispatch(tree,'role-aSym','on_click');await flush();
-     // dirA remains unchanged ('orchestrator'), dirB remains 'helper', and card now shows dirB
      assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirA)].codex,'orchestrator');
-     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'helper');
+
+     // Re-render for generation 888
+     tree=owner.render(cx);await flush();tree=owner.render(cx);
+     assert.ok(byId(tree,'role-aSym').attrs.tooltip.includes(fs.realpathSync(dirA)));
+
+     // 3b) Symlink A -> B redirected WHILE click is queued behind a slow write -> aborts stale write to dirA, updates to dirB
+     let releaseQueued;
+     let blockQueued=false;
+     rolesWriteHook=async p=>{if(p===rolesJsonPath()&&!blockQueued){blockQueued=true;await new Promise(r=>{releaseQueued=r;});}};
+     const bgSave=rolesSvc.commit([{scope:'default',agentType:'hermes',value:'helper'}],cx);
+     await new Promise(r=>setTimeout(r,5));
+     dispatch(tree,'role-aSym','on_click'); // queued behind bgSave
+     fs.unlinkSync(symClick);fs.symlinkSync(dirB,symClick);
+     rolesWriteHook=null;releaseQueued();
+     await bgSave;
+     await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirA)].codex,'orchestrator');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
      tree=owner.render(cx);
      assert.ok(byId(tree,'role-aSym').attrs.tooltip.includes(fs.realpathSync(dirB)));
    } finally {
