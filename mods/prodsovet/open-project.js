@@ -16,10 +16,12 @@ export default class OpenProject extends View {
   init(_props, cx) {
     this.on = null; this.path = ""; this.choice = "terminal"; this.agents = []; this.busy = false;
     this.roleDraft = new Map();
+    this.rolesCx = cx;
     this.input = InputState.new({ value: "", placeholder: L("Absolute project folder", "Полный путь к папке проекта") });
     this.input.on("change", (_e, cx) => { this.path = this.input.value(); this.error = ""; cx.notify(); });
     this.input.on("submit", (_e, cx) => this.submit(cx));
     this.handle = cx.focus_handle(); this.handle.focus();
+    roles.register(cx);
     roles.refresh(cx, { force: true });
     this.loadAgents(cx);
     this.loadHome(cx);
@@ -62,7 +64,7 @@ export default class OpenProject extends View {
     cx.notify();
   }
 
-  close() { this.closed = true; }
+  close() { this.closed = true; roles.detach(this.rolesCx); }
 
   chooseFolder(cx) {
     if (this.on || this.busy || this.picking || this.closed) return;
@@ -102,9 +104,10 @@ export default class OpenProject extends View {
         const meta = await inspectCheckout(exec, cwd, on);
         const folder = meta.root || cwd;
         if (!on && this.roleDraft.size > 0) {
-          const key = await roles.resolveProjectKey({ cwd, on, meta });
           const ops = [];
+          let needsProjectKey = false;
           for (const [agentType, entry] of this.roleDraft.entries()) {
+            if (!entry.role) continue;
             if (entry.asDefault) {
               ops.push({
                 scope: "default",
@@ -112,23 +115,36 @@ export default class OpenProject extends View {
                 value: entry.role === "none" ? undefined : entry.role,
               });
             } else {
+              needsProjectKey = true;
+            }
+          }
+          if (needsProjectKey || ops.length > 0) {
+            let key = null;
+            if (needsProjectKey) {
+              const physHome = await roles.physicalHome();
+              key = physHome ? R.projectKey({ cwd, home: physHome, on, meta }) : null;
               if (!key) {
-                const physHome = await roles.physicalHome();
-                if (R.isHomePath(cwd, physHome)) {
+                const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
+                if (physHome && (R.isHomePath(cwd, physHome) || R.isHomePath(metaRoot, physHome))) {
                   throw Error(L("Home folder cannot have project-specific roles; check 'Default' instead.", "Для домашней папки нельзя задать роль только для проекта — отметь «По умолчанию»."));
                 }
                 throw Error(L("Could not determine project root for saving roles.", "Не удалось определить корень проекта для сохранения ролей."));
               }
-              ops.push({
-                scope: "project",
-                projectKey: key,
-                agentType,
-                value: entry.role === "none" ? null : entry.role,
-              });
+              for (const [agentType, entry] of this.roleDraft.entries()) {
+                if (!entry.role || entry.asDefault) continue;
+                ops.push({
+                  scope: "project",
+                  projectKey: key,
+                  agentType,
+                  value: entry.role === "none" ? null : entry.role,
+                });
+              }
             }
+            if (this.closed) return;
+            await roles.commit(ops, cx);
           }
-          await roles.commit(ops, cx);
         }
+        if (this.closed) return;
         const cache = { ...(shared("projects.checkouts.v1") ?? {}), [pathKey(on, folder)]: { ...meta, cwd: folder } };
         setShared("projects.checkouts.v1", cache);
         // Resolve uncached roots too, so an existing project is never duplicated
@@ -196,18 +212,24 @@ export default class OpenProject extends View {
     return out;
   }
 
-  roleRow(t, entry, idle) {
+  roleRow(t, entry, canEdit) {
     const { type, name, program } = entry;
     const draft = this.roleDraft.get(type);
-    const defRole = roles.data?.defaults?.[type] ?? null;
-    const selected = draft ? draft.role : (defRole ?? "none");
-    const asDefault = draft ? draft.asDefault : false;
+    const defRole = roles.loaded && !roles.disabled ? (roles.data?.defaults?.[type] ?? null) : null;
+    const selected = draft?.role ?? null;
+    const asDefault = draft?.asDefault ?? false;
     const color = tint(t, type);
     const setDraft = (nextRole, nextDefault, cx) => {
-      this.roleDraft.set(type, { role: nextRole, asDefault: nextDefault });
+      if (!nextRole && !nextDefault) this.roleDraft.delete(type);
+      else this.roleDraft.set(type, { role: nextRole, asDefault: nextDefault });
       this.error = "";
       cx.notify();
     };
+    const defLabel = defRole === "orchestrator"
+      ? L("Orchestrator", "Оркестратор")
+      : defRole === "helper"
+        ? L("Helper", "Помощник")
+        : null;
     const roleBtn = (val, label) => {
       const on = selected === val;
       const activeColor = val === "orchestrator" ? color : t.foreground;
@@ -215,16 +237,16 @@ export default class OpenProject extends View {
         .border_1().border_color(on ? activeColor + "90" : t.border).bg(on ? activeColor + "1c" : t.background)
         .text_size(11).text_color(on ? t.foreground : t.muted)
         .when(on, el => el.font_weight(appearance().weights.semibold))
-        .when(idle, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => setDraft(val, asDefault, cx)))
-        .when(!idle, el => el.opacity(0.6))
+        .when(canEdit, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => setDraft(val, asDefault, cx)))
+        .when(!canEdit, el => el.opacity(0.5))
         .child(label);
     };
     return h_flex().id(`open-project-role-${type}`).min_h(34).px(8).py(4).gap(8).items_center().rounded(radius(6))
-      .border_1().border_color(draft ? color + "70" : t.border).bg(t.surface)
+      .border_1().border_color(selected ? color + "70" : t.border).bg(t.surface)
       .child(glyphTile(t, program, 22, color))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().truncate().text_size(fontSize("agents.secondary")).text_color(t.foreground).child(name))
-        .when(!draft && Boolean(defRole), el => el.child(div().truncate().font_family(mono()).text_size(10).text_color(t.dim).child(L("from default", "по умолчанию")))))
+        .when(!selected && Boolean(defLabel), el => el.child(div().truncate().font_family(mono()).text_size(10).text_color(t.dim).child(L(`default: ${defLabel}`, `по умолчанию: ${defLabel}`)))))
       .child(h_flex().flex_none().gap(4).items_center()
         .child(roleBtn("orchestrator", L("Orchestrator", "Оркестратор")))
         .child(roleBtn("helper", L("Helper", "Помощник")))
@@ -233,8 +255,8 @@ export default class OpenProject extends View {
         .border_1().border_color(asDefault ? t.foreground + "70" : t.border).bg(asDefault ? t.foreground + "14" : t.background)
         .text_size(11).text_color(asDefault ? t.foreground : t.dim)
         .tooltip(L("Make default for all projects", "Сделать по умолчанию для всех проектов"))
-        .when(idle, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => setDraft(selected, !asDefault, cx)))
-        .when(!idle, el => el.opacity(0.6))
+        .when(canEdit, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => setDraft(selected, !asDefault, cx)))
+        .when(!canEdit, el => el.opacity(0.5))
         .child(div().size(11).flex_none().flex().items_center().justify_center().rounded(radius(2)).border_1()
           .border_color(asDefault ? t.foreground : t.input).bg(asDefault ? t.foreground : t.background)
           .when(asDefault, el => el.child(svg(px("check")).size(9).text_color(t.background))))
@@ -252,9 +274,12 @@ export default class OpenProject extends View {
 
     const local = !this.on;
     const roleItems = local ? this.roleEntries() : [];
+    const rolesNotice = roles.errorMessage || roles.rulesError;
+    const canEditRoles = idle && roles.loaded && !roles.disabled && !roles.readOnly;
     const rolesSection = v_flex().id("open-project-roles").gap(5)
-      .when(Boolean(roles.errorMessage), el => el.child(div().px(8).py(5).rounded(radius(6)).border_1().border_color(t.blocked + "50").bg(t.blocked + "14").text_size(11).text_color(t.blocked).child(roles.errorMessage)))
-      .when(roleItems.length > 0, el => el.children(roleItems.map(entry => this.roleRow(t, entry, idle))))
+      .when(Boolean(rolesNotice), el => el.child(div().px(8).py(5).rounded(radius(6)).border_1().border_color(t.blocked + "50").bg(t.blocked + "14").text_size(11).text_color(t.blocked).child(rolesNotice)))
+      .when(!roles.loaded && !roles.disabled, el => el.child(div().px(4).text_size(11).text_color(t.dim).child(L("Loading roles…", "Загружаю роли…"))))
+      .when(roleItems.length > 0, el => el.children(roleItems.map(entry => this.roleRow(t, entry, canEditRoles))))
       .when(roleItems.length === 0, el => el.child(div().px(4).text_size(11).text_color(t.dim)
         .child(this.loading ? L("Loading agents…", "Загружаю агентов…") : L("No installed agents found.", "Установленные агенты не найдены."))));
     const browseLabel = this.picking ? L("Waiting…", "Жду…") : onMac() ? L("Finder…", "Finder…") : L("Choose…", "Выбрать…");
@@ -297,7 +322,7 @@ export default class OpenProject extends View {
           .child(stepLabel(t, "03", L("ROLES", "РОЛИ"), roles.error ? div().font_family(mono()).text_size(10).text_color(t.blocked).child(L("READ-ONLY", "ТОЛЬКО ЧТЕНИЕ")) : null))
           .child(rolesSection))
         .child(div().h(6).flex_none())
-        .child(stepLabel(t, local ? "04" : "03", this.on ? L("FOLDER ON THE SERVER", "ПАПКА НА СЕРВЕРЕ") : L("FOLDER", "ПАПКА")))
+        .child(stepLabel(t, "04", this.on ? L("FOLDER ON THE SERVER", "ПАПКА НА СЕРВЕРЕ") : L("FOLDER", "ПАПКА")))
         .child(folder)
         .when(Boolean(this.error), el => el.child(h_flex().gap(8).px(10).py(7).items_center().rounded(radius(6)).bg(t.blocked + "18").border_1().border_color(t.blocked + "50")
           .child(div().size(6).flex_none().bg(t.blocked)).child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(this.error)))));

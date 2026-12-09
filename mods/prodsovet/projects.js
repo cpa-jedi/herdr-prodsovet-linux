@@ -12,7 +12,7 @@ import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-co
 import { pathKey, leaf, inspectCheckout, projectGroups } from "./project-model.js";
 import { archive, ArchiveView } from "./archive.js";
 import { roles } from "./roles.js";
-import { normalizeAgentType, nextProjectState } from "./roles-model.js";
+import { normalizeAgentType } from "./roles-model.js";
 
 const CACHE = "projects.checkouts.v1";
 const FOLDS = "projects.folded.v1";
@@ -322,24 +322,38 @@ export class ProjectTree {
         if (!agentType) continue;
         const machine = (a.address.includes("/") ? a.address.split("/")[0] : null) ?? spaceById.get(a.space)?.machine ?? null;
         const term = liveByAddr.get(a.address);
-        const proj = roles.inspectTerminalProject(cx, a.address, term?.cwd ?? null, machine);
-        const res = roles.resolve(agentType, proj.projectKey);
-        const active = !roles.disabled && !roles.readOnly && proj.status === "ready" && Boolean(proj.projectKey);
-        const label = res.role === "orchestrator" ? L("ORC", "ОРК") : res.role === "helper" ? L("HLP", "ПОМ") : "—";
-        const roleText = res.role === "orchestrator" ? L("Orchestrator", "Оркестратор") : res.role === "helper" ? L("Helper", "Помощник") : L("No role assigned", "Роль не назначена");
-        const sourceText = proj.status === "remote"
-          ? L("remote machine (roles are local only)", "удалённая машина (роли только локально)")
-          : proj.status === "home"
-            ? (res.role ? L(`default for ${agentType} (home folder)`, `по умолчанию для ${agentType} (домашняя папка)`) : L("home folder (defaults only)", "домашняя папка (только по умолчанию)"))
-            : (proj.status === "pending" || proj.status === "unavailable")
-              ? L("resolving terminal project folder…", "определяю папку проекта терминала…")
-              : (roles.readOnly && roles.errorMessage)
-                ? roles.errorMessage
-                : res.source === "project" && res.projectState === null
-                  ? L("disabled for this project", "отключена для этого проекта")
-                  : res.source === "project"
-                    ? L("for this project", "для этого проекта")
-                    : L(`default for ${agentType}`, `по умолчанию для ${agentType}`);
+        const proj = roles.inspectTerminalProject(cx, a.address, term?.cwd ?? null, machine, term?.created_ms ?? null);
+        const remote = proj.status === "remote";
+        const readyRoles = roles.loaded && !roles.disabled && !roles.readOnly;
+        const res = (!remote && roles.loaded) ? roles.resolve(agentType, proj.projectKey) : { role: null, source: "none", projectState: undefined };
+        const active = readyRoles && proj.status === "ready" && Boolean(proj.projectKey);
+        const label = remote ? "—" : res.role === "orchestrator" ? L("ORC", "ОРК") : res.role === "helper" ? L("HLP", "ПОМ") : "—";
+        const roleText = remote
+          ? L("Remote machine", "Удалённая машина")
+          : !roles.loaded && !roles.disabled
+            ? L("Loading roles…", "Загружаю роли…")
+            : res.role === "orchestrator"
+              ? L("Orchestrator", "Оркестратор")
+              : res.role === "helper"
+                ? L("Helper", "Помощник")
+                : L("No role assigned", "Роль не назначена");
+        const sourceText = remote
+          ? L("roles are local only", "роли только локально")
+          : !roles.loaded && !roles.disabled
+            ? L("waiting for roles.json", "ожидаю загрузку roles.json")
+            : proj.status === "home"
+              ? (res.role ? L(`default for ${agentType} (home folder)`, `по умолчанию для ${agentType} (домашняя папка)`) : L("home folder (defaults only)", "домашняя папка (только по умолчанию)"))
+              : (proj.status === "pending" || proj.status === "unavailable")
+                ? L("resolving terminal project folder…", "определяю папку проекта терминала…")
+                : (roles.readOnly && roles.errorMessage)
+                  ? roles.errorMessage
+                  : res.source === "project" && res.projectState === null
+                    ? L(`disabled for ${proj.projectKey}`, `отключена для проекта ${proj.projectKey}`)
+                    : res.source === "project"
+                      ? L(`for ${proj.projectKey}`, `для проекта ${proj.projectKey}`)
+                      : proj.projectKey
+                        ? L(`default for ${agentType} (project: ${proj.projectKey})`, `по умолчанию для ${agentType} (проект: ${proj.projectKey})`)
+                        : L(`default for ${agentType}`, `по умолчанию для ${agentType}`);
         const tip = [
           `${roleText} · ${sourceText}`,
           active ? L("Click to change role for this project", "Клик — сменить роль для этого проекта") : null,
@@ -357,13 +371,13 @@ export class ProjectTree {
             cx.stop_propagation();
             this.release();
             if (!active) return;
-            const nextState = nextProjectState(res.projectState);
-            const save = () => roles.commit([{ scope: "project", projectKey: proj.projectKey, agentType, value: nextState }], cx)
-              .catch(err => {
+            cx.spawn(async acx => {
+              try {
+                await roles.cycleProjectRole(proj.projectKey, agentType, acx);
+              } catch (err) {
                 notify({ title: L("Could not save role", "Не удалось сохранить роль"), body: String(err?.message ?? err), level: "warning" });
-              });
-            if (cx?.spawn) cx.spawn(save);
-            else save();
+              }
+            });
           })
           .when(active, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)))
           .when(!active, el => el.opacity(0.5))
@@ -383,9 +397,10 @@ export class ProjectTree {
     // By status: the same sections as the Workshop (need you, done, working,
     // resting); each header folds its section. By hand: one flat list.
     const rows = [];
-    if (!collapsed && roles.errorMessage) {
+    const rolesNotice = roles.errorMessage || roles.rulesError;
+    if (!collapsed && rolesNotice) {
       rows.push(div().id("sessions-roles-error").mx(6).mb(4).px(8).py(5).rounded(radius(6)).border_1().border_color(t.blocked + "50").bg(t.blocked + "14")
-        .text_size(fontSize("agents.meta")).text_color(t.blocked).child(roles.errorMessage));
+        .text_size(fontSize("agents.meta")).text_color(t.blocked).child(rolesNotice));
     }
     let last = null;
     flat.forEach((a, i) => {

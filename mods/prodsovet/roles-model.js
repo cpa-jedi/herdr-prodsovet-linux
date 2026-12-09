@@ -31,6 +31,7 @@ const isStr = v => typeof v === "string";
 // Windows path rules match mods/prodsovet/filesystem.js and project-model.js.
 const WINDOWS_PATH = /^(?:[A-Za-z]:(?:[\\/]|$)|[\\/]{2}[^\\/]+[\\/][^\\/]+)/;
 export const isWindowsPath = p => isStr(p) && WINDOWS_PATH.test(p);
+export const isAbsolutePath = p => isStr(p) && (p.startsWith("/") || isWindowsPath(p));
 const windowsRoot = p => /^(?:[A-Za-z]:|\\\\[^\\]+\\[^\\]+)/.exec(p)[0] + "\\";
 
 export function nativePath(p) {
@@ -64,11 +65,12 @@ export function isHomePath(cwd, home) {
 }
 
 // Single shared project-key calculation for both SESSIONS cards and OPEN PROJECT.
-// Returns null for remote machines, HOME, unknown cwd, or unverified/unavailable/inferred metadata.
+// Returns null for remote machines, HOME (before and after Git), unknown home/cwd,
+// relative paths, or unverified/unavailable/inferred metadata.
 export function projectKey({ cwd, home = null, on = null, meta = null } = {}) {
   if (on != null && on !== "") return null;
-  if (!isStr(cwd) || !cwd.trim()) return null;
-  if (home && isHomePath(cwd, home)) return null;
+  if (!isAbsolutePath(cwd) || !isAbsolutePath(home)) return null;
+  if (isHomePath(cwd, home)) return null;
   if (!isObj(meta) || meta.unavailable || meta.inferred) return null;
   let raw = null;
   if (isStr(meta.main) && meta.main.trim()) raw = meta.main;
@@ -76,26 +78,27 @@ export function projectKey({ cwd, home = null, on = null, meta = null } = {}) {
   else if (isStr(meta.root) && meta.root.trim()) raw = meta.root;
   else if (meta.kind === "folder") raw = isStr(meta.cwd) && meta.cwd.trim() ? meta.cwd : cwd;
   else return null;
+  if (!isAbsolutePath(raw)) return null;
   const key = normalizePath(raw);
   if (!key) return null;
-  if (home && isHomePath(key, home)) return null;
+  if (isHomePath(key, home)) return null;
   return key;
 }
 
-const AGENT_ALIASES = {
-  claude: "claude",
-  "claude-code": "claude",
-  claude_code: "claude",
-  agy: "agy",
-  antigravity: "agy",
-  "antigravity-cli": "agy",
-  hermes: "hermes",
-  "hermes-agent": "hermes",
-  codex: "codex",
-  "codex-cli": "codex",
-  gemini: "gemini",
-  "gemini-cli": "gemini",
-};
+const AGENT_ALIASES = new Map([
+  ["claude", "claude"],
+  ["claude-code", "claude"],
+  ["claude_code", "claude"],
+  ["agy", "agy"],
+  ["antigravity", "agy"],
+  ["antigravity-cli", "agy"],
+  ["hermes", "hermes"],
+  ["hermes-agent", "hermes"],
+  ["codex", "codex"],
+  ["codex-cli", "codex"],
+  ["gemini", "gemini"],
+  ["gemini-cli", "gemini"],
+]);
 const GENERIC_KEYS = new Set(["", "agent", "program", "shell", "terminal", "unknown"]);
 const SAFE_AGENT_KEY = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -110,11 +113,11 @@ export function normalizeAgentType(programOrAgent, app = null) {
   }
   const k = isStr(rawKey) ? rawKey.trim().toLowerCase() : "";
   if (k && !GENERIC_KEYS.has(k)) {
-    return AGENT_ALIASES[k] ?? (SAFE_AGENT_KEY.test(k) ? k : null);
+    return AGENT_ALIASES.get(k) ?? (SAFE_AGENT_KEY.test(k) ? k : null);
   }
   const a = isStr(rawApp) ? rawApp.trim().toLowerCase() : "";
   if (a && !GENERIC_KEYS.has(a)) {
-    return AGENT_ALIASES[a] ?? (SAFE_AGENT_KEY.test(a) ? a : null);
+    return AGENT_ALIASES.get(a) ?? (SAFE_AGENT_KEY.test(a) ? a : null);
   }
   return null;
 }
@@ -135,21 +138,31 @@ export function parseRoles(text) {
   const out = emptyRoles();
   if (raw.defaults !== undefined) {
     if (!isObj(raw.defaults)) return { status: "corrupt", error: "invalid-defaults" };
+    const seenDefaults = new Set();
     for (const [k, v] of Object.entries(raw.defaults)) {
       const type = normalizeAgentType(k);
       if (!type || !ROLES.includes(v)) return { status: "corrupt", error: "invalid-role" };
+      if (seenDefaults.has(type)) return { status: "corrupt", error: "duplicate-agent-key" };
+      seenDefaults.add(type);
       out.defaults[type] = v;
     }
   }
   if (raw.projects !== undefined) {
     if (!isObj(raw.projects)) return { status: "corrupt", error: "invalid-projects" };
+    const seenProjects = new Set();
     for (const [rawProjKey, entry] of Object.entries(raw.projects)) {
+      if (!isAbsolutePath(rawProjKey)) return { status: "corrupt", error: "invalid-project-key" };
       const pk = normalizePath(rawProjKey);
       if (!pk || !isObj(entry)) return { status: "corrupt", error: "invalid-project-entry" };
+      if (seenProjects.has(pk)) return { status: "corrupt", error: "duplicate-project-key" };
+      seenProjects.add(pk);
       const clean = {};
+      const seenAgents = new Set();
       for (const [k, v] of Object.entries(entry)) {
         const type = normalizeAgentType(k);
         if (!type || (v !== null && !ROLES.includes(v))) return { status: "corrupt", error: "invalid-role" };
+        if (seenAgents.has(type)) return { status: "corrupt", error: "duplicate-agent-key" };
+        seenAgents.add(type);
         clean[type] = v;
       }
       if (Object.keys(clean).length > 0) out.projects[pk] = clean;
@@ -183,11 +196,13 @@ export function serializeRoles(data) {
 export function resolveRole(data, agentType, projKey = null) {
   const type = normalizeAgentType(agentType);
   if (!type) return { type: null, role: null, source: "none", projectState: undefined, defaultRole: null };
-  const def = data?.defaults?.[type];
+  const defaults = isObj(data?.defaults) ? data.defaults : null;
+  const def = defaults && Object.hasOwn(defaults, type) ? defaults[type] : undefined;
   const defaultRole = ROLES.includes(def) ? def : null;
   const pk = projKey ? normalizePath(projKey) : null;
-  const proj = pk ? data?.projects?.[pk] : null;
-  if (isObj(proj) && Object.prototype.hasOwnProperty.call(proj, type)) {
+  const projects = isObj(data?.projects) ? data.projects : null;
+  const proj = pk && projects && Object.hasOwn(projects, pk) ? projects[pk] : null;
+  if (isObj(proj) && Object.hasOwn(proj, type)) {
     const val = proj[type];
     if (val === null) return { type, role: null, source: "project", projectState: null, defaultRole };
     if (ROLES.includes(val)) return { type, role: val, source: "project", projectState: val, defaultRole };
@@ -279,20 +294,20 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
     "2. **Стартовая папка терминала**:",
     "   - если задан `$HC_TERMINAL_ID`, возьми `.cwd` из `hc get \"$HC_TERMINAL_ID\" --json` (иначе `pwd -P`);",
     "   - приведи путь к физическому пути (разрешив symlink, например `pwd -P`).",
-    "3. **Домашняя папка `~` (HOME)**: сравни физический `CWD` с физическим `HOME` **до поиска Git**. Если они совпадают, это не проект — для него действуют только `defaults`.",
+    "3. **Домашняя папка `~` (HOME) до поиска Git**: сравни физический `CWD` с физическим `HOME`. Если физический `HOME` определить не удалось или они совпадают, ключ проекта не вычисляется — действуют только `defaults`.",
     "4. **Ключ проекта (`projectRoot`)**:",
-    "   - выполни `git -C \"$CWD\" rev-parse --path-format=absolute --git-common-dir 2>/dev/null`;",
-    "   - если путь оканчивается на `/.git` (на Windows `\\.git`), отбрось суффикс `/.git` — получится корень основного репозитория;",
-    "   - если Git вернул путь без `/.git` (например, отдельный `--git-dir`), используй сам `--git-common-dir` (не подменяй его на `--show-toplevel`, иначе связанные worktree получат разные ключи);",
-    "   - если папка вне Git, используй физический `$CWD`.",
+    "   - выполни `git -C \"$CWD\" rev-parse --path-format=absolute --git-common-dir 2>&1` и проверь код возврата:",
+    "   - при коде 0: если путь оканчивается на `/.git` (на Windows `\\.git`), отбрось `/.git`, иначе оставь `--git-common-dir` (не подменяй его на `--show-toplevel`, чтобы связанные worktree и отдельный `--git-dir` сохраняли единый ключ). **После вычисления проверь повторно**: если полученный `projectRoot` совпал с физическим `HOME` (например, подпапка в репозитории dotfiles в `~`), проектную запись не читай — используй только `defaults`;",
+    "   - при ошибке Git с явным ответом «не Git» (`not a git repository` / `не найден git репозиторий` / `не является репозиторием git`): это подтверждённая папка вне Git — используй физический `$CWD` как `projectRoot`;",
+    "   - при любой другой ошибке Git (недоступная папка, ошибка запуска `git`): не угадывай ключ проекта — проектное переопределение не применяй.",
     "   - На Windows нормализуй разделители к `\\` и приведи путь к нижнему регистру.",
     "5. **Примеры вычисления ключа**:",
     "   - *Symlink*: `/tmp/link-to-app` -> физический `/work/app` -> ключ `/work/app`.",
     "   - *Связанный worktree*: `/work/app-wt` (`--git-common-dir` = `/work/app/.git`) -> отрезаем `/.git` -> ключ `/work/app` (единый с основным checkout).",
     "   - *Отдельный git-dir*: `/work/app` и его worktree `/work/app-wt` имеют `--git-common-dir` = `/var/git/app.git` -> суффикса `/.git` нет -> ключ `/var/git/app.git`.",
     "6. **Порядок поиска в `roles.json`**:",
-    "   - проверь `projects[projectRoot][agentType]`: значение `\"orchestrator\"` или `\"helper\"` задаёт роль; значение `null` явно отключает роль в этом проекте (поиск останавливается, `defaults` не применяются);",
-    "   - если ключа в `projects[projectRoot]` нет (или это HOME), проверь `defaults[agentType]`;",
+    "   - если ключ проекта определён, проверь `projects[projectRoot][agentType]`: значение `\"orchestrator\"` или `\"helper\"` задаёт роль; значение `null` явно отключает роль в этом проекте (поиск останавливается, `defaults` не применяются);",
+    "   - если ключа в `projects[projectRoot]` нет (или это `HOME` / ключ неизвестен), проверь `defaults[agentType]`;",
     "   - если записи нет нигде — роль не назначена (работай как обычно без ограничений роли).",
     "",
     "## Правила ролей",
@@ -304,7 +319,7 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
     "",
     "### Помощник (`helper`)",
     "- Выполняет назначенную задачу строго по файлу задачи; отправляет `ACK`, `DONE` или `BLOCKED` через `hc send` и пишет отчёт с настоящим выводом проверок.",
-    "- Не делает `git push` и не запускает других агентов без явного задания.",
+    "- Не делает `git push` и не запускает других агентов.",
     "",
     "### Роль не назначена",
     "- Работай в обычном режиме без ограничений ролей.",

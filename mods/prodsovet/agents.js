@@ -115,7 +115,13 @@ export class Agents {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
-    if (props()?.role === "projects") { this.projects = new ProjectTree(); this.projects.init(cx); archive.attach(this, cx); roles.attach(cx); }
+    if (props()?.role === "projects") {
+      this.projects = new ProjectTree();
+      this.projects.init(cx);
+      archive.attach(this, cx);
+      this.rolesCx = cx;
+      roles.attach(cx);
+    }
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = stored("changed", {});
     for (const [address, change] of Object.entries(this.changed)) {
@@ -149,7 +155,10 @@ export class Agents {
 
   // The archive's journal: the owning copy writes what is still unsaved.
   async close(_cx) {
-    if (this.projects) await archive.release(this);
+    if (this.projects) {
+      roles.detach(this.rolesCx);
+      await archive.release(this);
+    }
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
