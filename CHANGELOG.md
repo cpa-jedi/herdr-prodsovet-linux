@@ -6,6 +6,15 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- PA-Advanced: an ARCHIVE tab next to PROJECTS and SESSIONS. It keeps closed sessions and terminals for 90 days:
+  a closed tab or pane, a closed space, an agent's `/exit` (seen while the Herdr window is open), a crash or
+  restart. Terminals Herdr's core already remembered as finished are imported too. Each card shows the agent,
+  name, project and branch, when it closed and why when that is known. "Resume" reopens it: Claude Code, Antigravity
+  and Hermes continue the same conversation (`--resume <id>`) with the original long-lived flags in its last folder;
+  without a found id the agent starts afresh there; a plain terminal opens a new shell there. "Hide" moves a card to
+  "Hidden"; nothing is removed from Herdr's core. Sub-agents fold under their parent's card. The session id comes from
+  the agent's own local metadata (see ACCESS.md); an id found only by folder and time is marked as possibly inexact.
+
 ## 0.7.0-linux.1 (2026-12-08)
 
 First release of the Linux edition (cpa-jedi/herdr-prodsovet-linux), based on v0.7.0.
