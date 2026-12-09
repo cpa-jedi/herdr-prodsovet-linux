@@ -381,8 +381,8 @@ export class ProjectTree {
                   expectedKey: proj.projectKey,
                   agentType,
                 }, acx);
-                if (!outcome.ok && outcome.reason === "stale-target") {
-                  notify({ title: L("Project folder changed", "Папка проекта изменилась"), body: L("The card was updated; click again to change its role.", "Карточка обновлена — нажми ещё раз для смены роли."), level: "info" });
+                if (!outcome.ok && (outcome.reason === "stale-target" || outcome.reason === "stale-terminal")) {
+                  notify({ title: L("Session or project changed", "Сессия или проект изменились"), body: L("The card was updated; click again to change its role.", "Карточка обновлена — нажми ещё раз для смены роли."), level: "info" });
                 }
               } catch (err) {
                 notify({ title: L("Could not save role", "Не удалось сохранить роль"), body: String(err?.message ?? err), level: "warning" });

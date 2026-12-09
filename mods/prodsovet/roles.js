@@ -119,10 +119,14 @@ export class RolesService {
       stale.settle(this.data);
     }
     if (this.writeActive && !this.writeActive.settled && this.writeActive.task?.is_done?.()) {
+      const stale = this.writeActive;
       this.writeActive = null;
-      this.committing = 0;
-      this.writeQueue = Promise.resolve();
+      stale.settled = true;
+      if (stale.entered && !stale.exited) {
+        this.committing = Math.max(0, this.committing - 1);
+      }
       this.writeEpoch++;
+      stale.reject(new Error(L("Role save was cancelled.", "Сохранение роли было отменено.")));
     }
     for (const [addr, entry] of [...this.termInFlight.entries()]) {
       if (!entry.settled && entry.task?.is_done?.()) {
@@ -270,116 +274,122 @@ export class RolesService {
     return false;
   }
 
-  // Serialized key-level operation queue executed inside owner-independent tasks
-  // (`owner: null`) so closing the initiating view never leaves the tail wedged.
-  commit(opsOrBuilder, cx = null) {
-    this.recoverCancelledWaits();
-    const execute = async acx => {
-      if (this.disabled) throw new Error(L("Roles storage is unavailable.", "Хранилище ролей недоступно."));
-      this.committing++;
-      let notifyNeeded = false;
-      let resolvedOps = typeof opsOrBuilder === "function" ? null : R.coalesceOperations(opsOrBuilder);
-      let lastErr = null;
-      try {
-        for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
-          let diskText = null;
-          try {
-            diskText = await herdr.readTextFile(ROLES_FILE());
-          } catch (e) {
-            this.readOnly = true;
-            this.error = "unreadable";
-            this.errorMessage = String(e?.message ?? e);
-            notifyNeeded = true;
-            throw new Error(L("Could not read roles.json.", "Не удалось прочитать roles.json."));
-          }
-          const parsed = R.parseRoles(diskText);
-          if (parsed.status === "newer") {
-            this.readOnly = true;
-            this.error = "newer";
-            this.text = diskText;
-            this.errorMessage = L(`roles.json uses newer format version ${parsed.version}.`, `roles.json имеет более новую версию формата (${parsed.version}).`);
-            notifyNeeded = true;
-            throw new Error(this.errorMessage);
-          }
-          if (parsed.status === "corrupt") {
-            this.readOnly = true;
-            this.error = "corrupt";
-            this.text = diskText;
-            this.errorMessage = L("roles.json is invalid; existing file was left untouched.", "Файл roles.json повреждён; файл на диске не перезаписан.");
-            notifyNeeded = true;
-            throw new Error(this.errorMessage);
-          }
-          if (resolvedOps === null) {
-            resolvedOps = R.coalesceOperations(opsOrBuilder(parsed.data));
-          }
-          if (!resolvedOps.length) {
-            this.data = parsed.data;
-            this.text = diskText;
-            this.readOnly = false;
-            this.error = null;
-            this.errorMessage = null;
-            this.loaded = true;
-            this.lastLoadedAt = Date.now();
-            this.writeEpoch++;
-            notifyNeeded = true;
-            return this.data;
-          }
-          const nextData = R.applyOperations(parsed.data, resolvedOps);
-          const nextText = R.serializeRoles(nextData);
-          if (R.byteLength(nextText) > R.MAX_BYTES) {
-            throw new Error(L("roles.json exceeds the size limit.", "roles.json превышает допустимый размер."));
-          }
-          if (diskText !== null && diskText === nextText) {
-            this.data = nextData;
-            this.text = diskText;
-            this.readOnly = false;
-            this.error = null;
-            this.errorMessage = null;
-            this.loaded = true;
-            this.lastLoadedAt = Date.now();
-            this.writeEpoch++;
-            notifyNeeded = true;
-            return nextData;
-          }
-          if (diskText === null) await ensureDataDir();
-          try {
-            await herdr.writeTextFile(ROLES_FILE(), nextText, diskText);
-          } catch (e) {
-            lastErr = e;
-            continue;
-          }
-          this.data = nextData;
-          this.text = nextText;
+  async _executeCommit(opsOrBuilder, acx = null, active = null) {
+    if (this.disabled) throw new Error(L("Roles storage is unavailable.", "Хранилище ролей недоступно."));
+    this.committing++;
+    let notifyNeeded = false;
+    let resolvedOps = typeof opsOrBuilder === "function" ? null : R.coalesceOperations(opsOrBuilder);
+    let lastErr = null;
+    try {
+      for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+        if (active?.settled) return this.data;
+        let diskText = null;
+        try {
+          diskText = await herdr.readTextFile(ROLES_FILE());
+        } catch (e) {
+          if (active?.settled) return this.data;
+          this.readOnly = true;
+          this.error = "unreadable";
+          this.errorMessage = String(e?.message ?? e);
+          notifyNeeded = true;
+          throw new Error(L("Could not read roles.json.", "Не удалось прочитать roles.json."));
+        }
+        if (active?.settled) return this.data;
+        const parsed = R.parseRoles(diskText);
+        if (parsed.status === "newer") {
+          this.readOnly = true;
+          this.error = "newer";
+          this.text = diskText;
+          this.errorMessage = L(`roles.json uses newer format version ${parsed.version}.`, `roles.json имеет более новую версию формата (${parsed.version}).`);
+          notifyNeeded = true;
+          throw new Error(this.errorMessage);
+        }
+        if (parsed.status === "corrupt") {
+          this.readOnly = true;
+          this.error = "corrupt";
+          this.text = diskText;
+          this.errorMessage = L("roles.json is invalid; existing file was left untouched.", "Файл roles.json повреждён; файл на диске не перезаписан.");
+          notifyNeeded = true;
+          throw new Error(this.errorMessage);
+        }
+        if (resolvedOps === null) {
+          resolvedOps = R.coalesceOperations(opsOrBuilder(parsed.data));
+        }
+        if (!resolvedOps.length) {
+          this.data = parsed.data;
+          this.text = diskText;
           this.readOnly = false;
           this.error = null;
           this.errorMessage = null;
           this.loaded = true;
           this.lastLoadedAt = Date.now();
           this.writeEpoch++;
-          this.invalidateCards();
+          notifyNeeded = true;
+          return this.data;
+        }
+        const nextData = R.applyOperations(parsed.data, resolvedOps);
+        const nextText = R.serializeRoles(nextData);
+        if (R.byteLength(nextText) > R.MAX_BYTES) {
+          throw new Error(L("roles.json exceeds the size limit.", "roles.json превышает допустимый размер."));
+        }
+        if (diskText !== null && diskText === nextText) {
+          this.data = nextData;
+          this.text = diskText;
+          this.readOnly = false;
+          this.error = null;
+          this.errorMessage = null;
+          this.loaded = true;
+          this.lastLoadedAt = Date.now();
+          this.writeEpoch++;
           notifyNeeded = true;
           return nextData;
         }
-        this.error = "write";
-        this.errorMessage = String(lastErr?.message ?? lastErr ?? L("Failed to save roles.json after concurrent edits.", "Не удалось сохранить roles.json после одновременной правки."));
+        if (diskText === null) await ensureDataDir();
+        if (active?.settled) return this.data;
+        try {
+          await herdr.writeTextFile(ROLES_FILE(), nextText, diskText);
+        } catch (e) {
+          lastErr = e;
+          continue;
+        }
+        if (active?.settled) return this.data;
+        this.data = nextData;
+        this.text = nextText;
+        this.readOnly = false;
+        this.error = null;
+        this.errorMessage = null;
+        this.loaded = true;
+        this.lastLoadedAt = Date.now();
+        this.writeEpoch++;
+        this.invalidateCards();
         notifyNeeded = true;
-        throw new Error(this.errorMessage);
-      } finally {
-        this.committing = Math.max(0, this.committing - 1);
-        if (notifyNeeded) this.notifyAll(acx);
+        return nextData;
       }
-    };
+      this.error = "write";
+      this.errorMessage = String(lastErr?.message ?? lastErr ?? L("Failed to save roles.json after concurrent edits.", "Не удалось сохранить roles.json после одновременной правки."));
+      notifyNeeded = true;
+      throw new Error(this.errorMessage);
+    } finally {
+      if (!active?.settled) this.committing = Math.max(0, this.committing - 1);
+      if (notifyNeeded && !active?.settled) this.notifyAll(acx);
+    }
+  }
 
+  _enqueueWrite(cx, taskBody) {
+    this.recoverCancelledWaits();
     const p = this.writeQueue.then(() => new Promise((resolve, reject) => {
-      const active = { task: null, settled: false };
+      const active = { task: null, settled: false, reject, entered: false, exited: false };
       this.writeActive = active;
       try {
         active.task = spawnIndependent(cx, async acx => {
+          active.entered = true;
           try {
-            resolve(await execute(acx));
+            const res = await taskBody(acx, active);
+            if (!active.settled) resolve(res);
           } catch (err) {
-            reject(err);
+            if (!active.settled) reject(err);
           } finally {
+            active.exited = true;
             active.settled = true;
             if (this.writeActive === active) this.writeActive = null;
           }
@@ -394,6 +404,12 @@ export class RolesService {
     return p;
   }
 
+  // Serialized key-level operation queue executed inside owner-independent tasks
+  // (`owner: null`) so closing the initiating view never leaves the tail wedged.
+  commit(opsOrBuilder, cx = null) {
+    return this._enqueueWrite(cx, (acx, active) => this._executeCommit(opsOrBuilder, acx, active));
+  }
+
   cycleProjectRole(projectKey, agentType, acx = null) {
     return this.commit(freshData => {
       const cur = R.resolveRole(freshData, agentType, projectKey);
@@ -402,57 +418,113 @@ export class RolesService {
     }, acx);
   }
 
-  // Click-time freshness check: re-resolves physical paths and Git identity before writing,
-  // preventing writes to a stale project key when e.g. a symlink moved A -> B.
-  async verifyAndCycleProjectRole({ address, rawCwd = null, machine = null, createdMs = null, expectedKey, agentType }, cx = null) {
+  // Click-time freshness check executed INSIDE the write queue right before building/writing the op:
+  // verifies live terminal generation (`created_ms`) and starting `cwd` via fresh `hc get` / `terminals()`,
+  // then resolves physical path and Git identity so a delayed queue or moved symlink never writes stale A.
+  verifyAndCycleProjectRole({ address, rawCwd = null, machine = null, createdMs = null, expectedKey, agentType }, cx = null) {
     if (machine != null || (typeof address === "string" && address.includes("/"))) {
-      return { ok: false, reason: "remote" };
+      return Promise.resolve({ ok: false, reason: "remote" });
     }
-    let effectiveCwd = rawCwd;
-    if (!effectiveCwd) {
+    return this._enqueueWrite(cx, async (acx, active) => {
+      let effectiveCwd = rawCwd;
+      let effectiveCreatedMs = createdMs;
+      let hcOk = false;
       try {
         const det = await hcRun(["get", address, "--json"]);
         if (!det.code && det.stdout) {
+          hcOk = true;
           const obj = JSON.parse(det.stdout);
-          if (typeof obj?.cwd === "string" && obj.cwd.trim()) {
-            effectiveCwd = obj.cwd;
-            this.termCwds.set(address, { createdMs, cwd: effectiveCwd, at: Date.now() });
+          if (obj?.state && obj.state !== "live") {
+            this.termProjects.delete(address);
+            this.termCwds.delete(address);
+            this.notifyAll(acx);
+            return { ok: false, reason: "stale-terminal" };
+          }
+          const liveCreatedMs = Number.isSafeInteger(obj?.created_ms) ? obj.created_ms : null;
+          const liveCwd = typeof obj?.cwd === "string" && obj.cwd.trim() ? obj.cwd : null;
+          if ((createdMs !== null && liveCreatedMs !== null && liveCreatedMs !== createdMs) ||
+              (rawCwd && liveCwd && liveCwd !== rawCwd)) {
+            this.termProjects.delete(address);
+            this.termCwds.delete(address);
+            this.notifyAll(acx);
+            return { ok: false, reason: "stale-terminal" };
+          }
+          if (liveCwd) {
+            effectiveCwd = liveCwd;
+            effectiveCreatedMs = liveCreatedMs ?? createdMs;
+            this.termCwds.set(address, { createdMs: effectiveCreatedMs, cwd: effectiveCwd, at: Date.now() });
           }
         }
       } catch { /* fall through */ }
-    }
-    if (!effectiveCwd) {
-      this.termProjects.delete(address);
-      this.notifyAll(cx);
-      return { ok: false, reason: "unavailable" };
-    }
-    const physHome = await this.physicalHome(true);
-    const physCwd = await this.physicalPath(effectiveCwd, null, true);
-    if (!physHome || !physCwd) {
-      this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status: "unavailable", projectKey: null, checkedAt: Date.now() });
-      this.notifyAll(cx);
-      return { ok: false, reason: "unavailable" };
-    }
-    if (R.isHomePath(physCwd, physHome)) {
-      this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status: "home", projectKey: null, checkedAt: Date.now() });
-      this.notifyAll(cx);
-      return { ok: false, reason: "home" };
-    }
-    const meta = await inspectCheckout(herdr.exec, physCwd, null);
-    const freshKey = R.projectKey({ cwd: physCwd, home: physHome, on: null, meta });
-    const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
-    const status = freshKey ? "ready" : R.isHomePath(metaRoot, physHome) ? "home" : "unavailable";
-    this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status, projectKey: freshKey, checkedAt: Date.now() });
-    if (!freshKey) {
-      this.notifyAll(cx);
-      return { ok: false, reason: status };
-    }
-    if (freshKey !== expectedKey) {
-      this.notifyAll(cx);
-      return { ok: false, reason: "stale-target", actualKey: freshKey };
-    }
-    await this.cycleProjectRole(freshKey, agentType, cx);
-    return { ok: true, projectKey: freshKey };
+
+      if (typeof herdr.terminals === "function") {
+        const allTerms = herdr.terminals();
+        if (Array.isArray(allTerms) && allTerms.length > 0) {
+          const curTerm = allTerms.find(t => t && t.address === address);
+          if (!curTerm && !hcOk) {
+            this.termProjects.delete(address);
+            this.termCwds.delete(address);
+            this.notifyAll(acx);
+            return { ok: false, reason: "stale-terminal" };
+          }
+          if (curTerm) {
+            if (curTerm.state && curTerm.state !== "live") {
+              this.termProjects.delete(address);
+              this.termCwds.delete(address);
+              this.notifyAll(acx);
+              return { ok: false, reason: "stale-terminal" };
+            }
+            const tCreatedMs = Number.isSafeInteger(curTerm.created_ms) ? curTerm.created_ms : null;
+            const tCwd = typeof curTerm.cwd === "string" && curTerm.cwd.trim() ? curTerm.cwd : null;
+            if ((createdMs !== null && tCreatedMs !== null && tCreatedMs !== createdMs) ||
+                (rawCwd && tCwd && tCwd !== rawCwd)) {
+              this.termProjects.delete(address);
+              this.termCwds.delete(address);
+              this.notifyAll(acx);
+              return { ok: false, reason: "stale-terminal" };
+            }
+            if (!effectiveCwd && tCwd) effectiveCwd = tCwd;
+          }
+        }
+      }
+
+      if (!effectiveCwd) {
+        this.termProjects.delete(address);
+        this.notifyAll(acx);
+        return { ok: false, reason: "unavailable" };
+      }
+      const physHome = await this.physicalHome(true);
+      const physCwd = await this.physicalPath(effectiveCwd, null, true);
+      if (!physHome || !physCwd) {
+        this.termProjects.set(address, { createdMs: effectiveCreatedMs, rawCwd: effectiveCwd, status: "unavailable", projectKey: null, checkedAt: Date.now() });
+        this.notifyAll(acx);
+        return { ok: false, reason: "unavailable" };
+      }
+      if (R.isHomePath(physCwd, physHome)) {
+        this.termProjects.set(address, { createdMs: effectiveCreatedMs, rawCwd: effectiveCwd, status: "home", projectKey: null, checkedAt: Date.now() });
+        this.notifyAll(acx);
+        return { ok: false, reason: "home" };
+      }
+      const meta = await inspectCheckout(herdr.exec, physCwd, null);
+      const freshKey = R.projectKey({ cwd: physCwd, home: physHome, on: null, meta });
+      const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
+      const status = freshKey ? "ready" : R.isHomePath(metaRoot, physHome) ? "home" : "unavailable";
+      this.termProjects.set(address, { createdMs: effectiveCreatedMs, rawCwd: effectiveCwd, status, projectKey: freshKey, checkedAt: Date.now() });
+      if (!freshKey) {
+        this.notifyAll(acx);
+        return { ok: false, reason: status };
+      }
+      if (freshKey !== expectedKey) {
+        this.notifyAll(acx);
+        return { ok: false, reason: "stale-target", actualKey: freshKey };
+      }
+      await this._executeCommit(freshData => {
+        const cur = R.resolveRole(freshData, agentType, freshKey);
+        const nextState = R.nextProjectState(cur.projectState);
+        return [{ scope: "project", projectKey: freshKey, agentType, value: nextState }];
+      }, acx, active);
+      return { ok: true, projectKey: freshKey };
+    });
   }
 
   resolve(agentOrProgram, projKey = null) {
