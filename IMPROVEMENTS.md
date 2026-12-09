@@ -1,0 +1,103 @@
+# Improvements in the Linux edition
+
+This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prodsovet-linux), an independent Linux edition of [Dan4eck/herdr-prodsovet](https://github.com/Dan4eck/herdr-prodsovet) based on v0.7.0. Existing macOS and Windows code paths are kept. Code is licensed under Apache-2.0; third-party materials and mascots are listed in [NOTICE](NOTICE) and `licenses/`.
+
+## Linux port
+
+**What it does**
+
+- Adds Linux support in `install.py` and across all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`), with Linux key bindings in `keys.linux.json` (Windows bindings without `Ctrl+T`, which shells and `fzf` use; a new terminal is `Ctrl+Shift+T`).
+- Implements Linux file and desktop actions in `mods/my-files/system.py` and `mods/my-files/file-ops.py`: clipboard via `wl-copy`/`wl-paste` (when `WAYLAND_DISPLAY` is set), `xclip`, or `xsel`; exclusive rename via `renameat2` (`RENAME_NOREPLACE`); Trash via `gio trash` (fallback `trash-put` or `kioclient`); opening files and allowed links (`http(s)://`, `vscode://`, `obsidian://`) with `xdg-open` while refusing programs, scripts, and launchers; revealing items in the file manager via D-Bus `org.freedesktop.FileManager1.ShowItems` (fallback to opening the folder with `xdg-open`).
+- Adds Linux app icon lookup (`mods/file-tab/app-icon.py`) from `.desktop` entries (including Flatpak and Snap exports) for VS Code and Obsidian, plus image dimension reading (`mods/file-tab/image-size.py`) so Markdown preview draws pictures.
+- Supports Claude Code session fork on Linux (including npm `node` and `~/.local/share/claude/versions/<x.y.z>`), Antigravity conversation titles via `/proc/<pid>/fd` (`mods/prodsovet/antigravity-titles.py`), `"Choose…"` instead of `"Finder…"` in Open project outside macOS, and commit subject suggestions via `claude -p` (Haiku, no tools, MCP servers, or user settings) when Codex is absent.
+
+**How to enable / configure**
+
+- Install `git`, `python3`, `ripgrep`, `xdg-utils` (`xdg-open`), `libglib2.0-bin` (`gio`), and a clipboard tool (`xclip` or `xsel` on X11, `wl-clipboard` on Wayland); `install.py` names any missing dependencies.
+- Run `python3 install.py --apply` and switch the layout with `herdr-app do layout.switch --name PA-Advanced`.
+
+**Limitations**
+
+- Tested on Linux Mint 22.3 (Cinnamon, X11, Nemo) with Herdr App 0.1.20 and Core 0.1.23.
+- Wayland, GNOME, KDE, and Codex on Linux (including Codex session fork on Linux) have not been tested.
+
+## Claude limits via Claude Code statusLine
+
+**What it does**
+
+- Shows Claude Code's 5-hour (`5h`) and 7-day (`7d`) usage windows in the status bar on any OS without reading an OAuth token or contacting Anthropic's API from this package.
+- `mods/prodsovet/claude-statusline.py` receives `rate_limits` from Claude Code on stdin, writes them to `~/.cache/herdr-prodsovet/claude-limits.json` (`$XDG_CACHE_HOME` if set), and prints a short status line (`Model · 5h N% · 7d N%`) for Claude Code.
+- `mods/prodsovet/limits.py` reads that cache file first on every system and resets expired windows to `0%`. On macOS only, it falls back to the Keychain OAuth token if the file is missing; on Linux and Windows, no token is read.
+
+**How to enable / configure**
+
+- Enable limits during installation (`--with-limits`, or set `"claude": true` in `~/.config/herdr-app/mods/prodsovet/limits.local.json`).
+- Add to `~/.claude/settings.json` (the installer does not modify Claude Code's settings):
+  ```json
+  "statusLine": {"type": "command", "command": "python3 ~/.config/herdr-app/mods/prodsovet/claude-statusline.py"}
+  ```
+
+**Limitations**
+
+- Numbers update only while a Claude Code session is running and reports `rate_limits`.
+- Without this `statusLine` entry, Claude limits do not appear on Linux or Windows.
+
+## CloseRouter spending (Hermes)
+
+**What it does**
+
+- Displays CloseRouter spending and balance in the status bar for Hermes Agent users: charged cost for today (`D`), 7 days (`7D`), and 30 days (`30D`) in the local time zone, plus account balance (`BAL`), with token and request counts on hover.
+- `mods/prodsovet/closerouter.py` finds the first custom provider in `~/.hermes/config.yaml` (or `$HERMES_HOME`) whose `base_url` uses `api.closerouter.dev`, reads its `key_env` from the environment or `~/.hermes/.env`, and queries `GET /v1/usage` and `GET /v1/credits` on `https://api.closerouter.dev/v1` roughly every three minutes while the status bar is visible.
+
+**How to enable / configure**
+
+- Off by default. Set `"closerouter": true` in `~/.config/herdr-app/mods/prodsovet/limits.local.json` (see `mods/prodsovet/limits.example.json`), with a CloseRouter provider and key configured for Hermes.
+
+**Limitations**
+
+- Shows total spending across the entire CloseRouter account (all keys), not per-session or per-agent cost.
+- Refreshes only while the status bar is shown and requires a Hermes provider with `closerouter.dev` in `base_url` and an available API key.
+
+## Per-element sizing via `appearance.local.json`
+
+**What it does**
+
+- Lets you override profile settings (text sizes, metrics, fonts, colors) and layout block sizes (`blocks`, mapping a block `id` to `px` from 8 to 2000, such as the `status` strip or `sidebar`) in `~/.config/herdr-app/appearance.local.json` without editing package files.
+- `sync_appearance.py` applies those overrides over `appearance_profiles.json` and records the updated file checksums in `.herdr-prodsovet-install.json`. `install.py` re-applies `appearance.local.json` after every install and `--update`, so updates do not treat regenerated files as manual edits.
+
+**How to enable / configure**
+
+- Create `~/.config/herdr-app/appearance.local.json`, for example:
+  ```json
+  {"PA-Advanced": {"text": {"status": {"body": 13}}, "blocks": {"status": 26}}}
+  ```
+- Run `python3 ~/.config/herdr-app/sync_appearance.py`. To restore package defaults, delete the file and run the script again.
+
+**Limitations**
+
+- Profile overrides may only set fields that already exist in `appearance_profiles.json` with matching types; unknown keys, wrong types, or missing block IDs fail validation.
+- `blocks` accepts `8` to `2000` px and only affects layout blocks that already have a `size` field; stock Herdr UI components keep their own sizing rules.
+
+## ARCHIVE tab
+
+**What it does**
+
+- Adds an `ARCHIVE` tab next to `PROJECTS` and `SESSIONS` in `PA-Advanced` to keep closed sessions and terminals for 90 days in `~/.config/herdr-app/data/prodsovet/archive.json` (under 1 MiB).
+- Records closed tabs and panes, closed spaces, agent `/exit` (seen while the Herdr window is open), crashes or restarts, and finished terminals imported from `herdr-core` (`hc ls --all`, `hc get`). Sub-agents fold under their parent card.
+- Card actions: **Resume** continues a Claude Code, Antigravity, or Hermes conversation (`--resume <id>`) with recognized long-lived flags in its last folder; **Start afresh** launches the agent there when no session ID was found; **Open terminal** opens a new shell there for plain terminals or other programs; **Hide** moves a card to the hidden/resumed list (**Return** restores it) without removing anything from `herdr-core`.
+- `mods/prodsovet/sessions.py` looks up session IDs read-only in local agent metadata within fixed folders (live/closed Claude Code files under `~/.claude`, live Antigravity locks via `/proc/<pid>/fd` or `lsof` and `~/.gemini/antigravity-cli/history.jsonl`, and Hermes `sessions` in `state.db`). An ID matched only by folder and time is marked with `?` (`continues the conversation?`).
+
+**How to enable / configure**
+
+- Built into `PA-Advanced` (`prodsovet` mod); no separate setup is needed. Requires a Herdr version providing `hc`, `readTextFile`, and `writeTextFile`.
+
+**Limitations**
+
+- `/exit` while the Herdr window is closed is recorded as a plain close when the tab closes; on Windows, `/exit` appears only when the terminal closes.
+- Helpers whose parent could not be read from `herdr-core` at import time may be missed.
+- Remote machines have no session ID lookup, so **Resume** starts the agent afresh there.
+- Verified with automated tests and live core/resolver probes on Linux Mint 22.3; live clicks on the ARCHIVE tab in the Herdr window, live core-crash recovery, remote machines, macOS, and Windows were not tested live yet (see [VALIDATION.md](VALIDATION.md)).
+
+## Planned
+
+Future improvements will be added here.
