@@ -13,6 +13,8 @@ const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
 let execFixture=null;
 let focusNow=()=>({space:'main',agent:'a1'});
+let rolesStorageOn=false, rolesFailWrite=false;
+const rolesDisk=new Map();
 function element(type='div') {
  const node={type,_children:[],events:{},attrs:{}};
  const proxy=new Proxy(node,{get(target,key){
@@ -35,7 +37,16 @@ const theme=()=>new Proxy({}, {get:()=> '#777777'});
 const host={
  spaces:()=>sp,panes:()=>ps,terminals:()=>ts,agents:()=>ag.map(a=>({...a})),props:()=>pr,
  machines:()=>machineList,focused:()=>focusNow(),
- shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),home:()=>'/home/test',appHome:()=>root,
+ shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
+ checking:()=>!rolesStorageOn,
+ readTextFile:async p=>rolesDisk.has(p)?rolesDisk.get(p):null,
+ writeTextFile:async(p,text,expected)=>{
+   calls.push({write:p,text,expected});
+   if(rolesFailWrite)throw Error('CAS write failed');
+   const cur=rolesDisk.has(p)?rolesDisk.get(p):null;
+   if(cur!==expected)throw Error('CAS conflict');
+   rolesDisk.set(p,text);return null;
+ },
  settings:()=>({dark:true}),window:()=>({active:true,platform:process.platform==='win32'?'windows':'macos'}),theme,
  layout:()=>({id:'sidebar',size:{px:width}}),setAgentOrder:x=>order=x,
  run:(name,args)=>calls.push({name,args}),notify:n=>calls.push({notify:n}),playSound:x=>calls.push({sound:x}),openOverlay:p=>calls.push({overlay:p}),closeOverlay:id=>calls.push({close:id}),
@@ -48,7 +59,7 @@ const host={
    return {code:1,stdout:'',stderr:'unavailable'};
  }
 };
-const ctx=vm.createContext({console,Date,JSON,Object,String,Number,Set,Map,Error,Boolean,Math,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
+const ctx=vm.createContext({console,Date,JSON,Object,String,Number,Set,Map,Error,Boolean,Math,TextEncoder,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
 const cache=new Map();
 function synth(name,exports){const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const[k,v]of Object.entries(exports))this.setExport(k,v)},{context:ctx,identifier:name});cache.set(name,m);}
 synth('herdr',host);
@@ -578,5 +589,215 @@ try {
    const tabs=new tabsModule.namespace.default();tabs.init();assert.equal(tabs.panels.keep,'files');
    storage.set('panels','[]');tabs.init();assert.deepEqual(plain(tabs.panels),{});
  });
+
+ // ── Agent roles UI tests ──
+ const rolesModule=await load(path.join(root,'mods/prodsovet/roles.js'));await rolesModule.evaluate();
+ const rolesSvc=rolesModule.namespace.roles;
+ const rolesJsonPath=()=>path.join(temp,'app/data/prodsovet/roles.json');
+
+ await test('Sessions role badge appears only in Sessions, cycles 4 states, and never focuses or starts drag',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1');
+   try {
+     // Set default codex=helper and terminal cwd in repo (different from pane cwd wt, to verify terminal initial cwd wins)
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
+     ts=ts.map(t=>({...t,cwd:t.address==='a1'?repo:t.address==='a2'?wt:t.cwd}));
+     ps=ps.map(p=>p.terminal==='a1'?{...p,cwd:wt}:p);
+     await rolesSvc.refresh(cx,{force:true});
+
+     // Projects view has no role badge
+     state.set('projects.view.v1','projects');
+     tree=owner.render(cx);await flush();
+     assert.equal(byId(tree,'role-a1'),undefined);
+
+     // Sessions view shows role badge
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);await flush();
+     tree=owner.render(cx);
+     const badge=byId(tree,'role-a1');
+     assert.ok(badge);
+     assert.equal(text(badge),'ПОМ');
+     assert.ok(badge.attrs.tooltip.includes('по умолчанию для codex'));
+
+     // Clicking badge stops propagation, clears drag, never focuses pane or sets manual sort
+     let stops=0;
+     const spyCx={...cx,stop_propagation(){stops++;}};
+     calls.length=0;
+     // Simulate mousedown on row then mousedown/mouseup/click on badge
+     byId(tree,'ag-a1').events.on_mouse_down();
+     assert.ok(owner.projects.pressed);
+     badge.events.on_mouse_down({},spyCx);
+     assert.equal(owner.projects.pressed,null);
+     badge.events.on_mouse_up({},spyCx);
+     badge.events.on_click({},spyCx);
+     await flush();
+     assert.equal(stops,3);
+     assert.equal(calls.some(c=>c.name==='pane.focus'),false);
+     assert.notEqual(state.get('projects.sessionsManual.v1'),true);
+
+     // State 1 -> orchestrator
+     tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'ОРК');
+     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('для этого проекта'));
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)].codex,'orchestrator');
+
+     // State 2 -> helper (explicit for project)
+     byId(tree,'role-a1').events.on_click({},spyCx);await flush();
+     tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'ПОМ');
+     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('для этого проекта'));
+
+     // State 3 -> explicit null (stops default helper!)
+     byId(tree,'role-a1').events.on_click({},spyCx);await flush();
+     tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'—');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)].codex,null);
+
+     // State 4 -> back to inherit default (helper)
+     byId(tree,'role-a1').events.on_click({},spyCx);await flush();
+     tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'ПОМ');
+     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('по умолчанию для codex'));
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)],undefined);
+
+     // Ordinary row click and drag still work
+     calls.length=0;
+     byId(tree,'ag-a1').events.on_click();
+     assert.deepEqual(plain(calls.filter(c=>c.name==='pane.focus')),[{name:'pane.focus',args:{pane:'p1'}}]);
+     byId(tree,'ag-a1').events.on_mouse_down();
+     byId(tree,'ag-a2').events.on_mouse_move({},cx);
+     byId(tree,'ag-a2').events.on_mouse_up({},cx);
+     assert.equal(state.get('projects.sessionsManual.v1'),true);
+   } finally {
+     rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     ts=savedTs;ps=savedPs;ag=savedAg;sp=savedSp;
+     state.set('projects.view.v1',savedView??'projects');
+     state.delete('projects.sessionOrder.v1');state.delete('projects.sessionsManual.v1');
+   }
+ });
+
+ await test('Sessions excludes HOME, remote cards (even with matching local path), and generic keys without app from writing project roles',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1'),savedMachines=machineList;
+   try {
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
+     await rolesSvc.refresh(cx,{force:true});
+     machineList=[{name:null,layout:'ready'},{name:'vps',layout:'ready'}];
+     sp=[
+       {id:'homeSp',name:'~',machine:null,folder:'/home/test',active:true,tabs:[{id:'th',name:'1'}]},
+       {id:'remSp',name:'project',machine:'vps',folder:repo,active:false,tabs:[{id:'tr',name:'1'}]},
+       {id:'genSp',name:'gen',machine:null,folder:repo,active:false,tabs:[{id:'tg',name:'1'}]},
+     ];
+     ps=[
+       {pane:'ph',tab:'th',terminal:'tHome',cwd:'/home/test',program:{agent:true,name:'Codex',key:'codex'}},
+       {pane:'pr',tab:'tr',terminal:'vps/tRem',cwd:repo,program:{agent:true,name:'Codex',key:'codex'}},
+       {pane:'pg',tab:'tg',terminal:'tGen',cwd:repo,program:{agent:true,name:'Agent',key:'agent'},app:null},
+     ];
+     ts=[
+       {address:'tHome',state:'live',cwd:'/home/test',program:ps[0].program},
+       {address:'vps/tRem',state:'live',cwd:repo,program:ps[1].program},
+       {address:'tGen',state:'live',cwd:repo,program:ps[2].program,app:null},
+     ];
+     ag=[
+       {address:'tHome',pane:'ph',space:'homeSp',space_name:'~',tab:'th',status:'idle',program:ps[0].program},
+       {address:'vps/tRem',pane:'pr',space:'remSp',space_name:'project',tab:'tr',status:'idle',program:ps[1].program},
+       {address:'tGen',pane:'pg',space:'genSp',space_name:'gen',tab:'tg',status:'idle',program:ps[2].program,app:null},
+     ];
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);await flush();
+     tree=owner.render(cx);
+
+     // Generic agent without app gets no role badge
+     assert.equal(byId(tree,'role-tGen'),undefined);
+
+     // HOME and remote cards render disabled badges that do not write to roles.json on click
+     const before=rolesDisk.get(rolesJsonPath());
+     byId(tree,'role-tHome').events.on_click({},cx);await flush();
+     byId(tree,'role-vps/tRem').events.on_click({},cx);await flush();
+     assert.equal(rolesDisk.get(rolesJsonPath()),before);
+     assert.equal(byId(tree,'role-tHome').attrs.opacity,0.5);
+     assert.equal(byId(tree,'role-vps/tRem').attrs.opacity,0.5);
+   } finally {
+     rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     ts=savedTs;ps=savedPs;ag=savedAg;sp=savedSp;machineList=savedMachines;
+     state.set('projects.view.v1',savedView??'projects');
+   }
+ });
+
+ await test('OPEN PROJECT orders 01..04, saves roles before space.new/select, keeps dialog open on write error, and skips save on remote',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedMachines=machineList;
+   const targetDir=path.join(temp,'open-proj-roles');fs.mkdirSync(targetDir);
+   try {
+     pr={role:'open-project'};
+     const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
+     const ui=dialog.render();
+     const labels=nodes(ui).map(n=>text(n)).filter(Boolean);
+     const allText=text(ui);
+     assert.ok(allText.indexOf('01') < allText.indexOf('02'));
+     assert.ok(allText.indexOf('02') < allText.indexOf('03'));
+     assert.ok(allText.indexOf('РОЛИ') !== -1);
+     assert.ok(allText.indexOf('03') < allText.indexOf('04'));
+     assert.ok(allText.indexOf('ПАПКА') > allText.indexOf('РОЛИ'));
+
+     // Choose orchestrator for codex in this project, verify saved BEFORE space.new
+     byId(ui,'open-project-role-codex-orchestrator').events.on_click({},cx);
+     dialog.path=targetDir;calls.length=0;dialog.submit(cx);await flush();
+     const writeIdx=calls.findIndex(c=>c.write===rolesJsonPath());
+     const openIdx=calls.findIndex(c=>c.name==='space.new');
+     assert.ok(writeIdx>=0 && openIdx>writeIdx);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(targetDir)].codex,'orchestrator');
+     assert.ok(calls.some(c=>'close' in c));
+
+     // Write error keeps dialog open with draft preserved and never calls space.new/select
+     const dialogErr=new openerModule.namespace.default();dialogErr.init({},cx);await flush();
+     byId(dialogErr.render(),'open-project-role-codex-helper').events.on_click({},cx);
+     rolesFailWrite=true;
+     dialogErr.path=targetDir;calls.length=0;dialogErr.submit(cx);await flush();
+     rolesFailWrite=false;
+     assert.ok(dialogErr.error);
+     assert.equal(dialogErr.roleDraft.get('codex').role,'helper');
+     assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
+
+     // Project-scoped draft for HOME is rejected; checking Default allows saving for HOME
+     execFixture=async(cmd,args,opts)=>{
+       if(cmd==='pwd'&&!opts?.on)return {code:0,stdout:'/home/test\n',stderr:''};
+       if(cmd==='git'&&!opts?.on)return {code:1,stdout:'',stderr:'not a git repository'};
+       return {code:1,stdout:'',stderr:'unavailable'};
+     };
+     dialogErr.path='/home/test';calls.length=0;dialogErr.submit(cx);await flush();
+     assert.ok(dialogErr.error);
+     assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
+
+     // Remote machine hides 03 ROLES and skips saving even when local draft existed
+     machineList=[{name:null,layout:'ready'},{name:'server',layout:'ready'}];
+     execFixture=async(cmd,args,opts)=>{
+       if(cmd==='pwd'&&opts?.on==='server'&&!opts.cwd)return {code:0,stdout:'/home/remote\n',stderr:''};
+       if(cmd==='pwd'&&opts?.on==='server')return {code:0,stdout:'/srv/app\n',stderr:''};
+       if(cmd==='git'&&opts?.on==='server')return {code:1,stdout:'',stderr:'not a git repository'};
+       return {code:1,stdout:'',stderr:'unavailable'};
+     };
+     dialogErr.machine('server',cx);await flush();
+     assert.equal(byId(dialogErr.render(),'open-project-roles'),undefined);
+     const beforeRemote=rolesDisk.get(rolesJsonPath());
+     dialogErr.path='/srv/app';calls.length=0;dialogErr.submit(cx);await flush();
+     assert.equal(rolesDisk.get(rolesJsonPath()),beforeRemote);
+     assert.ok(calls.some(c=>c.name==='space.new'));
+
+     // Switching back to local and selecting an already open project saves default before space.select
+     execFixture=null;
+     dialogErr.machine(null,cx);await flush();
+     byId(dialogErr.render(),'open-project-role-codex-default').events.on_click({},cx);
+     dialogErr.path=repo;calls.length=0;dialogErr.submit(cx);await flush();
+     const w2=calls.findIndex(c=>c.write===rolesJsonPath());
+     const s2=calls.findIndex(c=>c.name==='space.select');
+     assert.ok(w2>=0&&s2>w2);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).defaults.codex,'helper');
+   } finally {
+     execFixture=null;rolesFailWrite=false;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     pr=savedProps;machineList=savedMachines;calls.length=0;
+   }
+ });
+
  console.log(`${n} project tree tests passed`);
 } finally {fs.rmSync(temp,{recursive:true,force:true});}

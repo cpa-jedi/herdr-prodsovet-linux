@@ -10,6 +10,7 @@ import { conversationTitle } from "./antigravity-titles.js";
 import { spaceLabel } from "./filesystem.js";
 import { ProjectTree } from "./projects.js";
 import { archive } from "./archive.js";
+import { roles } from "./roles.js";
 import { agency, accentOf, activitySpinner, googleActivityColor, current, onRail, hovered, glitchy, halftone, typed, px, icon as assetIcon, settled } from "./agency.js";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, appHome, exec } from "herdr";
@@ -114,7 +115,7 @@ export class Agents {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
-    if (props()?.role === "projects") { this.projects = new ProjectTree(); this.projects.init(cx); archive.attach(this, cx); }
+    if (props()?.role === "projects") { this.projects = new ProjectTree(); this.projects.init(cx); archive.attach(this, cx); roles.attach(cx); }
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = stored("changed", {});
     for (const [address, change] of Object.entries(this.changed)) {
@@ -519,6 +520,7 @@ export class Agents {
             .when(a.status == null, el => el.child(div().text_color(t.dim).child(a.program?.shell ? L("TERMINAL", "ТЕРМИНАЛ") : L("STATUS UNKNOWN", "СТАТУС НЕИЗВЕСТЕН"))))
             .when(Boolean(machine), el => el.child(div().flex_none().child(machine)))
             .when(Boolean(when), el => el.child(div().flex_none().child(duration(now - when))))))
+        .when(Boolean(this.roleBadge?.get(a.address)), el => el.child(this.roleBadge.get(a.address)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(!this.projects && this.hovered === a.address, el => el.child(pin));
     };
