@@ -9,6 +9,8 @@ English · [Русский](README.ru.md)
 > Hermes users, and personal sizes in `appearance.local.json` that survive updates. macOS and Windows code
 > paths are kept. Not affiliated with or endorsed by the original author; report issues here, not upstream.
 
+See [IMPROVEMENTS.md](IMPROVEMENTS.md) for what this edition adds over upstream v0.7.0.
+
 **Every agent, under its project.**
 
 A layout for the [Herdr](https://github.com/herdrdev/herdr-app) desktop app: projects,

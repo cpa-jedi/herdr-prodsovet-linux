@@ -9,6 +9,8 @@
 > Hermes и личные размеры в `appearance.local.json`, которые переживают обновления. Код для macOS и Windows
 > сохранён. Автор оригинала к этой редакции отношения не имеет; об ошибках пишите сюда, а не ему.
 
+Подробно об отличиях от оригинала v0.7.0 — в [IMPROVEMENTS.ru.md](IMPROVEMENTS.ru.md).
+
 **Every agent, under its project.** Каждый агент - при своём проекте.
 
 Оформление для [Herdr](https://github.com/herdrdev/herdr-app) на macOS,
