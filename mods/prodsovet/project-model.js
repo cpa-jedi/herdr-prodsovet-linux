@@ -16,7 +16,7 @@ export async function inspectCheckout(exec, cwd, on, previous) {
       git(["symbolic-ref", "--quiet", "--short", "HEAD"]),
     ]);
     if (top.code || common.code) {
-      if (/not a git repository/i.test(top.stderr || common.stderr)) return { cwd, on, kind: "folder" };
+      if (/not a git repository|не найден git репозиторий|не является репозиторием git/i.test(top.stderr || common.stderr)) return { cwd, on, kind: "folder" };
       return { ...previous, cwd, on, unavailable: true };
     }
     const root = gitPath(top.stdout.trimEnd()), repo = gitPath(common.stdout.trimEnd());
