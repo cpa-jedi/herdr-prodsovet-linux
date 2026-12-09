@@ -199,6 +199,14 @@ export function resumeArgv(e) {
   return argv;
 }
 
+// What clicking the card's primary button will do: semantic codes for card note and button label.
+export function resumeBehavior(e) {
+  if (!KINDS.includes(e?.kind)) return { note: null, action: "open-terminal" };
+  if (!e.sessionId || !SESSION_ID[e.kind].test(e.sessionId)) return { note: "starts-afresh", action: "start-afresh" };
+  if (e.evidence === "process") return { note: "continues", action: "resume" };
+  return { note: "continues-approx", action: "resume" };
+}
+
 // What the card says about resuming: codes, translated by the view.
 export function resumeHints(e) {
   const hints = [];

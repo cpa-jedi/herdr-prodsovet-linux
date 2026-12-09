@@ -839,4 +839,18 @@ await test('H2-7: UTF-8 byte trim drops unmarked, old indexes, then marked; reco
   assert.equal(req.entries[0].firstSeenMs,seen,'gen=2 Hermes launched in existing shell keeps firstSeenMs');
  });
 
+ await test('A7: resumeBehavior selects card note and button action by kind, sessionId and evidence', ()=>{
+  const uuid='0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab';
+  const hId='local-'+'a'.repeat(64);
+  assert.deepEqual(M.resumeBehavior({kind:'claude',sessionId:uuid,evidence:'process'}),{note:'continues',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'antigravity',sessionId:uuid,evidence:'process'}),{note:'continues',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'hermes',sessionId:hId,evidence:'metadata'}),{note:'continues-approx',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'claude',sessionId:uuid,evidence:null}),{note:'continues-approx',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'hermes',sessionId:null,evidence:null}),{note:'starts-afresh',action:'start-afresh'});
+  assert.deepEqual(M.resumeBehavior({kind:'claude',sessionId:'not-a-uuid',evidence:'process'}),{note:'starts-afresh',action:'start-afresh'});
+  assert.deepEqual(M.resumeBehavior({kind:'shell',sessionId:null}),{note:null,action:'open-terminal'});
+  assert.deepEqual(M.resumeBehavior({kind:'other',sessionId:null}),{note:null,action:'open-terminal'});
+  assert.deepEqual(M.resumeBehavior(null),{note:null,action:'open-terminal'});
+ });
+
 console.log(`1..${n}`);
