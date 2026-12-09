@@ -688,6 +688,9 @@ try {
     await env.flush();
     assert.equal(svc.inspectTerminalProject(env.cx, 't-click', symClick, null, 3000).projectKey, fs.realpathSync(repoA));
     fs.unlinkSync(symClick); fs.symlinkSync(repoB, symClick);
+    env.setHcFixture(args => args[0] === 'get' && args[1] === 't-click'
+      ? { code: 0, stdout: JSON.stringify({ address: 't-click', state: 'live', created_ms: 3000, cwd: symClick }), stderr: '' }
+      : { code: 1, stdout: '', stderr: '' });
     const clickOutcome = await svc.verifyAndCycleProjectRole({
       address: 't-click',
       rawCwd: symClick,
@@ -701,6 +704,32 @@ try {
     assert.equal(clickOutcome.actualKey, fs.realpathSync(repoB));
     assert.equal(svc.data.projects[fs.realpathSync(repoA)], undefined);
     assert.equal(svc.inspectTerminalProject(env.cx, 't-click', symClick, null, 3000).projectKey, fs.realpathSync(repoB));
+    env.setHcFixture(null);
+
+    // Invalid JSON / error / incomplete hc get with empty terminals() -> rejected, card invalidated, no write
+    for (const badHc of [
+      { code: 1, stdout: '', stderr: 'not found' },
+      { code: 0, stdout: '{invalid json', stderr: '' },
+      { code: 0, stdout: JSON.stringify({ address: 't-click', state: 'live', created_ms: 3000, cwd: 'rel/path' }), stderr: '' },
+      { code: 0, stdout: JSON.stringify({ address: 'other', state: 'live', created_ms: 3000, cwd: symClick }), stderr: '' },
+      { code: 0, stdout: JSON.stringify({ address: 't-click', state: 'finished', created_ms: 3000, cwd: symClick }), stderr: '' },
+    ]) {
+      svc.termProjects.set('t-click', { createdMs: 3000, rawCwd: symClick, status: 'ready', projectKey: fs.realpathSync(repoB), checkedAt: 10000 });
+      env.setHcFixture(() => badHc);
+      const badOutcome = await svc.verifyAndCycleProjectRole({
+        address: 't-click',
+        rawCwd: symClick,
+        machine: null,
+        createdMs: 3000,
+        expectedKey: fs.realpathSync(repoB),
+        agentType: 'claude',
+      }, env.cx);
+      assert.equal(badOutcome.ok, false);
+      assert.equal(badOutcome.reason, 'stale-terminal');
+      assert.equal(svc.termProjects.has('t-click'), false);
+      assert.equal(svc.data.projects[fs.realpathSync(repoB)], undefined);
+    }
+    env.setHcFixture(null);
 
     // Terminal replaced after render (hc get reports new created_ms / cwd) -> click rejected without writing
     const symTerm = path.join(temp, 'term-change-link');
@@ -709,7 +738,7 @@ try {
     await env.flush();
     assert.equal(svc.inspectTerminalProject(env.cx, 't-swap', symTerm, null, 4000).projectKey, fs.realpathSync(repoA));
     env.setHcFixture(args => args[0] === 'get' && args[1] === 't-swap'
-      ? { code: 0, stdout: JSON.stringify({ state: 'live', created_ms: 4001, cwd: symTerm }), stderr: '' }
+      ? { code: 0, stdout: JSON.stringify({ address: 't-swap', state: 'live', created_ms: 4001, cwd: symTerm }), stderr: '' }
       : { code: 1, stdout: '', stderr: '' });
     const swapOutcome = await svc.verifyAndCycleProjectRole({
       address: 't-swap',
@@ -740,6 +769,9 @@ try {
         await new Promise(r => { releaseSlow = r; });
       }
     });
+    env.setHcFixture(args => args[0] === 'get' && args[1] === 't-q'
+      ? { code: 0, stdout: JSON.stringify({ address: 't-q', state: 'live', created_ms: 5000, cwd: symQueued }), stderr: '' }
+      : { code: 1, stdout: '', stderr: '' });
     const slowWrite = svc.commit([{ scope: 'default', agentType: 'hermes', value: 'helper' }], env.cx);
     const queuedClick = svc.verifyAndCycleProjectRole({
       address: 't-q',
@@ -762,6 +794,7 @@ try {
     assert.equal(queuedOutcome.actualKey, fs.realpathSync(repoB));
     assert.equal(svc.data.projects[fs.realpathSync(repoA)], undefined);
     assert.equal(svc.inspectTerminalProject(env.cx, 't-q', symQueued, null, 5000).projectKey, fs.realpathSync(repoB));
+    env.setHcFixture(null);
   });
 
   await test('bare repository resolves identically to separate git-dir in UI and rules', async () => {

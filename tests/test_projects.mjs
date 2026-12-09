@@ -54,6 +54,11 @@ const host={
  knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
  exec:async(cmd,args,opts)=>{
    if(execFixture)return execFixture(cmd,args,opts);
+   if(cmd==='hc'&&args[0]==='get'){
+     const found=ts.find(t=>t.address===args[1]);
+     if(!found)return {code:1,stdout:'',stderr:'not found'};
+     return {code:0,stdout:JSON.stringify({address:found.address,state:found.state??'live',created_ms:found.created_ms??1000,cwd:found.cwd,argv:found.argv??[],labels:found.labels??{}}),stderr:''};
+   }
    if(cmd==='pwd'&&opts?.cwd==='/home/test'&&!opts?.on)return {code:0,stdout:'/home/test\n',stderr:''};
    if(cmd==='test')return {code:0,stdout:'',stderr:''};
    if(['py','python','python3'].includes(cmd)){const r=spawnSync(cmd,args,{encoding:'utf8'});return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??String(r.error??'')};}
@@ -648,7 +653,7 @@ try {
    try {
      // Two distinct repos: a1 terminal started in repo2 while its pane/space is in repo.
      rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
-     ts=ts.map(t=>({...t,cwd:t.address==='a1'?repo2:t.address==='a2'?wt:t.cwd}));
+     ts=ts.map(t=>({...t,created_ms:t.created_ms??1000,cwd:t.address==='a1'?repo2:t.address==='a2'?wt:t.cwd}));
      ps=ps.map(p=>p.terminal==='a1'?{...p,cwd:repo}:p);
 
      // Before rolesSvc is loaded, badge renders disabled and does not write on click
@@ -993,6 +998,20 @@ try {
      assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
      tree=owner.render(cx);
      assert.ok(byId(tree,'role-aSym').attrs.tooltip.includes(fs.realpathSync(dirB)));
+
+     // 3c) hc get error or invalid JSON when terminals() is empty -> rejected, card invalidated, no write
+     ts=[];
+     execFixture=async(cmd,args)=>cmd==='hc'&&args[0]==='get'?{code:1,stdout:'',stderr:'not found'}:{code:1,stdout:'',stderr:'unavailable'};
+     dispatch(tree,'role-aSym','on_click');await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
+     assert.equal(rolesSvc.termProjects.has('aSym'),false);
+
+     rolesSvc.termProjects.set('aSym',{createdMs:888,rawCwd:symClick,status:'ready',projectKey:fs.realpathSync(dirB),checkedAt:Date.now()});
+     execFixture=async(cmd,args)=>cmd==='hc'&&args[0]==='get'?{code:0,stdout:'{broken json',stderr:''}:{code:1,stdout:'',stderr:'unavailable'};
+     dispatch(tree,'role-aSym','on_click');await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
+     assert.equal(rolesSvc.termProjects.has('aSym'),false);
+     execFixture=null;
    } finally {
      rolesReadHook=null;rolesWriteHook=null;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
      pr=savedProps;ts=savedTs;ps=savedPs;ag=savedAg;sp=savedSp;

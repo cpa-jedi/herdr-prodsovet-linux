@@ -44,6 +44,22 @@ function spawnIndependent(cx, body) {
   return { cancel() {}, is_done: () => true };
 }
 
+function parseLiveCoreTerminal(det, expectedAddress) {
+  if (!det || typeof det !== "object" || det.code !== 0 || typeof det.stdout !== "string") return null;
+  let t;
+  try { t = JSON.parse(det.stdout); } catch { return null; }
+  if (
+    t === null || typeof t !== "object" || Array.isArray(t) ||
+    t.address !== expectedAddress ||
+    t.state !== "live" ||
+    !Number.isSafeInteger(t.created_ms) ||
+    typeof t.cwd !== "string" || !R.isAbsolutePath(t.cwd)
+  ) return null;
+  if ("argv" in t && !Array.isArray(t.argv)) return null;
+  if ("labels" in t && t.labels !== null && (typeof t.labels !== "object" || Array.isArray(t.labels))) return null;
+  return t;
+}
+
 export class RolesService {
   constructor() {
     this.data = R.emptyRoles();
@@ -419,54 +435,39 @@ export class RolesService {
   }
 
   // Click-time freshness check executed INSIDE the write queue right before building/writing the op:
-  // verifies live terminal generation (`created_ms`) and starting `cwd` via fresh `hc get` / `terminals()`,
-  // then resolves physical path and Git identity so a delayed queue or moved symlink never writes stale A.
+  // requires a valid fresh `hc get` confirmation (matching address, created_ms, state:"live",
+  // absolute cwd), cross-checks `terminals()`, then resolves physical path and Git identity.
   verifyAndCycleProjectRole({ address, rawCwd = null, machine = null, createdMs = null, expectedKey, agentType }, cx = null) {
     if (machine != null || (typeof address === "string" && address.includes("/"))) {
       return Promise.resolve({ ok: false, reason: "remote" });
     }
     return this._enqueueWrite(cx, async (acx, active) => {
-      let effectiveCwd = rawCwd;
-      let effectiveCreatedMs = createdMs;
+      let hcObj = null;
       let hcOk = false;
       try {
         const det = await hcRun(["get", address, "--json"]);
-        if (!det.code && det.stdout) {
-          hcOk = true;
-          const obj = JSON.parse(det.stdout);
-          if (obj?.state && obj.state !== "live") {
-            this.termProjects.delete(address);
-            this.termCwds.delete(address);
-            this.notifyAll(acx);
-            return { ok: false, reason: "stale-terminal" };
-          }
-          const liveCreatedMs = Number.isSafeInteger(obj?.created_ms) ? obj.created_ms : null;
-          const liveCwd = typeof obj?.cwd === "string" && obj.cwd.trim() ? obj.cwd : null;
-          if ((createdMs !== null && liveCreatedMs !== null && liveCreatedMs !== createdMs) ||
-              (rawCwd && liveCwd && liveCwd !== rawCwd)) {
-            this.termProjects.delete(address);
-            this.termCwds.delete(address);
-            this.notifyAll(acx);
-            return { ok: false, reason: "stale-terminal" };
-          }
-          if (liveCwd) {
-            effectiveCwd = liveCwd;
-            effectiveCreatedMs = liveCreatedMs ?? createdMs;
-            this.termCwds.set(address, { createdMs: effectiveCreatedMs, cwd: effectiveCwd, at: Date.now() });
-          }
-        }
-      } catch { /* fall through */ }
+        hcObj = parseLiveCoreTerminal(det, address);
+        if (hcObj) hcOk = true;
+      } catch {
+        hcObj = null;
+        hcOk = false;
+      }
+
+      if (!hcOk || !Number.isSafeInteger(createdMs) || hcObj.created_ms !== createdMs || (rawCwd && hcObj.cwd !== rawCwd)) {
+        this.termProjects.delete(address);
+        this.termCwds.delete(address);
+        this.notifyAll(acx);
+        return { ok: false, reason: "stale-terminal" };
+      }
+
+      const effectiveCwd = hcObj.cwd;
+      const effectiveCreatedMs = hcObj.created_ms;
+      this.termCwds.set(address, { createdMs: effectiveCreatedMs, cwd: effectiveCwd, at: Date.now() });
 
       if (typeof herdr.terminals === "function") {
         const allTerms = herdr.terminals();
         if (Array.isArray(allTerms) && allTerms.length > 0) {
           const curTerm = allTerms.find(t => t && t.address === address);
-          if (!curTerm && !hcOk) {
-            this.termProjects.delete(address);
-            this.termCwds.delete(address);
-            this.notifyAll(acx);
-            return { ok: false, reason: "stale-terminal" };
-          }
           if (curTerm) {
             if (curTerm.state && curTerm.state !== "live") {
               this.termProjects.delete(address);
@@ -476,22 +477,14 @@ export class RolesService {
             }
             const tCreatedMs = Number.isSafeInteger(curTerm.created_ms) ? curTerm.created_ms : null;
             const tCwd = typeof curTerm.cwd === "string" && curTerm.cwd.trim() ? curTerm.cwd : null;
-            if ((createdMs !== null && tCreatedMs !== null && tCreatedMs !== createdMs) ||
-                (rawCwd && tCwd && tCwd !== rawCwd)) {
+            if ((tCreatedMs !== null && tCreatedMs !== effectiveCreatedMs) || (tCwd && tCwd !== effectiveCwd)) {
               this.termProjects.delete(address);
               this.termCwds.delete(address);
               this.notifyAll(acx);
               return { ok: false, reason: "stale-terminal" };
             }
-            if (!effectiveCwd && tCwd) effectiveCwd = tCwd;
           }
         }
-      }
-
-      if (!effectiveCwd) {
-        this.termProjects.delete(address);
-        this.notifyAll(acx);
-        return { ok: false, reason: "unavailable" };
       }
       const physHome = await this.physicalHome(true);
       const physCwd = await this.physicalPath(effectiveCwd, null, true);
