@@ -222,16 +222,26 @@ export function snapshot({ terminals = [], panes = [], spaces = [], machines = [
     const agent = Boolean(kind) && !fgShell && !(t.program?.shell && !t.program?.agent);
     return {
       address: t.address, machine, createdMs: t.created_ms, pid: isInt(t.pid) ? t.pid : null, tk: termKey(machine, t.address, t.created_ms),
-      kind: agent ? kind : null, fgKind: agent && fgKind === kind ? fgKind : null, fgPid, fgArgv, fgCwd: str(fg?.cwd) ? fg.cwd : null,
+      kind: agent ? kind : null, programAgent: Boolean(t.program?.agent), fgKind: agent && fgKind === kind ? fgKind : null, fgPid, fgArgv, fgCwd: str(fg?.cwd) ? fg.cwd : null,
       argv: Array.isArray(t.argv) ? t.argv : [], cwd: str(t.cwd) ? t.cwd : null, parent: str(t.parent) ? t.parent : null,
       pane: p ? p.pane : null, lastCwd: p?.cwd ?? (str(fg?.cwd) ? fg.cwd : null),
       space: tab?.space ?? null, tab: p?.tab ?? t.labels?.["herdr.tab"] ?? null, tabName: tab?.named ? tab.name : null,
       title: str(t.title) ? t.title : "", template: t.template ?? null,
     };
   };
+  const hasPaneAncestor = t => {
+    const seen = new Set([t.address]);
+    let p = t.parent;
+    while (p && live.has(p) && !seen.has(p)) {
+      if (paneOf.has(p)) return true;
+      seen.add(p);
+      p = live.get(p).parent;
+    }
+    return false;
+  };
   for (const t of live.values()) {
     if (!paneOf.has(t.address)) continue;
-    if (!t.parent || !live.has(t.parent)) { roots.add(t.address); terms.set(t.address, { ...view(t), root: t.address }); }
+    if (!hasPaneAncestor(t)) { roots.add(t.address); terms.set(t.address, { ...view(t), root: t.address }); }
   }
   // Helpers: every live descendant of a root, any depth, cycles cut.
   const kids = new Map();
@@ -398,7 +408,13 @@ export function observe(j, snap, now, mem) {
     if (o.pid !== null && cur.termPid !== null && o.pid !== cur.termPid) {
       cur.termPid = o.pid;
       if (cur.mode === "agent" && e) {
-        if (o.kind === e.kind) { e.recovery = { at: now, pid: o.pid, fgPid: o.fgPid }; e.termPid = o.pid; urgent = true; continue; }
+        if (o.kind === e.kind && !o.machine && !e.resolve?.unsupported) {
+          e.recovery = { at: now, pid: o.pid, fgPid: o.fgPid };
+          e.termPid = o.pid;
+          if (e.resolve) { e.resolve.next = now; e.resolve.tries = 0; }
+          urgent = true;
+          continue;
+        }
         close(e, "crash", now);
         j.live[o.tk] = { gen: cur.gen, key: null, link: null, mode: "residual", termPid: o.pid };
         if (o.kind) start(o, "agent");
@@ -417,7 +433,9 @@ export function observe(j, snap, now, mem) {
         continue;
       }
       if (o.kind) {
-        if (e.exitSince) { delete e.exitSince; delete e.exitWrapper; urgent = true; }
+        if (e.exitSince && (o.fgPid === e.agentPid || e.agentPid === null || (o.fgPid !== null && !o.fgKind))) {
+          delete e.exitSince; delete e.exitWrapper; urgent = true;
+        }
         if (e.agentPid === null && o.fgKind && o.fgPid !== null) { e.agentPid = o.fgPid; e.agentCwd = o.fgCwd; urgent = true; }
       } else if (!e.exitSince) {
         e.exitSince = now;
@@ -558,21 +576,49 @@ export function reconcile(j, list, { sentAt, now, ready, seenSince = () => false
     if (e) e.reason = "unknown";
     urgent = true;
   }
-  // Finished terminals core still holds, never looked at in detail.
+  // Finished terminals core still holds, never looked at in detail (parents first).
   const known = j.core;
+  const listByAddr = new Map(list.map(t => [t.address, t]));
+  const depthOf = new Map();
+  const depth = (addr, seen = new Set()) => {
+    if (depthOf.has(addr)) return depthOf.get(addr);
+    if (seen.has(addr)) return 0;
+    seen.add(addr);
+    const t = listByAddr.get(addr);
+    if (!t?.parent) { depthOf.set(addr, 0); return 0; }
+    const m = machineOf(addr);
+    const pa = m && !t.parent.includes("/") ? `${m}/${t.parent}` : t.parent;
+    const d = listByAddr.has(pa) ? 1 + depth(pa, seen) : 0;
+    depthOf.set(addr, d);
+    return d;
+  };
   for (const t of list) {
     if (t.state !== "finished") continue;
     if (known[t.address] === undefined) need.add(t.address);
   }
   for (const a of Object.keys(known)) if (!byAddress.has(a)) delete known[a];
-  return { need: [...need].slice(0, DETAILS_PER_PASS), urgent };
+  return { need: [...need].sort((a, b) => depth(a) - depth(b)).slice(0, DETAILS_PER_PASS), urgent };
 }
 
 // Details of finished terminals: close what we tracked, import what we never saw.
 export function applyDetails(j, details, now) {
   let urgent = false;
   const byAddress = new Map(details.map(t => [t.address, t]));
-  for (const t of details) {
+  const depthOf = new Map();
+  const depth = (addr, seen = new Set()) => {
+    if (depthOf.has(addr)) return depthOf.get(addr);
+    if (seen.has(addr)) return 0;
+    seen.add(addr);
+    const t = byAddress.get(addr);
+    if (!t?.parent) { depthOf.set(addr, 0); return 0; }
+    const m = machineOf(addr);
+    const pa = m && !t.parent.includes("/") ? `${m}/${t.parent}` : t.parent;
+    const d = byAddress.has(pa) ? 1 + depth(pa, seen) : 0;
+    depthOf.set(addr, d);
+    return d;
+  };
+  const ordered = [...details].sort((a, b) => depth(a.address) - depth(b.address));
+  for (const t of ordered) {
     if (t.state !== "finished") continue;
     const machine = machineOf(t.address), tk = termKey(machine, t.address, t.created_ms);
     const finished = isInt(t.finished_ms) ? t.finished_ms : now;
@@ -601,8 +647,8 @@ function rootOfCore(j, t, byAddress, depth = 0) {
   const parentAddress = machine && !t.parent.includes("/") ? `${machine}/${t.parent}` : t.parent;
   const p = byAddress.get(parentAddress);
   if (p) return rootOfCore(j, p, byAddress, depth + 1);
-  // A parent known only to the archive.
-  const known = Object.values(j.entries).find(e => e.address === parentAddress && !e.rootKey);
+  // A parent known only to the archive (root or already-imported helper).
+  const known = Object.values(j.entries).find(e => e.address === parentAddress);
   return known ? { known } : null;
 }
 
@@ -633,7 +679,8 @@ function importTerminal(j, t, tk, finished, now) {
     bin: info?.bin ?? null, flags: info?.flags ?? [], profile: info?.profile ?? null,
     recognized: Boolean(info?.recognized), dropped: Boolean(info?.dropped), flagSource: info ? "argv" : "none",
     agentPid: null, agentCwd: null, launchCwd: str(t.cwd) ? t.cwd : null, lastCwd: null,
-    space: t.labels?.["herdr.space"] ? prefix + t.labels["herdr.space"] : null, tab: t.labels?.["herdr.tab"] ? prefix + t.labels["herdr.tab"] : null,
+    space: t.labels?.["herdr.space"] ? (t.labels["herdr.space"].startsWith(prefix) ? t.labels["herdr.space"] : prefix + t.labels["herdr.space"]) : null,
+    tab: t.labels?.["herdr.tab"] ? (t.labels["herdr.tab"].startsWith(prefix) ? t.labels["herdr.tab"] : prefix + t.labels["herdr.tab"]) : null,
     tabName: null, title: str(t.title) ? t.title : "", where: str(t.labels?.where) ? t.labels.where : null,
     rootKey, state: "closed", origin: "imported", firstSeenMs: null, lastSeenMs: null,
     agentEndedMs: agentKind ? finished : null, terminalClosedMs: finished, reason: coreReason(t), coreReason: t.reason ?? null,
@@ -647,9 +694,10 @@ function importTerminal(j, t, tk, finished, now) {
 
 const RESOLVE_BACKOFF = [0, 10000, 30000, 120000, 600000];
 
-// Entries worth asking about now (local agents without a confirmed ID).
+// Entries worth asking about now (local agents without a confirmed ID, or in recovery).
 export function resolveCandidates(j, now) {
-  return Object.values(j.entries).filter(e => KINDS.includes(e.kind) && !e.machine && !e.resolve?.final
+  return Object.values(j.entries).filter(e => KINDS.includes(e.kind) && !e.machine
+    && (e.recovery ? !e.resolve?.unsupported : !e.resolve?.final)
     && (!e.sessionId || e.recovery) && (e.resolve?.next ?? 0) <= now
     && isAbsolutePath(e.launchCwd) && isInt(e.createdMs)
     && !(e.state === "live" && e.agentPid === null)
@@ -660,9 +708,10 @@ function requestEntry(e) {
   const profile = e.kind === "hermes" ? e.profile ?? null : null;
   if (profile !== null && !PROFILE.test(profile)) return null;
   const live = e.state === "live";
+  const pid = live ? (e.recovery?.fgPid ?? e.agentPid) : null;
   return {
     entryId: e.key, state: live ? "live" : "closed", kind: e.kind,
-    pid: live && isInt(e.agentPid) ? e.agentPid : null,
+    pid: isInt(pid) && pid > 0 ? pid : null,
     launchCwd: e.launchCwd, agentCwd: isAbsolutePath(e.agentCwd) ? e.agentCwd : null,
     createdMs: e.createdMs, firstSeenMs: isInt(e.firstSeenMs) ? e.firstSeenMs : null,
     finishedMs: live ? null : (isInt(e.agentEndedMs) ? e.agentEndedMs : isInt(e.terminalClosedMs) ? e.terminalClosedMs : null),
@@ -672,8 +721,10 @@ function requestEntry(e) {
 
 // One request: at most 25 entries, 200 taken IDs, 16 KiB serialized.
 export function buildResolverRequest(j, candidates, requestId) {
+  const recoveringKeys = new Set(candidates.filter(e => e.recovery).map(e => e.key));
   const taken = [];
   for (const e of Object.values(j.entries)) {
+    if (recoveringKeys.has(e.key)) continue;
     if (e.sessionId && KINDS.includes(e.kind) && !e.machine && SESSION_ID[e.kind].test(e.sessionId)) taken.push({ kind: e.kind, sessionId: e.sessionId });
   }
   const req = { version: VERSION, requestId: String(requestId), taken: taken.slice(-LIMITS.taken), entries: [] };
@@ -754,7 +805,8 @@ export function applyResolver(j, req, results, now) {
       else if (stronger || e.sessionId === r.sessionId) { e.sessionId = r.sessionId; e.evidence = e.evidence === "process" ? "process" : r.evidence; }
       if (e.sessionId) res.final = true;
     } else if (r.status === "unsupported") {
-      res.final = true;
+      if (re.state === "closed") res.final = true;
+      else { res.unsupported = true; res.next = Infinity; }
       if (e.recovery) recovered.push([e.key, null]);
     } else {
       if (r.status === "retryable") res.retry = true;
@@ -879,10 +931,18 @@ export function beginLaunch(j, key, now) {
   return true;
 }
 
-export function launchStarted(j, key, answer) {
+export function touchLaunch(j, key, now, folder = null) {
+  const m = j.marks[key];
+  if (!isObj(m) || !m.launching) return;
+  if (isInt(now)) m.at = now;
+  if (str(folder)) m.folder = folder;
+}
+
+export function launchStarted(j, key, answer, now = null) {
   const m = j.marks[key];
   if (!isObj(m) || !m.launching) return;
   if (answer.terminal) m.terminal = answer.terminal;
+  if (isInt(now)) m.at = now;
 }
 
 function endLaunch(j, key) {
@@ -895,7 +955,6 @@ export function failLaunch(j, key) { endLaunch(j, key); }
 
 // Each snapshot: a launching card is confirmed once its terminal runs the
 // expected kind (a shell: at once); failed after LAUNCH_CONFIRM_MS.
-// `fresh`: terminals created after the launch began, for an answer that never came.
 export function checkLaunches(j, snapTerms, now) {
   const events = [];
   for (const [key, m] of Object.entries(j.marks)) {
@@ -905,13 +964,13 @@ export function checkLaunches(j, snapTerms, now) {
     const machine = e.machine ?? null;
     let terminal = m.terminal;
     if (!terminal) {
-      const want = [e.lastCwd, e.launchCwd].filter(Boolean);
+      const want = [m.folder, e.lastCwd, e.launchCwd].filter(Boolean);
       const found = [...snapTerms.values()].find(o => (o.machine ?? null) === machine && o.createdMs >= m.at - 1000 && o.root === o.address
-        && (KINDS.includes(e.kind) ? o.kind === e.kind : true) && want.includes(o.cwd));
+        && (KINDS.includes(e.kind) ? (o.kind === e.kind && (o.programAgent || o.fgKind === e.kind)) : true) && want.includes(o.cwd));
       if (found) terminal = m.terminal = found.address;
     }
     const o = terminal ? [...snapTerms.values()].find(x => x.address === terminal) : null;
-    const ok = o && (KINDS.includes(e.kind) ? o.kind === e.kind : true);
+    const ok = o && (KINDS.includes(e.kind) ? (o.kind === e.kind && (o.programAgent || o.fgKind === e.kind)) : true);
     if (ok) {
       j.marks[key] = { resumedBy: terminal, at: now, machine };
       events.push({ key, ok: true, terminal });

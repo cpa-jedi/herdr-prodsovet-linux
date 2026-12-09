@@ -41,6 +41,7 @@ class ArchiveService {
     this.dirty = false;
     this.urgent = false;
     this.writing = false;
+    this.writingPromise = null;
     this.lastWrite = 0;
     this.lastObserve = 0;
     this.lastPrune = 0;
@@ -71,8 +72,8 @@ class ArchiveService {
 
   async release(copy) {
     if (this.owner !== copy) return;
-    this.owner = null;
     await this.flushNow();
+    if (this.owner === copy) this.owner = null;
   }
 
   tick(cx, copy) {
@@ -81,8 +82,8 @@ class ArchiveService {
     if (this.owner !== copy) return;
     if (!this.loaded) { this.load(cx); return; }
     const j = this.journal, now = Date.now();
-    if (A.confirmExits(j, now)) this.mark(true);
     this.observe(cx, null, null, true);
+    if (A.confirmExits(j, now)) this.mark(true);
     if (now - this.lastPrune > PRUNE_EVERY_MS) { this.lastPrune = now; if (A.prune(j, now)) this.mark(false); }
     if (herdr.window?.()?.visible !== false && now - this.lastCore > CORE_EVERY_MS) this.coreAt = Math.min(this.coreAt, now);
     if (now >= this.coreAt) this.core(cx);
@@ -145,19 +146,27 @@ class ArchiveService {
     if (r.urgent && cx) cx.notify();
   }
 
-  // Project, checkout and branch from the project tree's cache, for live records.
+  // Project, checkout and branch from the project tree's cache.
+  // Live records track updates; closed records without metadata fill in once.
   enrich() {
     let changed = false;
-    for (const cur of Object.values(this.journal.live)) {
-      const e = cur.key ? this.journal.entries[cur.key] : null;
-      const m = e && this.spaceMeta.get(e.space);
-      if (!m) continue;
+    const apply = (e, m) => {
       const meta = m.meta ?? {};
       const root = meta.root ?? null, project = meta.repo ? meta.main?.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? null : m.label ?? null;
       const branch = meta.branch ?? null;
       if (e.checkoutRoot !== root || e.project !== project || e.branch !== branch) {
         e.checkoutRoot = root; e.project = project; e.branch = branch; changed = true;
       }
+    };
+    for (const cur of Object.values(this.journal.live)) {
+      const e = cur.key ? this.journal.entries[cur.key] : null;
+      const m = e && this.spaceMeta.get(e.space);
+      if (m) apply(e, m);
+    }
+    for (const e of Object.values(this.journal.entries)) {
+      if (e.state !== "closed" || e.project !== null || e.checkoutRoot !== null || e.branch !== null) continue;
+      const m = this.spaceMeta.get(e.space);
+      if (m) apply(e, m);
     }
     return changed;
   }
@@ -186,7 +195,7 @@ class ArchiveService {
         for (const address of r.need) {
           try { const d = A.parseCoreTerminal(await hcRun(["get", address, "--json"])); if (d) details.push(d); } catch { /* next pass */ }
         }
-        if (A.applyDetails(j, details, Date.now()) || r.urgent) this.mark(true);
+        if (A.applyDetails(j, details, Date.now()) || r.urgent) { this.mark(true); this.flush(cx); }
         if (r.need.length >= A.DETAILS_PER_PASS) this.coreAgain = true;
         cx.notify();
       } finally {
@@ -218,8 +227,10 @@ class ArchiveService {
         try { res = await python([RESOLVER(), JSON.stringify(req)], { timeout: 15000 }); } catch { res = null; }
         const results = A.parseResolverOutput(req, res);
         if (!results) { A.deferResolver(j, req, Date.now(), 60000); return; }
-        A.applyResolver(j, req, results, Date.now());
-        this.mark(true);
+        const matched = Object.values(results).some(x => x.status === "matched");
+        const settled = A.applyResolver(j, req, results, Date.now());
+        this.mark(matched || settled);
+        if (matched || settled) this.flush(cx);
         cx.notify();
       } finally { this.resolving = false; }
     });
@@ -228,27 +239,45 @@ class ArchiveService {
   // Serialized, atomic, compare-and-swap; each write takes the current state.
   flush(cx) {
     if (this.writing || !this.dirty || this.readOnly || !this.loaded) return;
-    cx.spawn(async () => { await this.flushNow(); });
+    cx.spawn(async cx => { await this.flushNow(cx); });
   }
 
-  async flushNow() {
+  async flushNow(cx = null) {
+    if (this.writingPromise) {
+      try { await this.writingPromise; } catch { /* handled by active flush */ }
+    }
     if (this.writing || !this.dirty || this.readOnly || !this.loaded || this.disabled) return;
-    this.writing = true;
-    this.dirty = false;
-    this.urgent = false;
-    try {
-      A.trim(this.journal, MAX_BYTES);
-      const next = A.saveJournal(this.journal);
-      await herdr.writeTextFile(FILE(), next, this.text);
-      this.text = next;
-      this.lastWrite = Date.now();
-      if (this.note === "write") this.note = null;
-    } catch {
-      // Changed outside (or the folder is missing): take what is there as the base, write ours next tick.
-      this.dirty = true;
-      this.note = "write";
-      try { this.text = await herdr.readTextFile(FILE()); } catch { /* keep */ }
-    } finally { this.writing = false; }
+    this.writingPromise = (async () => {
+      this.writing = true;
+      const prevNote = this.note;
+      try {
+        for (let attempt = 0; attempt < 2 && this.dirty && !this.readOnly && !this.disabled; attempt++) {
+          this.dirty = false;
+          this.urgent = false;
+          try {
+            A.trim(this.journal, MAX_BYTES);
+            const next = A.saveJournal(this.journal);
+            await herdr.writeTextFile(FILE(), next, this.text);
+            this.text = next;
+            this.lastWrite = Date.now();
+            if (this.note === "write") this.note = null;
+          } catch {
+            // Changed outside (or the folder is missing): ensure dir on first create, refresh base and retry once.
+            this.dirty = true;
+            this.note = "write";
+            const oldText = this.text;
+            if (oldText === null) await ensureDataDir();
+            try { this.text = await herdr.readTextFile(FILE()); } catch { if (oldText !== null) break; }
+            if (oldText !== null && this.text === oldText) break;
+          }
+        }
+        if (this.note !== prevNote && cx) cx.notify();
+      } finally {
+        this.writing = false;
+        this.writingPromise = null;
+      }
+    })();
+    await this.writingPromise;
   }
 
   // ------------------------------------------------------------ actions
@@ -272,6 +301,7 @@ class ArchiveService {
         A.failLaunch(j, key);
         this.busyKeys.delete(key);
         this.mark(true);
+        this.flush(cx);
         herdr.notify({ title: L("Could not resume", "Не удалось возобновить"), body, level: "warning" });
         cx.notify();
       };
@@ -291,16 +321,20 @@ class ArchiveService {
       if (folder.error === "offline") return fail(L(`The machine ${machine ?? ""} is not reachable.`, `Машина ${machine ?? ""} недоступна.`));
       if (folder.error) return fail(L("No folder to open it in.", "Нет папки, где его открыть."));
       const [command, args] = A.launchArgs(e, target, folder.folder, e.project);
+      A.touchLaunch(j, key, Date.now(), folder.folder);
       let res;
       try { res = await herdr.exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 20000 }); }
       catch {
-        // No answer: the launch may still appear; checkLaunches adopts it or gives up after 30 s.
+        // No answer: reconcile immediately in case the tab did appear; checkLaunches adopts or times out after 30 s.
+        this.observe(cx, null, null, true);
+        cx.notify();
         return;
       }
       const ans = A.parseDoResult(res);
       if (ans.error) return fail(ans.error);
-      A.launchStarted(j, key, ans);
+      A.launchStarted(j, key, ans, Date.now());
       this.mark(true);
+      this.flush(cx);
       if (folder.fallback) herdr.notify({ title: L("Opened in the home folder", "Открыто в домашней папке"), body: L("The session's folder no longer exists.", "Папки сессии больше нет."), level: "info" });
       cx.notify();
     });
@@ -311,6 +345,17 @@ class ArchiveService {
     this.shownOnce = true;
     this.coreAt = Math.min(this.coreAt, Date.now());
   }
+}
+
+async function ensureDataDir() {
+  const dir = `${herdr.appHome()}/data/prodsovet`;
+  try {
+    if (herdr.window?.()?.platform === "windows") {
+      await herdr.exec("powershell", ["-NoProfile", "-Command", "New-Item -ItemType Directory -Force -Path $args[0] | Out-Null", dir], { timeout: 8000 });
+    } else {
+      await herdr.exec("mkdir", ["-p", dir], { timeout: 8000 });
+    }
+  } catch { /* best effort */ }
 }
 
 async function folderExists(path, machine) {
@@ -337,7 +382,7 @@ function stamp(ms) {
 
 function badge(e) {
   if (e.reason === "exit") return L("exited (/exit)", "вышел (/exit)");
-  if (e.reason === "crash") return L("crash / restart", "сбой / перезапуск");
+  if (e.reason === "crash") return L("crash", "сбой");
   return L("closed", "закрыта");
 }
 
@@ -346,6 +391,7 @@ function hintText(e) {
   const folder = e.lastCwd || e.launchCwd;
   if (folder) lines.push(L(`Folder: ${folder}`, `Папка: ${folder}`));
   if (e.machine) lines.push(L(`Machine: ${e.machine}`, `Машина: ${e.machine}`));
+  if (e.reason === "crash" && e.coreReason) lines.push(L(`Reason: ${e.coreReason}`, `Причина: ${e.coreReason}`));
   if (A.KINDS.includes(e.kind)) lines.push(e.sessionId ? `ID: ${e.sessionId}` : L("ID not found: resume starts a new session", "ID не найден: будет новая сессия"));
   const hints = A.resumeHints(e);
   if (e.flags?.length) lines.push(L(`Flags: ${e.flags.join(" ")}`, `Флаги: ${e.flags.join(" ")}`));
@@ -366,8 +412,9 @@ export class ArchiveView {
 
   button(t, id, label, act, primary = false, disabled = false) {
     return div().id(id).h(20).px(6).flex_none().flex().items_center().rounded(radius(4)).border_1()
-      .border_color(primary ? t.foreground : t.border).text_size(fontSize("agents.meta"))
+      .border_color(disabled ? t.border : primary ? t.foreground : t.border).text_size(fontSize("agents.meta"))
       .text_color(disabled ? t.dim : primary ? t.foreground : t.muted)
+      .when(disabled, el => el.opacity(0.5))
       .when(!disabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); act(cx); }))
@@ -379,23 +426,37 @@ export class ArchiveView {
     const launching = mark && typeof mark === "object" && mark.launching;
     const resumed = mark && typeof mark === "object" && mark.resumedBy;
     const name = A.displayName(e);
-    const meta = [e.project, e.branch && !["main", "master", "trunk", "develop", "dev"].includes(e.branch) ? e.branch : null, e.machine].filter(Boolean).join(" · ");
-    return h_flex().id(`arc-${e.key}`).min_h(nested ? 26 : 44).px(nested ? 4 : 6).py(nested ? 2 : 5).flex_none().gap(8).items_center()
+    const metaParts = [e.project, e.branch && !["main", "master", "trunk", "develop", "dev"].includes(e.branch) ? e.branch : null, e.machine].filter(Boolean);
+    if (!nested && !resumed && A.KINDS.includes(e.kind) && !e.sessionId) metaParts.push(L("new session", "новая сессия"));
+    const meta = metaParts.join(" · ");
+    const resumeBtn = this.button(t, `arc-resume-${e.key}`, launching ? L("Starting…", "Запуск…") : L("Resume", "Возобновить"), cx => archive.resume(e.key, cx), true, Boolean(launching || resumed) || archive.readOnly);
+    if (nested) {
+      return h_flex().id(`arc-${e.key}`).min_h(26).pl(26).pr(6).py(2).flex_none().gap(8).items_center()
+        .rounded(radius(6)).hover(s => s.bg(t.hover)).tooltip(hintText(e))
+        .child(kindIcon(e.kind, 14, t.muted))
+        .child(div().flex_1().min_w(0).truncate().text_size(fontSize("agents.compact")).text_color(t.foreground).child(name))
+        .child(resumeBtn);
+    }
+    const actionBtn = view === "hidden"
+      ? this.button(t, `arc-return-${e.key}`, L("Return", "Вернуть"), cx => archive.setHidden(e.key, false, cx), false, archive.readOnly)
+      : this.button(t, `arc-hide-${e.key}`, L("Hide", "Скрыть"), cx => archive.setHidden(e.key, true, cx), false, archive.readOnly);
+    return v_flex().id(`arc-${e.key}`).px(6).py(6).flex_none().gap(4)
       .rounded(radius(6)).hover(s => s.bg(t.hover)).tooltip(hintText(e))
-      .when(nested, el => el.pl(26))
-      .child(kindIcon(e.kind, nested ? 14 : 18, t.muted))
-      .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().min_w(0).truncate().text_size(fontSize(nested ? "agents.compact" : "agents.body")).text_color(t.foreground).child(name))
-        .when(!nested, el => el.child(h_flex().min_w(0).gap(6).items_center().text_size(fontSize("agents.meta")).text_color(t.dim)
-          .child(div().flex_none().child(stamp(A.closedAt(e))))
-          .child(div().flex_none().px(4).border_1().border_color(e.reason === "crash" ? t.blocked : t.border)
-            .text_color(e.reason === "crash" ? t.blocked : t.dim).child(resumed ? L("resumed", "возобновлена") : badge(e)))
-          .when(Boolean(meta), el => el.child(div().min_w(0).truncate().child(meta)))
-          .when(A.KINDS.includes(e.kind) && !e.sessionId, el => el.child(div().flex_none().text_color(t.dim).child(L("new session", "новая сессия")))))))
-      .child(this.button(t, `arc-resume-${e.key}`, launching ? L("Starting…", "Запуск…") : L("Resume", "Возобновить"), cx => archive.resume(e.key, cx), true, Boolean(launching) || archive.readOnly))
-      .when(!nested, el => el.child(view === "hidden"
-        ? this.button(t, `arc-return-${e.key}`, L("Return", "Вернуть"), cx => archive.setHidden(e.key, false, cx), false, archive.readOnly)
-        : this.button(t, `arc-hide-${e.key}`, L("Hide", "Скрыть"), cx => archive.setHidden(e.key, true, cx), false, archive.readOnly)));
+      .child(h_flex().min_w(0).gap(8).items_center()
+        .child(kindIcon(e.kind, 18, t.muted))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().min_w(0).truncate().text_size(fontSize("agents.body")).text_color(t.foreground).child(name))
+          .when(Boolean(meta), el => el.child(div().min_w(0).truncate().text_size(fontSize("agents.meta")).text_color(t.dim).child(meta))))
+        .child(div().flex_none().text_size(fontSize("agents.meta")).text_color(t.dim).child(stamp(A.closedAt(e)))))
+      .child(h_flex().min_w(0).pl(26).gap(6).items_center()
+        .child(div().min_w(0).truncate().px(4).border_1().rounded(radius(3))
+          .border_color(!resumed && e.reason === "crash" ? t.blocked : t.border)
+          .text_size(fontSize("agents.meta"))
+          .text_color(resumed ? t.muted : e.reason === "crash" ? t.blocked : t.dim)
+          .child(resumed ? L("resumed", "возобновлена") : badge(e)))
+        .child(div().flex_1())
+        .child(resumeBtn)
+        .child(actionBtn));
   }
 
   // Rows for the column: a header with the hidden-list switch, then the cards.

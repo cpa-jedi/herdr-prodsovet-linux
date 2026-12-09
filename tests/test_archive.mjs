@@ -545,4 +545,91 @@ await test('display: explicit tab name, else a telling title, else the folder', 
  assert.equal(M.displayName({tabName:null,title:'',lastCwd:null,launchCwd:'/a/c'}),'c');
 });
 
+await test('recovery with resolved sessionId: asked by resolver without polluting taken; remote recovery crashes at once', ()=>{
+ const {j,mem}=fresh();
+ const id='local-'+'d'.repeat(64);
+ const otherId='local-'+'e'.repeat(64);
+ const fgH=pid=>({pid,name:'hermes',argv:['/x/python3'],cwd:CWD});
+ M.observe(j,snap([T({address:'t1',key:'hermes',agent:true,shell:false,pid:100,fg:fgH(100),argv:['hermes']}),T({address:'t2',created:2000,key:'hermes',agent:true,shell:false,pid:200,fg:fgH(200),argv:['hermes']})]),0,mem);
+ const k1=Object.values(j.entries).find(e=>e.address==='t1').key;
+ const k2=Object.values(j.entries).find(e=>e.address==='t2').key;
+ // Simulate both having been resolved previously (final: true).
+ M.applyResolver(j,M.buildResolverRequest(j,M.resolveCandidates(j,100),'r0'),{[k1]:{status:'matched',sessionId:id,evidence:'metadata'},[k2]:{status:'matched',sessionId:otherId,evidence:'metadata'}},100);
+ assert.equal(j.entries[k1].resolve.final,true);
+ // Core recovers t1 with a new pid.
+ M.observe(j,snap([T({address:'t1',key:'hermes',agent:true,shell:false,pid:150,fg:fgH(150),argv:['hermes']}),T({address:'t2',created:2000,key:'hermes',agent:true,shell:false,pid:200,fg:fgH(200),argv:['hermes']})]),5000,mem);
+ const cand=M.resolveCandidates(j,5000);
+ assert.deepEqual(cand.map(e=>e.key),[k1]);
+ const req=M.buildResolverRequest(j,cand,'rec1');
+ assert.deepEqual(req.taken,[{kind:'hermes',sessionId:otherId}],'recovering entry must not mark its own sessionId as taken');
+ M.applyResolver(j,req,{[k1]:{status:'matched',sessionId:id,evidence:'metadata'}},5100);
+ assert.equal(j.entries[k1].state,'live');
+ assert.equal(j.entries[k1].recovery,undefined);
+ // Remote recovery cannot ask local resolver: closes immediately as crash.
+ const {j:jr,mem:mr}=fresh();
+ M.observe(jr,snap([T({address:'vps/t7',key:'hermes',agent:true,shell:false,pid:100,fg:fgH(100),argv:['hermes']})],{machines:[{name:null,layout:'ready'},{name:'vps',layout:'ready'}]}),0,mr);
+ M.observe(jr,snap([T({address:'vps/t7',key:'hermes',agent:true,shell:false,pid:150,fg:fgH(150),argv:['hermes']})],{machines:[{name:null,layout:'ready'},{name:'vps',layout:'ready'}]}),1000,mr);
+ assert.equal(Object.values(jr.entries)[0].reason,'crash');
+});
+
+await test('relaunch after /exit preserves exit reason across early null-foreground snapshot', ()=>{
+ const {j,mem}=fresh();
+ const argv=[...WRAP,'claude'];
+ M.observe(j,snap([T({key:'claude',agent:true,shell:false,fg:fgClaude(200),argv})]),0,mem);
+ M.observe(j,snap([T({key:'shell',fg:fgShell(),argv})]),10000,mem);
+ // Early relaunch frame before foreground process appears (fg=null, agent=false).
+ M.observe(j,snap([T({key:'claude',agent:false,shell:false,fg:null,argv})]),10500,mem);
+ M.observe(j,snap([T({key:'claude',agent:true,shell:false,fg:fgClaude(201),argv})]),11000,mem);
+ const g1=Object.values(j.entries).find(e=>e.gen===1);
+ assert.equal(g1.state,'closed');assert.equal(g1.reason,'exit');assert.equal(g1.agentEndedMs,10000);
+});
+
+await test('kept child with parked parent becomes a root; child-first details and multi-batch grandchildren attach to root', ()=>{
+ const {j,mem}=fresh();
+ const rootT=T({address:'t1',fg:fgPlain()});
+ const keptKid=T({address:'t2',pid:500,created:2000,key:'claude',agent:true,shell:false,fg:fgClaude(500),argv:['claude'],parent:'t1',labels:{'herdr.space':'sp1','herdr.tab':'tb1'}});
+ const s=M.snapshot({terminals:[rootT,keptKid],panes:[{pane:'p2',terminal:'t2',tab:'tb1',cwd:CWD}],spaces:spacesFix,machines:[{name:null,layout:'ready'}]});
+ M.observe(j,s,0,mem);
+ assert.equal(Object.values(j.entries).find(e=>e.address==='t2').rootKey,null);
+ // Historical import: child before parent in details, and grandchild in next batch.
+ const {j:jh}=fresh();
+ const now=1796720000000;
+ const d=(over)=>({state:'finished',created_ms:1796716854888,finished_ms:1796719832375,reason:'killed',signal:1,exit_code:null,argv:[...WRAP,'claude'],labels:{'herdr.space':'sp1','herdr.tab':'tb1'},cwd:CWD,parent:null,template:null,title:'',...over});
+ const list=[{address:'t22',state:'finished',parent:'t20'},{address:'t20',state:'finished',parent:'t17'},{address:'t17',state:'finished',parent:null}];
+ const r=M.reconcile(jh,list,{sentAt:0,now,ready:()=>true});
+ assert.equal(r.need[0],'t17','parents ordered before children');
+ M.applyDetails(jh,[d({address:'t20',parent:'t17',labels:{}}),d({address:'t17'})],now);
+ M.applyDetails(jh,[d({address:'t22',parent:'t20',labels:{}})],now);
+ const root=Object.values(jh.entries).find(e=>e.address==='t17');
+ assert.equal(M.helpers(jh,root.key).length,2);
+});
+
+await test('launch confirmation waits for real agent start, adopts fallback home on timeout, and live unsupported retries once on close', ()=>{
+ const {j,mem}=fresh();
+ j.entries['/t1/1/1']={key:'/t1/1/1',tk:'/t1/1',gen:1,machine:null,kind:'claude',state:'closed',agentEndedMs:1,terminalClosedMs:1,lastCwd:'/gone',launchCwd:'/gone',rootKey:null};
+ assert.equal(M.beginLaunch(j,'/t1/1/1',1000),true);
+ M.touchLaunch(j,'/t1/1/1',1500,HOME);
+ M.launchStarted(j,'/t1/1/1',{terminal:'t9'},1600);
+ // Terminal exists with program.key=claude, but agent=false and fg=null: not confirmed yet.
+ let s=snap([T({address:'t9',pid:900,created:1600,key:'claude',agent:false,shell:false,fg:null,argv:[...WRAP,'claude']})]);
+ assert.deepEqual(M.checkLaunches(j,s.terms,2000),[]);
+ s=snap([T({address:'t9',pid:900,created:1600,key:'claude',agent:true,shell:false,fg:fgClaude(901),argv:[...WRAP,'claude']})]);
+ assert.deepEqual(M.checkLaunches(j,s.terms,2500),[{key:'/t1/1/1',ok:true,terminal:'t9'}]);
+ // Timeout without do answer adopts terminal opened in fallback home.
+ j.entries['/t2/1/1']={key:'/t2/1/1',tk:'/t2/1',gen:1,machine:null,kind:'claude',state:'closed',agentEndedMs:1,terminalClosedMs:1,lastCwd:'/gone',launchCwd:'/gone',rootKey:null};
+ M.beginLaunch(j,'/t2/1/1',10000);
+ M.touchLaunch(j,'/t2/1/1',11000,HOME);
+ s=snap([T({address:'t10',pid:910,created:11200,key:'claude',agent:true,shell:false,fg:fgClaude(911,HOME),cwd:HOME,argv:[...WRAP,'claude']})]);
+ assert.deepEqual(M.checkLaunches(j,s.terms,12000),[{key:'/t2/1/1',ok:true,terminal:'t10'}]);
+ // Live unsupported pauses while live, then asks once when closed.
+ const {j:ju,mem:mu}=fresh();
+ M.observe(ju,snap([T({key:'antigravity',agent:true,shell:false,fg:{pid:300,name:'agy',argv:['agy'],cwd:CWD},argv:[...WRAP,'agy']})]),0,mu);
+ const uk=Object.keys(ju.entries)[0];
+ const reqLive=M.buildResolverRequest(ju,M.resolveCandidates(ju,100),'u1');
+ M.applyResolver(ju,reqLive,{[uk]:{status:'unsupported'}},100);
+ assert.equal(M.resolveCandidates(ju,1e9).length,0);
+ M.observe(ju,snap([]),200,mu);
+ assert.equal(M.resolveCandidates(ju,200).length,1,'asked once as closed');
+});
+
 console.log(`1..${n}`);

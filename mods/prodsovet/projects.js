@@ -363,7 +363,7 @@ export class ProjectTree {
         .child(on ? glitchy(label, text, t, { color: t.foreground, at: 40, length: 230 }) : label().text_color(t.dim).child(text));
     };
     return v_flex().size_full().min_h(0).bg(t.chrome)
-      .child(h_flex().h(36).px(collapsed ? 4 : 12).flex_none().items_center().gap(12)
+      .child(h_flex().h(36).px(collapsed ? 4 : 10).flex_none().items_center().gap(10)
         .when(!collapsed, el => el.child(tab("projects", L("PROJECTS", "ПРОЕКТЫ"))).child(tab("sessions", L("SESSIONS", "СЕССИИ"))).child(tab("archive", L("ARCHIVE", "АРХИВ"))))
         .child(div().flex_1())
         // SESSIONS sorts like the Workshop did: by status, or in your own order.
