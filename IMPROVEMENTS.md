@@ -104,16 +104,16 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 
 - Lets you assign each agent type (`claude`, `agy`, `hermes`, `codex`, and other specific keys or generic keys with OSC 7501 `app`) a role — **Orchestrator** (`orchestrator`), **Helper** (`helper`), or unassigned — globally in `defaults` and per project in `projects`.
 - Stores roles in `~/.config/herdr-app/data/prodsovet/roles.json` and maintains `~/.config/herdr-app/data/prodsovet/roles-rules.md` beside it (under `$HERDR_APP_HOME`), both written atomically with compare-and-swap and a key-level operation queue (re-reading on dialog open, window focus throttled to 2 s, and before writes; corrupt or newer-version files are left untouched and surfaced as an error).
-- Adds section `03 ROLES` before `04 FOLDER` in the **OPEN PROJECT** dialog (hidden for remote machines; saves via CAS before `space.new` / `space.select` and rejects project-scoped overrides for `HOME`), and adds a compact role badge on local **SESSIONS** cards that cycles `inherit default -> orchestrator -> helper -> disabled in project (null) -> inherit default` without focusing or dragging the row.
+- Adds section `03 ROLES` before `04 FOLDER` in the **OPEN PROJECT** dialog (hidden for remote machines while keeping `04` for folder; saves via CAS before `space.new` / `space.select` and rejects project-scoped overrides for `HOME`), and adds a compact role badge on local **SESSIONS** cards that cycles `inherit default -> orchestrator -> helper -> disabled in project (null) -> inherit default` from fresh queue state without focusing or dragging the row.
 
 **How to enable / configure**
 
 - Built into `PA-Advanced` (`prodsovet` mod); requires Herdr `readTextFile` and `writeTextFile`.
-- Global agent instructions (`CLAUDE.md`, `GEMINI.md`, `SOUL.md`, `AGENTS.md`) are not modified by the package or installer; reference `roles-rules.md` and `roles.json` separately if desired.
+- Global agent instructions (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md` / `~/.gemini/config/GEMINI.md`, `~/.hermes/SOUL.md`, `~/.codex/AGENTS.md` or `$CODEX_HOME/AGENTS.md`) are not modified by the package or installer; reference `roles-rules.md` and `roles.json` separately if desired.
 
 **Limitations**
 
-- Project overrides apply to local folders only; `HOME` (`~`) and remote machines use defaults only (or remain read-only on cards).
+- Project overrides apply to local folders only; `HOME` (`~`) and remote machines use defaults only (remote cards show a neutral non-editable badge).
 - Verified with unit and mocked-host UI tests (`test_roles.mjs`, `test_projects.mjs`, `verify.py`); live Herdr window clicks, live agent re-reads, remote machines, macOS, and Windows were not tested live here.
 
 ## Planned
