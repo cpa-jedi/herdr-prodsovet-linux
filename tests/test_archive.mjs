@@ -817,4 +817,40 @@ await test('H2-7: UTF-8 byte trim drops unmarked, old indexes, then marked; reco
  assert.deepEqual(r.need.sort(),['kidKnown','kidNewRoot','okRoot']);
 });
 
+ await test('A6: pre-existing Hermes (gen=1, createdMs < firstSeenMs) anchors at createdMs while gen=2 keeps firstSeenMs', ()=>{
+  const {j,mem}=fresh();
+  const created=1796718467534, seen=1796814063131;
+  const fgH=pid=>({pid,name:'hermes',argv:['/x/python3'],cwd:CWD});
+  // Gen 1: terminal existed ~26.5h before archive first observed it -> firstSeenMs omitted in request.
+  M.observe(j,snap([T({address:'t18',created,key:'hermes',agent:true,shell:false,pid:413,fg:fgH(413),argv:['hermes']})]),seen,mem);
+  const k1=Object.keys(j.entries)[0];
+  let req=M.buildResolverRequest(j,M.resolveCandidates(j,seen),'h1');
+  assert.equal(req.entries[0].entryId,k1);
+  assert.equal(req.entries[0].createdMs,created);
+  assert.equal(req.entries[0].firstSeenMs,null,'pre-existing gen=1 Hermes must not pass observation time');
+  // Gen 2: terminal started as shell while archive was watching, then user launched Hermes much later -> keeps firstSeenMs.
+  const {j:j2,mem:m2}=fresh();
+  M.observe(j2,snap([T({address:'t19',created,fg:fgShell(500)})]),created+500,m2);
+  M.observe(j2,snap([T({address:'t19',created,key:'hermes',agent:true,shell:false,pid:501,fg:fgH(501),argv:['hermes']})]),seen,m2);
+  const k2=Object.keys(j2.entries)[0];
+  assert.equal(j2.entries[k2].gen,2);
+  req=M.buildResolverRequest(j2,M.resolveCandidates(j2,seen),'h2');
+  assert.equal(req.entries[0].createdMs,created);
+  assert.equal(req.entries[0].firstSeenMs,seen,'gen=2 Hermes launched in existing shell keeps firstSeenMs');
+ });
+
+ await test('A7: resumeBehavior selects card note and button action by kind, sessionId and evidence', ()=>{
+  const uuid='0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab';
+  const hId='local-'+'a'.repeat(64);
+  assert.deepEqual(M.resumeBehavior({kind:'claude',sessionId:uuid,evidence:'process'}),{note:'continues',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'antigravity',sessionId:uuid,evidence:'process'}),{note:'continues',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'hermes',sessionId:hId,evidence:'metadata'}),{note:'continues-approx',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'claude',sessionId:uuid,evidence:null}),{note:'continues-approx',action:'resume'});
+  assert.deepEqual(M.resumeBehavior({kind:'hermes',sessionId:null,evidence:null}),{note:'starts-afresh',action:'start-afresh'});
+  assert.deepEqual(M.resumeBehavior({kind:'claude',sessionId:'not-a-uuid',evidence:'process'}),{note:'starts-afresh',action:'start-afresh'});
+  assert.deepEqual(M.resumeBehavior({kind:'shell',sessionId:null}),{note:null,action:'open-terminal'});
+  assert.deepEqual(M.resumeBehavior({kind:'other',sessionId:null}),{note:null,action:'open-terminal'});
+  assert.deepEqual(M.resumeBehavior(null),{note:null,action:'open-terminal'});
+ });
+
 console.log(`1..${n}`);

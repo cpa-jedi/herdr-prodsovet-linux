@@ -428,6 +428,17 @@ function badge(e) {
   return L("closed", "закрыта");
 }
 
+const RESUME_NOTE = {
+  continues: () => L("continues the conversation", "продолжит разговор"),
+  "continues-approx": () => L("continues the conversation?", "продолжит разговор?"),
+  "starts-afresh": () => L("starts afresh", "начнёт заново"),
+};
+const RESUME_ACTION = {
+  resume: () => L("Resume", "Возобновить"),
+  "start-afresh": () => L("Start afresh", "Запустить заново"),
+  "open-terminal": () => L("Open terminal", "Открыть терминал"),
+};
+
 function hintText(e) {
   const lines = [];
   const folder = e.lastCwd || e.launchCwd;
@@ -435,9 +446,10 @@ function hintText(e) {
   if (e.machine) lines.push(L(`Machine: ${e.machine}`, `Машина: ${e.machine}`));
   if (e.reason === "crash" && e.coreReason) lines.push(L(`Reason: ${e.coreReason}`, `Причина: ${e.coreReason}`));
   if (A.KINDS.includes(e.kind)) {
-    if (e.sessionId) {
+    const beh = A.resumeBehavior(e);
+    if (beh.note !== "starts-afresh") {
       lines.push(`ID: ${e.sessionId}`);
-      if (e.evidence === "metadata") lines.push(L("ID found from history (may be approximate)", "ID найден по истории (может быть неточным)"));
+      if (beh.note === "continues-approx") lines.push(L("ID found from history (may be approximate)", "ID найден по истории (может быть неточным)"));
     } else {
       lines.push(L("ID not found: resume starts a new session", "ID не найден: будет новая сессия"));
     }
@@ -475,10 +487,11 @@ export class ArchiveView {
     const launching = Boolean(archive.journal.launching?.[e.key]);
     const resumed = mark && typeof mark === "object" && mark.resumedBy;
     const name = A.displayName(e);
-    const metaParts = [e.project, e.branch && !["main", "master", "trunk", "develop", "dev"].includes(e.branch) ? e.branch : null, e.machine].filter(Boolean);
-    if (!nested && !resumed && A.KINDS.includes(e.kind) && !e.sessionId) metaParts.push(L("new session", "новая сессия"));
-    const meta = metaParts.join(" · ");
-    const resumeBtn = this.button(t, `arc-resume-${e.key}`, launching ? L("Starting…", "Запуск…") : L("Resume", "Возобновить"), cx => archive.resume(e.key, cx), true, Boolean(launching || resumed) || archive.readOnly);
+    const meta = [e.project, e.branch && !["main", "master", "trunk", "develop", "dev"].includes(e.branch) ? e.branch : null, e.machine].filter(Boolean).join(" · ");
+    const beh = A.resumeBehavior(e);
+    const noteText = !resumed && beh.note ? RESUME_NOTE[beh.note]() : null;
+    const btnLabel = launching ? L("Starting…", "Запуск…") : RESUME_ACTION[beh.action]();
+    const resumeBtn = this.button(t, `arc-resume-${e.key}`, btnLabel, cx => archive.resume(e.key, cx), true, Boolean(launching || resumed) || archive.readOnly);
     if (nested) {
       return h_flex().id(`arc-${e.key}`).min_h(26).pl(26).pr(6).py(2).flex_none().gap(8).items_center()
         .rounded(radius(6)).hover(s => s.bg(t.hover)).tooltip(hintText(e))
@@ -498,11 +511,16 @@ export class ArchiveView {
           .when(Boolean(meta), el => el.child(div().min_w(0).truncate().text_size(fontSize("agents.meta")).text_color(t.dim).child(meta))))
         .child(div().flex_none().text_size(fontSize("agents.meta")).text_color(t.dim).child(stamp(A.closedAt(e)))))
       .child(h_flex().min_w(0).pl(26).gap(6).items_center()
-        .child(div().min_w(0).truncate().px(4).border_1().rounded(radius(3))
+        .child(div().flex_none().px(4).border_1().rounded(radius(3))
           .border_color(!resumed && e.reason === "crash" ? t.blocked : t.border)
           .text_size(fontSize("agents.meta"))
           .text_color(resumed ? t.muted : e.reason === "crash" ? t.blocked : t.dim)
           .child(resumed ? L("resumed", "возобновлена") : badge(e)))
+        .when(Boolean(noteText), el => el.child(div().flex_1().min_w(0).truncate()
+          .text_size(fontSize("agents.meta"))
+          .text_color(beh.note === "starts-afresh" ? t.dim : t.muted)
+          .child(noteText))))
+      .child(h_flex().min_w(0).pl(26).gap(6).items_center()
         .child(div().flex_1())
         .child(resumeBtn)
         .child(actionBtn));

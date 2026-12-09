@@ -29,6 +29,8 @@ MAX_CLAUDE_PROJECT_FILES = 200
 MAX_CLAUDE_JSONL_BYTES = 64 * 1024
 MAX_CLAUDE_JSONL_LINES = 30
 MAX_AGY_HISTORY_BYTES = 2 * 1024 * 1024
+MAX_PID_STAT_BYTES = 4096
+MAX_PROC_STAT_BYTES = 256 * 1024
 
 LIVE_CLAUDE_SKEW_MS = 5000
 CLOSED_SKEW_MS = 5000
@@ -871,13 +873,123 @@ def _load_hermes_sessions(
     return parsed
 
 
+def _resolve_safe_proc_file(path: Path, proc_real: str, *, expected_name: str) -> str | None:
+    """Verify path is a regular non-symlink non-forbidden file inside proc_real."""
+    if _is_forbidden_name(path.name) or path.name != expected_name:
+        return None
+    try:
+        st_link = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st_link.st_mode) or not stat.S_ISREG(st_link.st_mode):
+        return None
+    try:
+        real = os.path.realpath(path)
+    except OSError:
+        return None
+    base = os.path.basename(real)
+    if not _is_within(real, proc_real) or base != expected_name or _is_forbidden_name(base):
+        return None
+    return real
+
+
+def _read_proc_btime_s(
+    proc_root: Path,
+    proc_real: str,
+    budget: Budget,
+    btime_cache: dict[str, int | None],
+) -> int | None:
+    if "btime" in btime_cache:
+        return btime_cache["btime"]
+    stat_real = _resolve_safe_proc_file(proc_root / "stat", proc_real, expected_name="stat")
+    if stat_real is None:
+        btime_cache["btime"] = None
+        return None
+    raw = _read_bounded_bytes(stat_real, budget, MAX_PROC_STAT_BYTES)
+    if raw is None:
+        btime_cache["btime"] = None
+        return None
+    btime_s: int | None = None
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        budget.check_time()
+        if line.startswith("btime "):
+            parts = line.split()
+            if len(parts) == 2:
+                try:
+                    val = int(parts[1])
+                    if val > 0:
+                        btime_s = val
+                except ValueError:
+                    pass
+            break
+    btime_cache["btime"] = btime_s
+    return btime_s
+
+
+def _read_proc_start_ms(
+    pid: int,
+    created_ms: int,
+    proc_root: Path,
+    budget: Budget,
+    btime_cache: dict[str, int | None],
+) -> int | None:
+    """Read Linux /proc/<pid>/stat starttime (field 22) without touching environ/cmdline."""
+    try:
+        if not proc_root.exists():
+            return None
+        proc_real = os.path.realpath(proc_root)
+    except OSError:
+        return None
+    if not os.path.isdir(proc_real):
+        return None
+
+    pid_stat_real = _resolve_safe_proc_file(proc_root / str(pid) / "stat", proc_real, expected_name="stat")
+    if pid_stat_real is None:
+        return None
+    raw = _read_bounded_bytes(pid_stat_real, budget, MAX_PID_STAT_BYTES)
+    if raw is None:
+        return None
+    text = raw.decode("utf-8", errors="replace").strip()
+    rparen = text.rfind(")")
+    if rparen == -1 or rparen + 2 >= len(text):
+        return None
+    fields = text[rparen + 2:].split()
+    if len(fields) <= 19:
+        return None
+    try:
+        starttime_ticks = int(fields[19])
+    except ValueError:
+        return None
+    if starttime_ticks < 0:
+        return None
+
+    try:
+        clk_tck = os.sysconf("SC_CLK_TCK")
+    except (AttributeError, OSError, ValueError):
+        return None
+    if not isinstance(clk_tck, int) or clk_tck <= 0:
+        return None
+
+    btime_s = _read_proc_btime_s(proc_root, proc_real, budget, btime_cache)
+    if btime_s is None:
+        return None
+
+    start_ms = int((btime_s + starttime_ticks / clk_tck) * 1000)
+    if start_ms < created_ms - HERMES_WINDOW_MS:
+        return None
+    return start_ms
+
+
 def _resolve_hermes(
     entry: dict[str, Any],
     home: Path,
     home_real: str,
     budget: Budget,
+    platform: str,
+    proc_root: Path,
     hermes_cache: dict[str, list[tuple[str, str, str, float, float | None]]],
     sticky_cache: dict[str, bool],
+    btime_cache: dict[str, int | None],
 ) -> tuple[str, set[str]]:
     status, db_real = _hermes_db_path(home, home_real, entry["profile"], budget, sticky_cache)
     if status == "unsupported":
@@ -889,8 +1001,16 @@ def _resolve_hermes(
     rows = hermes_cache[db_real]
 
     expected_cwd = entry["agentCwd"] or entry["launchCwd"]
-    anchor_ms = entry["firstSeenMs"] if entry["firstSeenMs"] is not None else entry["createdMs"]
     is_live = entry["state"] == "live"
+    proc_start_ms: int | None = None
+    if is_live and entry["pid"] is not None and platform.startswith("linux"):
+        proc_start_ms = _read_proc_start_ms(entry["pid"], entry["createdMs"], proc_root, budget, btime_cache)
+    if proc_start_ms is not None:
+        anchor_ms = proc_start_ms
+    elif entry["firstSeenMs"] is not None:
+        anchor_ms = entry["firstSeenMs"]
+    else:
+        anchor_ms = entry["createdMs"]
     if not is_live and entry["finishedMs"] is not None:
         if entry["finishedMs"] + CLOSED_SKEW_MS < anchor_ms or entry["finishedMs"] - anchor_ms > MAX_CLOSED_WINDOW_MS:
             return "unknown", set()
@@ -939,6 +1059,7 @@ def resolve_batch(
     agy_cache: list[list[tuple[str, str, int]] | None] = [None]
     hermes_cache: dict[str, list[tuple[str, str, str, float, float | None]]] = {}
     hermes_sticky_cache: dict[str, bool] = {}
+    hermes_btime_cache: dict[str, int | None] = {}
 
     # Per entry: (entry_id, kind, status_or_pending, evidence, candidate_sid)
     provisional: list[tuple[str, str, str, str | None, str | None]] = []
@@ -972,7 +1093,17 @@ def resolve_batch(
                 else:
                     candidates = _resolve_agy_closed(entry, base_home, home_real, active_budget, agy_cache)
             elif kind == "hermes":
-                tag, candidates = _resolve_hermes(entry, base_home, home_real, active_budget, hermes_cache, hermes_sticky_cache)
+                tag, candidates = _resolve_hermes(
+                    entry,
+                    base_home,
+                    home_real,
+                    active_budget,
+                    plat,
+                    proc_base,
+                    hermes_cache,
+                    hermes_sticky_cache,
+                    hermes_btime_cache,
+                )
                 if tag == "unsupported":
                     provisional.append((entry_id, kind, "unsupported", None, None))
                     continue

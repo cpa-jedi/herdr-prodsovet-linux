@@ -199,6 +199,14 @@ export function resumeArgv(e) {
   return argv;
 }
 
+// What clicking the card's primary button will do: semantic codes for card note and button label.
+export function resumeBehavior(e) {
+  if (!KINDS.includes(e?.kind)) return { note: null, action: "open-terminal" };
+  if (!e.sessionId || !SESSION_ID[e.kind].test(e.sessionId)) return { note: "starts-afresh", action: "start-afresh" };
+  if (e.evidence === "process") return { note: "continues", action: "resume" };
+  return { note: "continues-approx", action: "resume" };
+}
+
 // What the card says about resuming: codes, translated by the view.
 export function resumeHints(e) {
   const hints = [];
@@ -876,11 +884,16 @@ function requestEntry(e) {
   if (profile !== null && !PROFILE.test(profile)) return null;
   const live = e.state === "live";
   const pid = live ? (e.recovery?.fgPid ?? e.agentPid) : null;
+  // Pre-existing Hermes (gen 1 without recovery, terminal older than firstSeenMs):
+  // firstSeenMs records when archive began observing, not when Hermes launched.
+  const firstSeenMs = (e.kind === "hermes" && e.gen === 1 && !e.recovery && isInt(e.firstSeenMs) && e.createdMs < e.firstSeenMs)
+    ? null
+    : (isInt(e.firstSeenMs) ? e.firstSeenMs : null);
   return {
     entryId: e.key, state: live ? "live" : "closed", kind: e.kind,
     pid: isInt(pid) && pid > 0 ? pid : null,
     launchCwd: e.launchCwd, agentCwd: isAbsolutePath(e.agentCwd) ? e.agentCwd : null,
-    createdMs: e.createdMs, firstSeenMs: isInt(e.firstSeenMs) ? e.firstSeenMs : null,
+    createdMs: e.createdMs, firstSeenMs,
     finishedMs: live ? null : (isInt(e.agentEndedMs) ? e.agentEndedMs : isInt(e.terminalClosedMs) ? e.terminalClosedMs : null),
     profile,
   };

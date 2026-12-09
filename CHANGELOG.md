@@ -14,6 +14,8 @@ committed; the release moves it under the new version.
   without a found id the agent starts afresh there; a plain terminal opens a new shell there. "Hide" moves a card to
   "Hidden"; nothing is removed from Herdr's core. Sub-agents fold under their parent's card. The session id comes from
   the agent's own local metadata (see ACCESS.md); an id found only by folder and time is marked as possibly inexact.
+  Each card also states by its badge whether the action continues the conversation (`?` if matched from history),
+  starts afresh, or opens a terminal.
 
 ## 0.7.0-linux.1 (2026-12-08)
 
