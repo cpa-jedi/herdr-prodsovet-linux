@@ -217,6 +217,8 @@ try {
     assert.ok(md.includes('null'));
     assert.ok(md.includes('проверь повторно'));
     assert.ok(md.includes('not a git repository'));
+    assert.ok(md.includes('--show-toplevel'));
+    assert.ok(md.includes('--is-bare-repository'));
     assert.ok(md.includes('Не делает `git push` и не запускает других агентов.'));
     assert.ok(!md.includes('без явного задания'));
     assert.ok(M.byteLength(md) < 16384);
@@ -231,6 +233,7 @@ try {
     let notifyCount = 0;
     let readHook = null;
     let writeHook = null;
+    let hcFixture = null;
     const host = {
       appHome: () => appDir,
       home: () => homeDir,
@@ -257,7 +260,7 @@ try {
       },
       exec: async (cmd, args, opts) => {
         if (cmd === 'mkdir') return { code: 0, stdout: '', stderr: '' };
-        if (cmd === 'hc') return { code: 1, stdout: '', stderr: 'unavailable' };
+        if (cmd === 'hc') return hcFixture ? hcFixture(args) : { code: 1, stdout: '', stderr: 'unavailable' };
         const r = spawnSync(cmd, args, { cwd: opts?.cwd, encoding: 'utf8' });
         return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
       },
@@ -285,47 +288,79 @@ try {
     };
     const pending = [];
     const timers = [];
-    const makeAsyncCx = () => {
+    const allTasks = [];
+    const spawnTask = (fn, opts, viewTasks = null) => {
+      let done = false;
+      let cancelled = false;
+      const task = {
+        opts,
+        cancel() { cancelled = true; done = true; },
+        is_done: () => done,
+        get cancelled() { return cancelled; },
+      };
+      allTasks.push(task);
+      if (opts?.owner !== null && viewTasks) viewTasks.push(task);
+      const p = Promise.resolve().then(async () => {
+        if (cancelled) return new Promise(() => {});
+        const res = await fn(makeAsyncCx(viewTasks));
+        if (cancelled) return new Promise(() => {});
+        return res;
+      }).finally(() => { done = true; });
+      if (!cancelled) pending.push(p);
+      // Host Task has no `.then` method
+      return { cancel: task.cancel, is_done: task.is_done };
+    };
+    const makeAsyncCx = (viewTasks = null) => {
       const acx = {
         notify: () => { notifyCount++; },
         timer: {
           every: (ms, fn) => { timers.push({ ms, fn, acx }); return { cancel() {}, is_done: () => false }; },
           after: (ms, fn) => { timers.push({ ms, fn, acx }); return { cancel() {}, is_done: () => false }; },
         },
-        spawn: fn => {
-          let done = false;
-          const p = Promise.resolve().then(() => fn(makeAsyncCx())).finally(() => { done = true; });
-          pending.push(p);
-          // Host Task has no `.then` method
-          return { cancel() {}, is_done: () => done };
-        },
+        spawn: (fn, opts) => spawnTask(fn, opts, viewTasks),
       };
       return acx;
     };
-    const makeSyncCx = () => {
+    const makeSyncCx = (viewTasks = null) => {
       let expired = false;
       return {
         notify: () => { if (expired) throw new Error('Sync Context used after return'); notifyCount++; },
-        spawn: fn => {
-          let done = false;
-          const p = Promise.resolve().then(() => fn(makeAsyncCx())).finally(() => { done = true; });
-          pending.push(p);
-          return { cancel() {}, is_done: () => done };
-        },
+        spawn: (fn, opts) => spawnTask(fn, opts, viewTasks),
         expire: () => { expired = true; },
       };
+    };
+    const makeViewCx = () => {
+      const viewTasks = [];
+      let closed = false;
+      const vcx = {
+        notify: () => { if (closed) throw new Error('View closed'); notifyCount++; },
+        timer: {
+          every: (ms, fn) => { timers.push({ ms, fn, acx: vcx }); return { cancel() {}, is_done: () => closed }; },
+          after: (ms, fn) => { timers.push({ ms, fn, acx: vcx }); return { cancel() {}, is_done: () => closed }; },
+        },
+        spawn: (fn, opts) => spawnTask(fn, opts, viewTasks),
+        closeView: ({ forceCancelAll = false } = {}) => {
+          closed = true;
+          for (const t of forceCancelAll ? allTasks : viewTasks) t.cancel();
+        },
+        get viewTasks() { return viewTasks; },
+      };
+      return vcx;
     };
     const envCx = makeAsyncCx();
     return {
       disk,
       host,
       timers,
+      allTasks,
       advance: ms => { now += ms; },
       setReadHook: fn => { readHook = fn; },
       setWriteHook: fn => { writeHook = fn; },
+      setHcFixture: fn => { hcFixture = fn; },
       cx: envCx,
       makeSyncCx,
       makeAsyncCx,
+      makeViewCx,
       async flush() { while (pending.length) await Promise.all(pending.splice(0)); },
       async loadRoles() {
         const mod = await load(path.join(root, 'mods/prodsovet/roles.js'));
@@ -614,19 +649,135 @@ try {
     await env.flush();
     assert.equal(svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000).projectKey, fs.realpathSync(repoA));
 
-    // Repoint symlink; within TTL stays cached, after 15s TTL revalidates to repoB
+    // Repoint symlink; within TTL stays cached, after 15s TTL returns pending immediately and then revalidates to repoB
     fs.unlinkSync(sym); fs.symlinkSync(repoB, sym);
     assert.equal(svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000).projectKey, fs.realpathSync(repoA));
     env.advance(16000);
-    svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000);
+    const inter = svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000);
+    assert.equal(inter.status, 'pending');
+    assert.equal(inter.projectKey, null);
     await env.flush();
     assert.equal(svc.inspectTerminalProject(env.cx, 't-gen', sym, null, 1000).projectKey, fs.realpathSync(repoB));
 
-    // New generation (createdMs=2000) does not reuse stale fallback cwd from createdMs=1000
-    svc.termCwds.set('t-gen2', { createdMs: 1000, cwd: repoA });
-    const g2 = svc.inspectTerminalProject(env.cx, 't-gen2', null, null, 2000);
+    // Fallback `hc get` cwd expires with TTL and re-reads hc get
+    let hcCwd = repoA;
+    env.setHcFixture(args => args[0] === 'get' ? { code: 0, stdout: JSON.stringify({ cwd: hcCwd }), stderr: '' } : { code: 1, stdout: '', stderr: '' });
+    svc.inspectTerminalProject(env.cx, 't-hc', null, null, 1500);
     await env.flush();
-    assert.notEqual(g2.projectKey, fs.realpathSync(repoA));
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-hc', null, null, 1500).projectKey, fs.realpathSync(repoA));
+    hcCwd = repoB;
+    env.advance(16000);
+    const interHc = svc.inspectTerminalProject(env.cx, 't-hc', null, null, 1500);
+    assert.equal(interHc.status, 'pending');
+    await env.flush();
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-hc', null, null, 1500).projectKey, fs.realpathSync(repoB));
+    env.setHcFixture(null);
+
+    // New generation (createdMs=2000) does not reuse stale fallback cwd from createdMs=1000, checked AFTER flush
+    svc.termCwds.set('t-gen2', { createdMs: 1000, cwd: repoA, at: 10000 });
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-gen2', null, null, 2000).status, 'pending');
+    await env.flush();
+    const g2 = svc.inspectTerminalProject(env.cx, 't-gen2', null, null, 2000);
+    assert.equal(g2.status, 'unavailable');
+    assert.equal(g2.projectKey, null);
+
+    // Click-time verification aborts stale write when symlink moved A -> B before click
+    const symClick = path.join(temp, 'click-link');
+    fs.symlinkSync(repoA, symClick);
+    svc.inspectTerminalProject(env.cx, 't-click', symClick, null, 3000);
+    await env.flush();
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-click', symClick, null, 3000).projectKey, fs.realpathSync(repoA));
+    fs.unlinkSync(symClick); fs.symlinkSync(repoB, symClick);
+    const clickOutcome = await svc.verifyAndCycleProjectRole({
+      address: 't-click',
+      rawCwd: symClick,
+      machine: null,
+      createdMs: 3000,
+      expectedKey: fs.realpathSync(repoA),
+      agentType: 'claude',
+    }, env.cx);
+    assert.equal(clickOutcome.ok, false);
+    assert.equal(clickOutcome.reason, 'stale-target');
+    assert.equal(clickOutcome.actualKey, fs.realpathSync(repoB));
+    assert.equal(svc.data.projects[fs.realpathSync(repoA)], undefined);
+    assert.equal(svc.inspectTerminalProject(env.cx, 't-click', symClick, null, 3000).projectKey, fs.realpathSync(repoB));
+  });
+
+  await test('bare repository resolves identically to separate git-dir in UI and rules', async () => {
+    const bareDir = path.join(temp, 'bare-repo.git');
+    git(temp, 'init', '--bare', '-q', bareDir);
+    const env = makeService({ homeDir: path.join(temp, 'bare-home') });
+    fs.mkdirSync(path.join(temp, 'bare-home'));
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+    svc.inspectTerminalProject(env.cx, 't-bare', bareDir, null, 400);
+    await env.flush();
+    const res = svc.inspectTerminalProject(env.cx, 't-bare', bareDir, null, 400);
+    assert.equal(res.status, 'ready');
+    assert.equal(res.projectKey, fs.realpathSync(bareDir));
+  });
+
+  await test('view close and forced task cancellation during pending read/write release shared waits cleanly on reopen', async () => {
+    const appDir = path.join(temp, 'cancel-app');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const env = makeService({ initialDisk: M.serializeRoles({ version: 1, defaults: { claude: 'helper' }, projects: {} }), appDir });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+
+    // 1) View close during pending refresh & commit: owner:null tasks survive view close and settle cleanly
+    let releaseRead;
+    env.setReadHook(async p => { if (p === rolesPath && !releaseRead) await new Promise(r => { releaseRead = r; }); });
+    const v1 = env.makeViewCx();
+    svc.register(v1);
+    const r1 = svc.refresh(v1, { force: true });
+    await new Promise(r => setTimeout(r, 5));
+    v1.closeView(); // cancels view-owned tasks only
+    svc.detach(v1);
+    env.setReadHook(null);
+    releaseRead();
+    await r1;
+    assert.equal(svc.loaded, true);
+
+    let releaseWrite;
+    env.setWriteHook(async p => { if (p === rolesPath && !releaseWrite) await new Promise(r => { releaseWrite = r; }); });
+    const v2 = env.makeViewCx();
+    svc.register(v2);
+    const c1 = svc.commit([{ scope: 'default', agentType: 'claude', value: 'orchestrator' }], v2);
+    await new Promise(r => setTimeout(r, 10));
+    v2.closeView();
+    svc.detach(v2);
+    env.setWriteHook(null);
+    releaseWrite();
+    await c1;
+    assert.equal(svc.data.defaults.claude, 'orchestrator');
+
+    // 2) Forced task cancellation (even of owner:null tasks) recovers waits on detach/next call
+    let stuckRead = false;
+    env.setReadHook(async p => { if (p === rolesPath && !stuckRead) { stuckRead = true; await new Promise(() => {}); } });
+    const v3 = env.makeViewCx();
+    const rDead = svc.refresh(v3, { force: true });
+    await new Promise(r => setTimeout(r, 5));
+    v3.closeView({ forceCancelAll: true });
+    svc.detach(v3);
+    await rDead; // settled by recoverCancelledWaits()
+    env.setReadHook(null);
+
+    const v4 = env.makeViewCx();
+    env.disk.set(rolesPath, M.serializeRoles({ version: 1, defaults: { agy: 'orchestrator' }, projects: {} }));
+    await svc.refresh(v4, { force: true });
+    assert.equal(svc.data.defaults.agy, 'orchestrator');
+
+    // Forced cancellation during write queue clears writeActive/committing for next commit
+    let stuckWrite = false;
+    env.setWriteHook(async p => { if (p === rolesPath && !stuckWrite) { stuckWrite = true; await new Promise(() => {}); } });
+    svc.commit([{ scope: 'default', agentType: 'codex', value: 'helper' }], v4);
+    await new Promise(r => setTimeout(r, 10));
+    v4.closeView({ forceCancelAll: true });
+    svc.detach(v4);
+    env.setWriteHook(null);
+    const v5 = env.makeViewCx();
+    await svc.commit([{ scope: 'default', agentType: 'codex', value: 'orchestrator' }], v5);
+    assert.equal(svc.data.defaults.codex, 'orchestrator');
   });
 
   await test('ensureRulesFile surfaces errors in rulesError and clears on recovery', async () => {
