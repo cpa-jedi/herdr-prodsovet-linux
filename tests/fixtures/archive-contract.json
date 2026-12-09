@@ -1,0 +1,447 @@
+{
+  "about": "Contract v1 between the ARCHIVE tab (mods/prodsovet/archive-model.js) and the session resolver (mods/prodsovet/sessions.py). The JS side builds requests and must accept every validResponses item and reject every invalidResponses item. The Python side must accept every validRequests item and exit non-zero, with no results, on every invalidRequests item. Times are integer epoch milliseconds. A request is one JSON argument: at most 25 entries, at most 200 taken items, at most 16384 bytes serialized. A response carries exactly one result per request entryId (no more, no fewer); a result has only the keys status, sessionId and evidence; sessionId and evidence appear only with status matched, and sessionId must fit the entry kind's pattern.",
+  "version": 1,
+  "limits": {
+    "entries": 25,
+    "taken": 200,
+    "requestBytes": 16384
+  },
+  "kinds": [
+    "claude",
+    "antigravity",
+    "hermes"
+  ],
+  "states": [
+    "live",
+    "closed"
+  ],
+  "statuses": [
+    "matched",
+    "unknown",
+    "unsupported",
+    "retryable"
+  ],
+  "evidence": [
+    "process",
+    "metadata"
+  ],
+  "sessionIdPatterns": {
+    "claude": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    "antigravity": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    "hermes": "^(local-[0-9a-f]{64}|[0-9]{8}_[0-9]{6}_[0-9a-f]{4,64})$"
+  },
+  "validRequests": [
+    {
+      "name": "live claude with pid",
+      "request": {
+        "version": 1,
+        "requestId": "r1",
+        "taken": [],
+        "entries": [
+          {
+            "entryId": "/t2a/1796716854888/1",
+            "state": "live",
+            "kind": "claude",
+            "pid": 4242,
+            "launchCwd": "/home/user/project",
+            "agentCwd": "/home/user/project",
+            "createdMs": 1796716854888,
+            "firstSeenMs": 1796716856000,
+            "finishedMs": null,
+            "profile": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "closed batch of three kinds with taken ids",
+      "request": {
+        "version": 1,
+        "requestId": "r2",
+        "taken": [
+          {
+            "kind": "claude",
+            "sessionId": "0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab"
+          }
+        ],
+        "entries": [
+          {
+            "entryId": "/t17/1796716854888/1",
+            "state": "closed",
+            "kind": "claude",
+            "pid": null,
+            "launchCwd": "/home/user",
+            "agentCwd": null,
+            "createdMs": 1796716854888,
+            "firstSeenMs": null,
+            "finishedMs": 1796719832375,
+            "profile": null
+          },
+          {
+            "entryId": "/t19/1796716900000/1",
+            "state": "closed",
+            "kind": "antigravity",
+            "pid": null,
+            "launchCwd": "/home/user/Documents/TG Monitor",
+            "agentCwd": null,
+            "createdMs": 1796716900000,
+            "firstSeenMs": 1796716901000,
+            "finishedMs": 1796719000000,
+            "profile": null
+          },
+          {
+            "entryId": "/t18/1796716800000/2",
+            "state": "closed",
+            "kind": "hermes",
+            "pid": null,
+            "launchCwd": "/home/user/Documents/TG Monitor",
+            "agentCwd": "/home/user/Documents/TG Monitor",
+            "createdMs": 1796716800000,
+            "firstSeenMs": 1796716802000,
+            "finishedMs": 1796719100000,
+            "profile": "work"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty batch",
+      "request": {
+        "version": 1,
+        "requestId": "r3",
+        "taken": [],
+        "entries": []
+      }
+    }
+  ],
+  "invalidRequests": [
+    {
+      "name": "wrong version",
+      "request": {
+        "version": 2,
+        "requestId": "x",
+        "taken": [],
+        "entries": []
+      }
+    },
+    {
+      "name": "missing requestId",
+      "request": {
+        "version": 1,
+        "taken": [],
+        "entries": []
+      }
+    },
+    {
+      "name": "unknown kind",
+      "request": {
+        "version": 1,
+        "requestId": "x",
+        "taken": [],
+        "entries": [
+          {
+            "entryId": "a",
+            "state": "closed",
+            "kind": "codex",
+            "pid": null,
+            "launchCwd": "/home/user",
+            "agentCwd": null,
+            "createdMs": 1,
+            "firstSeenMs": null,
+            "finishedMs": 2,
+            "profile": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "shell is never sent to the resolver",
+      "request": {
+        "version": 1,
+        "requestId": "x",
+        "taken": [],
+        "entries": [
+          {
+            "entryId": "a",
+            "state": "closed",
+            "kind": "shell",
+            "pid": null,
+            "launchCwd": "/home/user",
+            "agentCwd": null,
+            "createdMs": 1,
+            "firstSeenMs": null,
+            "finishedMs": 2,
+            "profile": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "time as a string",
+      "request": {
+        "version": 1,
+        "requestId": "x",
+        "taken": [],
+        "entries": [
+          {
+            "entryId": "a",
+            "state": "closed",
+            "kind": "claude",
+            "pid": null,
+            "launchCwd": "/home/user",
+            "agentCwd": null,
+            "createdMs": "1",
+            "firstSeenMs": null,
+            "finishedMs": 2,
+            "profile": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "relative cwd",
+      "request": {
+        "version": 1,
+        "requestId": "x",
+        "taken": [],
+        "entries": [
+          {
+            "entryId": "a",
+            "state": "closed",
+            "kind": "claude",
+            "pid": null,
+            "launchCwd": "project",
+            "agentCwd": null,
+            "createdMs": 1,
+            "firstSeenMs": null,
+            "finishedMs": 2,
+            "profile": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate entryId",
+      "request": {
+        "version": 1,
+        "requestId": "x",
+        "taken": [],
+        "entries": [
+          {
+            "entryId": "a",
+            "state": "closed",
+            "kind": "claude",
+            "pid": null,
+            "launchCwd": "/home/user",
+            "agentCwd": null,
+            "createdMs": 1,
+            "firstSeenMs": null,
+            "finishedMs": 2,
+            "profile": null
+          },
+          {
+            "entryId": "a",
+            "state": "closed",
+            "kind": "claude",
+            "pid": null,
+            "launchCwd": "/home/user",
+            "agentCwd": null,
+            "createdMs": 1,
+            "firstSeenMs": null,
+            "finishedMs": 2,
+            "profile": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "profile with a path",
+      "request": {
+        "version": 1,
+        "requestId": "x",
+        "taken": [],
+        "entries": [
+          {
+            "entryId": "a",
+            "state": "closed",
+            "kind": "hermes",
+            "pid": null,
+            "launchCwd": "/home/user",
+            "agentCwd": null,
+            "createdMs": 1,
+            "firstSeenMs": null,
+            "finishedMs": 2,
+            "profile": "../other"
+          }
+        ]
+      }
+    }
+  ],
+  "validResponses": [
+    {
+      "name": "matched by process, unknown, unsupported",
+      "forRequestId": "r2",
+      "response": {
+        "version": 1,
+        "requestId": "r2",
+        "results": {
+          "/t17/1796716854888/1": {
+            "status": "matched",
+            "sessionId": "7d3e1c2a-0f4b-4a5c-8d9e-112233445566",
+            "evidence": "metadata"
+          },
+          "/t19/1796716900000/1": {
+            "status": "unknown"
+          },
+          "/t18/1796716800000/2": {
+            "status": "unsupported"
+          }
+        }
+      }
+    },
+    {
+      "name": "live claude matched by process",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/t2a/1796716854888/1": {
+            "status": "matched",
+            "sessionId": "0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab",
+            "evidence": "process"
+          }
+        }
+      }
+    },
+    {
+      "name": "retryable",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/t2a/1796716854888/1": {
+            "status": "retryable"
+          }
+        }
+      }
+    }
+  ],
+  "invalidResponses": [
+    {
+      "name": "other requestId (stale)",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r0",
+        "results": {}
+      }
+    },
+    {
+      "name": "wrong version",
+      "forRequestId": "r1",
+      "response": {
+        "version": 2,
+        "requestId": "r1",
+        "results": {}
+      }
+    },
+    {
+      "name": "matched without sessionId",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/t2a/1796716854888/1": {
+            "status": "matched",
+            "evidence": "process"
+          }
+        }
+      }
+    },
+    {
+      "name": "matched without evidence",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/t2a/1796716854888/1": {
+            "status": "matched",
+            "sessionId": "0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab"
+          }
+        }
+      }
+    },
+    {
+      "name": "sessionId of the wrong shape",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/t2a/1796716854888/1": {
+            "status": "matched",
+            "sessionId": "--dangerously-skip-permissions",
+            "evidence": "process"
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown entryId",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/zz/1/1": {
+            "status": "unknown"
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown status",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/t2a/1796716854888/1": {
+            "status": "maybe"
+          }
+        }
+      }
+    },
+    {
+      "name": "extra text field leaks content",
+      "forRequestId": "r1",
+      "response": {
+        "version": 1,
+        "requestId": "r1",
+        "results": {
+          "/t2a/1796716854888/1": {
+            "status": "unknown",
+            "title": "secret conversation title"
+          }
+        }
+      }
+    },
+    {
+      "name": "missing an entry",
+      "forRequestId": "r2",
+      "response": {
+        "version": 1,
+        "requestId": "r2",
+        "results": {
+          "/t17/1796716854888/1": {
+            "status": "unknown"
+          }
+        }
+      }
+    }
+  ]
+}
