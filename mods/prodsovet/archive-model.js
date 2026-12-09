@@ -266,12 +266,49 @@ export function loadJournal(text) {
   if (!isInt(version) || version > VERSION) return { journal: null, status: "newer" };
   const j = emptyJournal();
   for (const k of ["entries", "marks", "gens", "live", "core"]) if (isObj(raw[k])) j[k] = raw[k];
-  for (const [k, e] of Object.entries(j.entries)) if (!isObj(e) || e.key !== k) delete j.entries[k];
+  for (const [k, e] of Object.entries(j.entries)) {
+    if (!isObj(e) || e.key !== k || !["live", "closed"].includes(e.state)) { delete j.entries[k]; continue; }
+    for (const [f, v] of Object.entries(FIELD_DEFAULTS)) if (e[f] === undefined) e[f] = Array.isArray(v) ? [] : v;
+    if (!isObj(e.resolve)) e.resolve = { tries: 0, next: 0, closedTried: false, final: false };
+  }
   for (const [k, m] of Object.entries(j.marks)) if (!(m === "hidden" || isObj(m))) delete j.marks[k];
+  for (const [k, c] of Object.entries(j.live)) if (!isObj(c)) delete j.live[k];
   return { journal: j, status: version === VERSION ? "ok" : "migrated" };
 }
 
-export const saveJournal = j => JSON.stringify({ version: VERSION, entries: j.entries, marks: j.marks, gens: j.gens, live: j.live, core: j.core });
+// Fields an entry always has after loading; saving leaves these defaults out.
+const FIELD_DEFAULTS = {
+  machine: null, termPid: null, bin: null, flags: [], profile: null, recognized: false, dropped: false, flagSource: "none",
+  agentPid: null, agentCwd: null, launchCwd: null, lastCwd: null, space: null, tab: null, tabName: null, title: "",
+  rootKey: null, origin: "observed", firstSeenMs: null, lastSeenMs: null, agentEndedMs: null, terminalClosedMs: null,
+  reason: null, exitCode: null, signal: null, sessionId: null, evidence: null, checkoutRoot: null, project: null, branch: null,
+};
+const sameDefault = (v, d) => v === d || (Array.isArray(d) && Array.isArray(v) && v.length === 0);
+
+export function saveJournal(j) {
+  const entries = {};
+  for (const [k, e] of Object.entries(j.entries)) {
+    const out = {};
+    for (const [f, v] of Object.entries(e)) if (v !== undefined && !(f in FIELD_DEFAULTS && sameDefault(v, FIELD_DEFAULTS[f]))) out[f] = v;
+    entries[k] = out;
+  }
+  return JSON.stringify({ version: VERSION, entries, marks: j.marks, gens: j.gens, live: j.live, core: j.core });
+}
+
+// Keep the file under `max` bytes (Herdr reads at most 1 MiB): the oldest
+// closed records without a mark go first, helpers before roots.
+export function trim(j, max) {
+  let text = saveJournal(j);
+  if (text.length <= max) return 0;
+  const victims = Object.values(j.entries).filter(e => e.state === "closed" && !j.marks[e.key] && !j.marks[e.rootKey])
+    .sort((a, b) => Number(!a.rootKey) - Number(!b.rootKey) || endOf(a) - endOf(b));
+  let n = 0;
+  while (text.length > max && victims.length) {
+    for (let i = 0; i < 50 && victims.length; i++) { const e = victims.shift(); delete j.entries[e.key]; n++; }
+    text = saveJournal(j);
+  }
+  return n;
+}
 
 const endOf = e => e.agentEndedMs ?? e.terminalClosedMs ?? e.lastSeenMs ?? e.firstSeenMs ?? 0;
 
@@ -306,7 +343,8 @@ function newEntry(j, o, now, mode, extra = {}) {
     launchCwd: o.cwd, lastCwd: o.lastCwd ?? o.cwd, space: o.space, tab: o.tab, tabName: o.tabName, title: o.title,
     rootKey: null, state: "live", origin: "observed", firstSeenMs: now, lastSeenMs: now,
     agentEndedMs: null, terminalClosedMs: null, reason: null, exitCode: null, signal: null,
-    sessionId: null, evidence: null, resolve: { tries: 0, next: now, closedTried: false, final: false },
+    sessionId: null, evidence: null, checkoutRoot: null, project: null, branch: null,
+    resolve: { tries: 0, next: now, closedTried: false, final: false },
     ...extra,
   };
   j.entries[key] = e;
@@ -600,7 +638,8 @@ function importTerminal(j, t, tk, finished, now) {
     rootKey, state: "closed", origin: "imported", firstSeenMs: null, lastSeenMs: null,
     agentEndedMs: agentKind ? finished : null, terminalClosedMs: finished, reason: coreReason(t), coreReason: t.reason ?? null,
     exitCode: t.exit_code ?? null, signal: t.signal ?? null,
-    sessionId: null, evidence: null, resolve: { tries: 0, next: now, closedTried: false, final: !agentKind || Boolean(machine) },
+    sessionId: null, evidence: null, checkoutRoot: null, project: null, branch: null,
+    resolve: { tries: 0, next: now, closedTried: false, final: !agentKind || Boolean(machine) },
   };
 }
 

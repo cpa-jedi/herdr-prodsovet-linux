@@ -520,6 +520,24 @@ await test('limits: 10 000 marks with their records stay a bounded JSON file', (
  assert.ok(JSON.stringify(j.marks).length<1024*1024,'marks alone under 1 MiB');
 });
 
+await test('journal size: defaults are not written, and trimming drops the oldest unmarked records first', ()=>{
+ const {j,mem}=fresh();
+ M.observe(j,snap([T({fg:fgPlain()})]),0,mem);
+ const saved=JSON.parse(M.saveJournal(j));
+ const e=Object.values(saved.entries)[0];
+ assert.equal('sessionId' in e,false);assert.equal('flags' in e,false);
+ assert.deepEqual(M.loadJournal(M.saveJournal(j)).journal.entries,j.entries);
+ const {j:big}=fresh();
+ for(let i=0;i<3000;i++){const k=`/t${i}/1/1`;big.entries[k]={key:k,tk:`/t${i}/1`,gen:1,state:'closed',kind:'shell',terminalClosedMs:i,launchCwd:'/home/user/some/long/folder/name',title:'x'.repeat(100)};}
+ big.marks['/t0/1/1']='hidden';
+ const dropped=M.trim(big,200000);
+ assert.ok(dropped>0);
+ assert.ok(M.saveJournal(big).length<=200000);
+ assert.ok(big.entries['/t0/1/1'],'a hidden record stays');
+ assert.ok(big.entries['/t2999/1/1'],'the newest stay');
+ assert.equal(big.entries['/t1/1/1'],undefined);
+});
+
 await test('display: explicit tab name, else a telling title, else the folder', ()=>{
  assert.equal(M.displayName({tabName:'fix login',title:'x',lastCwd:'/a/b'}),'fix login');
  assert.equal(M.displayName({tabName:'3',title:'Refactor auth',lastCwd:'/a/b'}),'Refactor auth');
