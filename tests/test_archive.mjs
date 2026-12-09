@@ -138,6 +138,7 @@ await test('generations: /exit as seen live (report clears, then the wrapper she
  M.observe(j,snap([T({key:'claude',agent:false,shell:false,fg:fgClaude(200),argv})]),t0+5000,mem);
  assert.equal(j.entries[key].state,'live');
  M.observe(j,snap([T({key:'shell',fg:fgShell(),argv})]),t0+6000,mem);
+ M.observe(j,snap([T({key:'shell',fg:fgShell(),argv})]),t0+6500,mem);
  assert.equal(M.confirmExits(j,t0+8000),false,'not yet 3 s');
  assert.equal(M.confirmExits(j,t0+9100),true);
  const e=j.entries[key];
@@ -191,9 +192,10 @@ await test('generations: a plain shell gets a card; an agent typed into it repla
  assert.equal(es.length,1);
  assert.equal(es[0].kind,'claude');assert.equal(es[0].flagSource,'foreground');
  assert.deepEqual(es[0].flags,['--dangerously-skip-permissions']);
- // A plain shell after the agent is not the wrapper: neutral reason.
+ // A plain shell after the typed agent is not the wrapper: timer does not close it; tab close does.
  M.observe(j,snap([T({fg:fgPlain()})]),2000,mem);
- M.confirmExits(j,6000);
+ assert.equal(M.confirmExits(j,6000),false);
+ M.observe(j,snap([]),7000,mem);
  assert.equal(es[0].reason,'closed');
  // A bare shell that closes is a shell card.
  const {j:j2,mem:m2}=fresh();
@@ -416,8 +418,8 @@ await test('launch: launching blocks a second click, confirmed by the expected p
  M.setHidden(j,'/t3/1/1',true);
  assert.equal(M.beginLaunch(j,'/t1/1/1',1000),true);
  assert.equal(M.beginLaunch(j,'/t1/1/1',1500),false,'double click');
- assert.deepEqual(M.parseDoResult({code:0,stdout:'{"space":"sp1","tab":"tb9","terminal":"t9"}',stderr:''}),{space:'sp1',tab:'tb9',terminal:'t9'});
- assert.deepEqual(M.parseDoResult({code:1,stdout:'{"error":"cannot start a terminal"}',stderr:''}),{error:'cannot start a terminal'});
+  assert.deepEqual(M.parseDoResult({code:0,stdout:'{"space":"sp1","tab":"tb9","terminal":"t9"}',stderr:''}),{space:'sp1',tab:'tb9',terminal:'t9'});
+ assert.deepEqual(M.parseDoResult({code:1,stdout:'{"error":"cannot start a terminal"}',stderr:''}),{error:'launch-failed'});
  assert.deepEqual(M.parseDoResult({code:0,stdout:'{"space":"sp1"}',stderr:''}),{error:'bad-answer'});
  M.launchStarted(j,'/t1/1/1',{terminal:'t9'});
  // The agent fails fast: the wrapper shell stays, never the agent.
@@ -432,8 +434,9 @@ await test('launch: launching blocks a second click, confirmed by the expected p
  assert.deepEqual(M.checkLaunches(j,s.terms,51000),[{key:'/t1/1/1',ok:true,terminal:'t9'}]);
  assert.equal(j.marks['/t1/1/1'].resumedBy,'t9');
  assert.equal(M.beginLaunch(j,'/t1/1/1',52000),false,'resumed once');
- // A shell is confirmed at once; an answer that never came is matched by a fresh terminal in that folder.
+ // A shell is confirmed at once; an answer that never came (uncertain) is matched by a unique fresh terminal in that folder.
  M.beginLaunch(j,'/t2/1/1',60000);
+ M.launchUncertain(j,'/t2/1/1',60000);
  s=snap([T({address:'tA',pid:950,created:60500,fg:fgPlain(950)})]);
  assert.deepEqual(M.checkLaunches(j,s.terms,61000),[{key:'/t2/1/1',ok:true,terminal:'tA'}]);
  // A failed launch of a hidden card leaves it hidden.
@@ -619,6 +622,7 @@ await test('launch confirmation waits for real agent start, adopts fallback home
  j.entries['/t2/1/1']={key:'/t2/1/1',tk:'/t2/1',gen:1,machine:null,kind:'claude',state:'closed',agentEndedMs:1,terminalClosedMs:1,lastCwd:'/gone',launchCwd:'/gone',rootKey:null};
  M.beginLaunch(j,'/t2/1/1',10000);
  M.touchLaunch(j,'/t2/1/1',11000,HOME);
+ M.launchUncertain(j,'/t2/1/1',11000);
  s=snap([T({address:'t10',pid:910,created:11200,key:'claude',agent:true,shell:false,fg:fgClaude(911,HOME),cwd:HOME,argv:[...WRAP,'claude']})]);
  assert.deepEqual(M.checkLaunches(j,s.terms,12000),[{key:'/t2/1/1',ok:true,terminal:'t10'}]);
  // Live unsupported pauses while live, then asks once when closed.
@@ -630,6 +634,187 @@ await test('launch confirmation waits for real agent start, adopts fallback home
  assert.equal(M.resolveCandidates(ju,1e9).length,0);
  M.observe(ju,snap([]),200,mu);
  assert.equal(M.resolveCandidates(ju,200).length,1,'asked once as closed');
+});
+
+await test('H2-1: later generations ignore terminal launch argv and take flags from their own foreground.argv', ()=>{
+ const {j,mem}=fresh();
+ const argv=[...WRAP,'claude','--dangerously-skip-permissions','--model','opus'];
+ M.observe(j,snap([T({key:'claude',agent:true,shell:false,fg:fgClaude(200,['claude','--dangerously-skip-permissions']),argv})]),0,mem);
+ M.observe(j,snap([T({key:'shell',fg:fgShell(),argv})]),1000,mem);
+ M.observe(j,snap([T({key:'shell',fg:fgShell(),argv})]),2000,mem);
+ M.confirmExits(j,5000);
+ // Second launch of claude without flags: must NOT inherit --dangerously-skip-permissions.
+ M.observe(j,snap([T({key:'claude',agent:true,shell:false,fg:fgClaude(201,['claude','fix bug']),argv})]),6000,mem);
+ const g2=Object.values(j.entries).find(e=>e.gen===2);
+ assert.equal(g2.kind,'claude');
+ assert.deepEqual(g2.flags,[],'gen 2 has no inherited flags');
+ assert.equal(g2.flagSource,'foreground');
+ // Switch kind to hermes -p work: takes profile from foreground despite claude wrapper argv.
+ M.observe(j,snap([T({key:'hermes',agent:true,shell:false,fg:{pid:300,name:'hermes',argv:['hermes','-p','work','--yolo','--unknown-flag'],cwd:CWD},argv})]),7000,mem);
+ const g3=Object.values(j.entries).find(e=>e.gen===3);
+ assert.equal(g3.kind,'hermes');
+ assert.equal(g3.profile,'work');
+ assert.deepEqual(g3.flags,['--profile','work','--yolo']);
+});
+
+await test('H2-2: two consecutive resumes of the same conversation keep sessionId without blocking via taken', ()=>{
+ const {j,mem}=fresh();
+ const id='0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab';
+ M.observe(j,snap([T({address:'t1',created:1000,key:'claude',agent:true,shell:false,fg:fgClaude(100),argv:[...WRAP,'claude']})]),1000,mem);
+ const k1=Object.keys(j.entries)[0];
+ j.entries[k1].sessionId=id;j.entries[k1].evidence='process';
+ M.observe(j,snap([]),2000,mem);
+ // First resume -> t2.
+ assert.equal(M.beginLaunch(j,k1,3000),true);
+ M.launchStarted(j,k1,{terminal:'t2'},3000);
+ const s2=snap([T({address:'t2',created:3100,key:'claude',agent:true,shell:false,fg:fgClaude(200),argv:[...WRAP,'claude','--resume',id]})]);
+ M.observe(j,s2,3200,mem);
+ assert.deepEqual(M.checkLaunches(j,s2.terms,3200),[{key:k1,ok:true,terminal:'t2'}]);
+ const k2=Object.values(j.entries).find(e=>e.address==='t2').key;
+ const req2=M.buildResolverRequest(j,M.resolveCandidates(j,3300),'r2');
+ assert.deepEqual(req2.taken,[],'resumed ancestor must not block new terminal in taken');
+ M.applyResolver(j,req2,{[k2]:{status:'matched',sessionId:id,evidence:'process'}},3400);
+ assert.equal(j.entries[k2].sessionId,id);
+ M.observe(j,snap([]),4000,mem);
+ // Second resume -> t3.
+ assert.equal(M.beginLaunch(j,k2,5000),true);
+ M.launchStarted(j,k2,{terminal:'t3'},5000);
+ const s3=snap([T({address:'t3',created:5100,key:'claude',agent:true,shell:false,fg:fgClaude(300),argv:[...WRAP,'claude','--resume',id]})]);
+ M.observe(j,s3,5200,mem);
+ assert.deepEqual(M.checkLaunches(j,s3.terms,5200),[{key:k2,ok:true,terminal:'t3'}]);
+ const k3=Object.values(j.entries).find(e=>e.address==='t3').key;
+ const req3=M.buildResolverRequest(j,M.resolveCandidates(j,5300),'r3');
+ assert.deepEqual(req3.taken,[],'consecutive resume chain must not block t3 in taken');
+ M.applyResolver(j,req3,{[k3]:{status:'matched',sessionId:id,evidence:'process'}},5400);
+ M.observe(j,snap([]),6000,mem);
+ assert.equal(j.entries[k2].state,'closed');assert.equal(j.entries[k2].sessionId,id);
+ assert.equal(j.entries[k3].state,'closed');assert.equal(j.entries[k3].sessionId,id);
+});
+
+await test('H2-3: fast exit before first snapshot creates unconfirmed agent (not shell); lost report > 3 s never closes agent', ()=>{
+ // 1) First snapshot sees wrapper shell with agent launch argv: unconfirmed agent, no duplicate on confirm or close.
+ const {j,mem}=fresh();
+ const argv=[...WRAP,'claude','--model','opus'];
+ M.observe(j,snap([T({address:'t1',created:1000,key:'shell',fg:fgShell(),argv})]),2000,mem);
+ assert.equal(Object.keys(j.entries).length,1);
+ const e=Object.values(j.entries)[0];
+ assert.equal(e.kind,'claude');assert.deepEqual(e.flags,['--model','opus']);assert.equal(e.unconfirmed,true);
+ assert.equal(M.confirmExits(j,10000),false,'unconfirmed agent never auto-exits as /exit');
+ // Foreground appears -> confirms same generation without creating a second card.
+ M.observe(j,snap([T({address:'t1',created:1000,key:'claude',agent:true,shell:false,fg:fgClaude(200),argv})]),11000,mem);
+ assert.equal(Object.keys(j.entries).length,1);
+ assert.equal(e.unconfirmed,undefined);assert.equal(e.agentPid,200);
+ // Unconfirmed that closes via core import details keeps its single card.
+ const {j:j2,mem:m2}=fresh();
+ M.observe(j2,snap([T({address:'t2',created:1000,key:'shell',fg:fgShell(),argv})]),2000,m2);
+ M.applyDetails(j2,[{address:'t2',state:'finished',created_ms:1000,finished_ms:2500,reason:'killed',signal:1,exit_code:null,argv,labels:{'herdr.space':'sp1','herdr.tab':'tb1'},cwd:CWD,parent:null,template:null}],3000);
+ assert.equal(Object.keys(j2.entries).length,1);
+ assert.equal(Object.values(j2.entries)[0].kind,'claude');
+ // 2) Lost report (kind=null / missing data / tool child without report) > 3 s does not close agent.
+ const {j:j3,mem:m3}=fresh();
+ M.observe(j3,snap([T({key:'claude',agent:true,shell:false,fg:fgClaude(300),argv})]),0,m3);
+ M.observe(j3,snap([T({key:'program',agent:false,shell:false,fg:null,argv})]),1000,m3);
+ M.observe(j3,snap([T({key:'program',agent:false,shell:false,fg:{pid:301,name:'git',argv:['git','status'],cwd:CWD},argv})]),5000,m3);
+ assert.equal(M.confirmExits(j3,10000),false);
+ assert.equal(Object.values(j3.entries)[0].state,'live');
+ // Single wrapper-shell frame followed by report recovery also does not trigger exit.
+ M.observe(j3,snap([T({key:'shell',fg:fgShell(),argv})]),11000,m3);
+ M.observe(j3,snap([T({key:'claude',agent:true,shell:false,fg:fgClaude(300),argv})]),12000,m3);
+ assert.equal(M.confirmExits(j3,20000),false);
+ assert.equal(Object.values(j3.entries)[0].state,'live');
+});
+
+await test('H2-5: stale resolver response from before recovery/pid epoch is ignored', ()=>{
+ const {j,mem}=fresh();
+ const id1='local-'+'1'.repeat(64), id2='local-'+'2'.repeat(64);
+ const fgH=pid=>({pid,name:'hermes',argv:['/x/python3'],cwd:CWD});
+ M.observe(j,snap([T({key:'hermes',agent:true,shell:false,pid:100,fg:fgH(100),argv:['hermes']})]),0,mem);
+ const k=Object.keys(j.entries)[0];
+ const req1=M.buildResolverRequest(j,M.resolveCandidates(j,100),'q1');
+ const sent1=M.resolverContext(j,req1);
+ j.entries[k].sessionId=id1;
+ // Recovery starts while q1 was in flight -> epoch advances.
+ M.observe(j,snap([T({key:'hermes',agent:true,shell:false,pid:150,fg:fgH(150),argv:['hermes']})]),2000,mem);
+ assert.ok(j.entries[k].recovery);
+ M.applyResolver(j,req1,{[k]:{status:'matched',sessionId:id2,evidence:'metadata'}},2500,sent1);
+ assert.ok(j.entries[k].recovery,'stale response from pre-recovery epoch must not settle recovery');
+ assert.equal(j.entries[k].sessionId,id1);
+});
+
+await test('H2-6: confirm only by do terminal, hide/return keep launch lock, short error codes, unique uncertain candidate', ()=>{
+ const {j}=fresh();
+ j.entries['/t1/1/1']={key:'/t1/1/1',tk:'/t1/1',gen:1,machine:null,kind:'claude',state:'closed',agentEndedMs:1,terminalClosedMs:1,lastCwd:CWD,launchCwd:CWD,rootKey:null};
+ assert.equal(M.beginLaunch(j,'/t1/1/1',1000),true);
+ // Parallel launch in same folder while `do` is still waiting (not uncertain): must NOT adopt!
+ let s=snap([T({address:'tOther',pid:900,created:1100,key:'claude',agent:true,shell:false,fg:fgClaude(901),argv:[...WRAP,'claude']})]);
+ assert.deepEqual(M.checkLaunches(j,s.terms,1500),[]);
+ // Hide/return while launching keeps lock intact.
+ M.setHidden(j,'/t1/1/1',true);
+ assert.ok(j.launching['/t1/1/1']);
+ assert.equal(M.beginLaunch(j,'/t1/1/1',1600),false,'still locked after hide');
+ M.setHidden(j,'/t1/1/1',false);
+ assert.ok(j.launching['/t1/1/1']);
+ // After uncertain outcome: 2 matching candidates are ambiguous (not adopted); 1 is adopted.
+ M.launchUncertain(j,'/t1/1/1',2000);
+ s=snap([
+  T({address:'tA',pid:900,created:2100,key:'claude',agent:true,shell:false,fg:fgClaude(901),argv:[...WRAP,'claude']}),
+  T({address:'tB',pid:902,created:2100,key:'claude',agent:true,shell:false,fg:fgClaude(903),argv:[...WRAP,'claude']}),
+ ]);
+ assert.deepEqual(M.checkLaunches(j,s.terms,2200),[],'ambiguous candidates not picked');
+ s=snap([T({address:'tA',pid:900,created:2100,key:'claude',agent:true,shell:false,fg:fgClaude(901),argv:[...WRAP,'claude']})]);
+ assert.deepEqual(M.checkLaunches(j,s.terms,2300),[{key:'/t1/1/1',ok:true,terminal:'tA'}]);
+ assert.equal(j.marks['/t1/1/1'].resumedBy,'tA');
+ // Short error codes without raw error text.
+ assert.deepEqual(M.parseDoResult({code:1,stdout:'{"error":"cannot start: /secret/path No such file or directory"}',stderr:''}),{error:'no-folder'});
+ assert.deepEqual(M.parseDoResult({code:1,stdout:'{"error":"machine vps is unreachable"}',stderr:''}),{error:'offline'});
+ assert.deepEqual(M.parseDoResult({code:1,stdout:'{"error":"internal secret arg"}',stderr:''}),{error:'launch-failed'});
+});
+
+await test('H2-4: mergeJournals keeps newer entries, preserves sessionId, and unions hidden/resumed marks', ()=>{
+ const disk=M.emptyJournal(), local=M.emptyJournal();
+ const id='0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab';
+ disk.entries['/t1/1/1']={key:'/t1/1/1',tk:'/t1/1',gen:1,state:'closed',updated:100,title:'old',sessionId:id,evidence:'process'};
+ local.entries['/t1/1/1']={key:'/t1/1/1',tk:'/t1/1',gen:1,state:'closed',updated:200,title:'new',sessionId:null,evidence:null};
+ disk.entries['/t2/1/1']={key:'/t2/1/1',tk:'/t2/2',gen:1,state:'closed',updated:150};
+ local.entries['/t3/1/1']={key:'/t3/1/1',tk:'/t3/3',gen:1,state:'closed',updated:250};
+ disk.marks['/t2/1/1']='hidden';
+ local.marks['/t3/1/1']={resumedBy:'t9',at:250,machine:null};
+ disk.gens['/t2/1']=2;local.gens['/t2/1']=1;
+ const merged=M.mergeJournals(disk,local);
+ assert.equal(merged.entries['/t1/1/1'].title,'new');
+ assert.equal(merged.entries['/t1/1/1'].sessionId,id,'preserved confirmed sessionId');
+ assert.ok(merged.entries['/t2/1/1']&&merged.entries['/t3/1/1']);
+ assert.equal(merged.marks['/t2/1/1'],'hidden');
+ assert.equal(merged.marks['/t3/1/1'].resumedBy,'t9');
+ assert.equal(merged.gens['/t2/1'],2);
+});
+
+await test('H2-7: UTF-8 byte trim drops unmarked, old indexes, then marked; reconcile pre-filters finished before hc get', ()=>{
+ const {j}=fresh();
+ // Multi-byte Cyrillic titles take 2 bytes per char in UTF-8 vs 1 in UTF-16.
+ for(let i=0;i<100;i++){
+  const k=`/t${i}/1/1`;
+  j.entries[k]={key:k,tk:`/t${i}/1`,gen:1,address:`t${i}`,state:'closed',kind:'shell',terminalClosedMs:i,title:'Привет'.repeat(20)};
+  j.core[`t${i}`]=1;j.gens[`/old${i}/1`]=1;
+  if(i<20) j.marks[k]='hidden';
+ }
+ M.trim(j,3000);
+ assert.ok(M.byteLength(M.saveJournal(j))<=3000,'UTF-8 byte size must strictly fit under limit');
+ // Pre-filtering finished terminals from hc ls --all before hc get.
+ const {j:jf}=fresh();
+ const now=1796720000000;
+ jf.entries['/known/1/1']={key:'/known/1/1',tk:'/known/1',gen:1,address:'knownRoot',state:'closed',terminalClosedMs:now-1000};
+ const list=[
+  {address:'okRoot',state:'finished',parent:null,finished_ms:now-1000,labels:{'herdr.space':'sp1','herdr.tab':'tb1'},template:null},
+  {address:'tooOld',state:'finished',parent:null,finished_ms:now-91*M.DAY,labels:{'herdr.space':'sp1','herdr.tab':'tb1'},template:null},
+  {address:'noTab',state:'finished',parent:null,finished_ms:now-1000,labels:{'herdr.space':'sp1'},template:null},
+  {address:'tmpl',state:'finished',parent:null,finished_ms:now-1000,labels:{'herdr.space':'sp1','herdr.tab':'tb1'},template:'sub'},
+  {address:'kidKnown',state:'finished',parent:'knownRoot',finished_ms:now-1000,labels:{},template:null},
+  {address:'kidNewRoot',state:'finished',parent:'okRoot',finished_ms:now-1000,labels:{},template:null},
+  {address:'orphanKid',state:'finished',parent:'tooOld',finished_ms:now-1000,labels:{},template:null},
+ ];
+ const r=M.reconcile(jf,list,{sentAt:0,now,ready:()=>true});
+ assert.deepEqual(r.need.sort(),['kidKnown','kidNewRoot','okRoot']);
 });
 
 console.log(`1..${n}`);

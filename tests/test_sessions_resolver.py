@@ -974,6 +974,107 @@ class ResolverContractAndSecurityTests(unittest.TestCase):
         for rp in readlink_paths:
             self.assertNotIn(os.path.basename(rp), ("environ", "cmdline"))
 
+    def test_h2_process_ignores_taken_and_closed_window_and_hermes_sticky_profile(self) -> None:
+        # 1) taken restricts metadata only; process evidence still matches even when sessionId is in taken.
+        (self.home / ".claude/sessions/4242.json").write_text(
+            json.dumps({"pid": 4242, "sessionId": UUID_1, "cwd": "/home/user/project", "startedAt": 1796716854000}),
+            encoding="utf-8",
+        )
+        req_proc = {
+            "version": 1,
+            "requestId": "proc-taken",
+            "taken": [{"kind": "claude", "sessionId": UUID_1}],
+            "entries": [{
+                "entryId": "live-resumed",
+                "state": "live",
+                "kind": "claude",
+                "pid": 4242,
+                "launchCwd": "/home/user/project",
+                "agentCwd": "/home/user/project",
+                "createdMs": 1796716854000,
+                "firstSeenMs": 1796716855000,
+                "finishedMs": None,
+                "profile": None,
+            }],
+        }
+        resp_proc = sessions.resolve_batch(req_proc, home=self.home, proc_root=self.proc)
+        self.assertEqual(resp_proc["results"]["live-resumed"], {"status": "matched", "sessionId": UUID_1, "evidence": "process"})
+
+        # 2) Closed heuristic window starts at firstSeenMs (ignores older sessions since createdMs) and caps at 12h.
+        proj_dir = self.home / ".claude/projects" / encode_claude_cwd("/home/user/project")
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        (proj_dir / f"{UUID_2}.jsonl").write_text(
+            json.dumps({"sessionId": UUID_2, "cwd": "/home/user/project", "timestamp": 1796716800000}) + "\n",
+            encoding="utf-8",
+        )
+        (proj_dir / f"{UUID_3}.jsonl").write_text(
+            json.dumps({"sessionId": UUID_3, "cwd": "/home/user/project", "timestamp": 1796720001000}) + "\n",
+            encoding="utf-8",
+        )
+        req_win = {
+            "version": 1,
+            "requestId": "closed-win",
+            "taken": [],
+            "entries": [
+                {
+                    "entryId": "gen2-within-12h",
+                    "state": "closed",
+                    "kind": "claude",
+                    "pid": None,
+                    "launchCwd": "/home/user/project",
+                    "agentCwd": None,
+                    "createdMs": 1796716790000,
+                    "firstSeenMs": 1796720000000,
+                    "finishedMs": 1796721000000,
+                    "profile": None,
+                },
+                {
+                    "entryId": "over-12h",
+                    "state": "closed",
+                    "kind": "claude",
+                    "pid": None,
+                    "launchCwd": "/home/user/project",
+                    "agentCwd": None,
+                    "createdMs": 1796716790000,
+                    "firstSeenMs": 1796720000000,
+                    "finishedMs": 1796720000000 + (12 * 3600 + 1) * 1000,
+                    "profile": None,
+                },
+            ],
+        }
+        resp_win = sessions.resolve_batch(req_win, home=self.home, proc_root=self.proc)
+        self.assertEqual(resp_win["results"]["gen2-within-12h"], {"status": "matched", "sessionId": UUID_3, "evidence": "metadata"})
+        self.assertEqual(resp_win["results"]["over-12h"], {"status": "unknown"})
+
+        # 3) Hermes closed rejects ended_at IS NULL; sticky active_profile -> unsupported when profile is None.
+        create_hermes_db(
+            self.home / ".hermes/state.db",
+            [(HERMES_ID_1, "local", "/home/user/project", 1796716801.0, None)],
+        )
+        req_hermes = {
+            "version": 1,
+            "requestId": "hermes-closed-null",
+            "taken": [],
+            "entries": [{
+                "entryId": "h-closed-null-end",
+                "state": "closed",
+                "kind": "hermes",
+                "pid": None,
+                "launchCwd": "/home/user/project",
+                "agentCwd": None,
+                "createdMs": 1796716800000,
+                "firstSeenMs": 1796716801000,
+                "finishedMs": 1796716900000,
+                "profile": None,
+            }],
+        }
+        resp_h1 = sessions.resolve_batch(req_hermes, home=self.home, proc_root=self.proc)
+        self.assertEqual(resp_h1["results"]["h-closed-null-end"], {"status": "unknown"})
+
+        (self.home / ".hermes/active_profile").write_text("work\n", encoding="utf-8")
+        resp_h2 = sessions.resolve_batch(req_hermes, home=self.home, proc_root=self.proc)
+        self.assertEqual(resp_h2["results"]["h-closed-null-end"], {"status": "unsupported"})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

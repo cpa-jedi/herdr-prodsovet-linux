@@ -213,6 +213,7 @@ class ArchiveService {
     if (!cand.length) return;
     const req = A.buildResolverRequest(j, cand, `${now.toString(36)}-${++this.seq}`);
     if (!req.entries.length || !A.validateRequest(req)) return;
+    const sent = A.resolverContext(j, req);
     this.resolving = true;
     cx.spawn(async cx => {
       try {
@@ -228,7 +229,7 @@ class ArchiveService {
         const results = A.parseResolverOutput(req, res);
         if (!results) { A.deferResolver(j, req, Date.now(), 60000); return; }
         const matched = Object.values(results).some(x => x.status === "matched");
-        const settled = A.applyResolver(j, req, results, Date.now());
+        const settled = A.applyResolver(j, req, results, Date.now(), sent);
         this.mark(matched || settled);
         if (matched || settled) this.flush(cx);
         cx.notify();
@@ -257,18 +258,38 @@ class ArchiveService {
           try {
             A.trim(this.journal, MAX_BYTES);
             const next = A.saveJournal(this.journal);
+            if (A.byteLength(next) > MAX_BYTES) {
+              this.note = "write";
+              break;
+            }
             await herdr.writeTextFile(FILE(), next, this.text);
             this.text = next;
             this.lastWrite = Date.now();
             if (this.note === "write") this.note = null;
           } catch {
-            // Changed outside (or the folder is missing): ensure dir on first create, refresh base and retry once.
+            // CAS conflict or missing dir: re-read, check version, merge by card/marks, and retry.
             this.dirty = true;
             this.note = "write";
             const oldText = this.text;
             if (oldText === null) await ensureDataDir();
-            try { this.text = await herdr.readTextFile(FILE()); } catch { if (oldText !== null) break; }
-            if (oldText !== null && this.text === oldText) break;
+            let diskText = null;
+            try { diskText = await herdr.readTextFile(FILE()); } catch { if (oldText !== null) break; }
+            if (diskText != null && diskText !== oldText) {
+              const r = A.loadJournal(diskText);
+              if (r.status === "newer") {
+                this.readOnly = true;
+                this.note = "newer";
+                this.dirty = false;
+                this.urgent = false;
+                this.text = diskText;
+                herdr.notify({ title: L("Archive read-only", "Архив только для чтения"), body: L("The archive was updated by another version of the mod.", "Архив обновлён другой версией мода."), level: "warning" });
+                break;
+              }
+              if (r.status === "ok" || r.status === "migrated") this.journal = A.mergeJournals(r.journal, this.journal);
+              this.text = diskText;
+              continue;
+            }
+            if (oldText !== null) break;
           }
         }
         if (this.note !== prevNote && cx) cx.notify();
@@ -305,33 +326,54 @@ class ArchiveService {
         herdr.notify({ title: L("Could not resume", "Не удалось возобновить"), body, level: "warning" });
         cx.notify();
       };
+      const errorText = (code) => {
+        if (code === "no-folder") return L("Folder not found.", "Папка не найдена.");
+        if (code === "offline") return L("Machine is unreachable.", "Машина недоступна.");
+        return L("Launch error.", "Ошибка запуска.");
+      };
       const machine = e.machine ?? null;
       const roots = new Map([...this.spaceMeta.values()].map(m => [m.space.id, m.meta?.root ?? null]));
       const target = A.chooseTarget(e, herdr.spaces(), { checkoutOf: s => roots.get(s.id) ?? null, keyOf: pathKey });
-      // The folder must exist on that machine; an unreachable machine is an error, not a fallback.
-      let exists = {}, home = null;
-      try {
-        for (const p of [e.lastCwd, e.launchCwd]) {
-          if (!A.isAbsolutePath(p) || p in exists) continue;
-          exists[p] = await folderExists(p, machine);
-        }
-        home = machine ? (await herdr.exec("sh", ["-c", 'printf %s "$HOME"'], { on: machine, timeout: 8000 })).stdout.trim() : herdr.home();
-      } catch { exists = null; }
-      const folder = A.chooseFolder(e, exists, home);
-      if (folder.error === "offline") return fail(L(`The machine ${machine ?? ""} is not reachable.`, `Машина ${machine ?? ""} недоступна.`));
-      if (folder.error) return fail(L("No folder to open it in.", "Нет папки, где его открыть."));
+      let folder;
+      if (machine) {
+        if (!this.ready(machine)) return fail(errorText("offline"));
+        const remotePath = [e.lastCwd, e.launchCwd].find(A.isAbsolutePath);
+        if (!remotePath) return fail(errorText("no-folder"));
+        folder = { folder: remotePath, fallback: false };
+      } else {
+        let exists = {}, home = null;
+        try {
+          for (const p of [e.lastCwd, e.launchCwd]) {
+            if (!A.isAbsolutePath(p) || p in exists) continue;
+            exists[p] = await folderExists(p);
+          }
+          home = herdr.home();
+        } catch { exists = null; }
+        folder = A.chooseFolder(e, exists, home);
+        if (folder.error) return fail(errorText(folder.error));
+      }
       const [command, args] = A.launchArgs(e, target, folder.folder, e.project);
       A.touchLaunch(j, key, Date.now(), folder.folder);
       let res;
       try { res = await herdr.exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 20000 }); }
       catch {
-        // No answer: reconcile immediately in case the tab did appear; checkLaunches adopts or times out after 30 s.
+        A.launchUncertain(j, key, Date.now());
         this.observe(cx, null, null, true);
+        this.mark(true);
+        this.flush(cx);
         cx.notify();
         return;
       }
       const ans = A.parseDoResult(res);
-      if (ans.error) return fail(ans.error);
+      if (ans.error === "no-answer" || ans.error === "bad-answer") {
+        A.launchUncertain(j, key, Date.now());
+        this.observe(cx, null, null, true);
+        this.mark(true);
+        this.flush(cx);
+        cx.notify();
+        return;
+      }
+      if (ans.error) return fail(errorText(ans.error));
       A.launchStarted(j, key, ans, Date.now());
       this.mark(true);
       this.flush(cx);
@@ -358,12 +400,12 @@ async function ensureDataDir() {
   } catch { /* best effort */ }
 }
 
-async function folderExists(path, machine) {
-  if (!machine && herdr.window?.()?.platform === "windows") {
+async function folderExists(path) {
+  if (herdr.window?.()?.platform === "windows") {
     const r = await herdr.exec("powershell", ["-NoProfile", "-Command", "if (Test-Path -LiteralPath $args[0] -PathType Container) { exit 0 } else { exit 1 }", path], { timeout: 8000 });
     return r.code === 0;
   }
-  const r = await herdr.exec("test", ["-d", path], { on: machine, timeout: 8000 });
+  const r = await herdr.exec("test", ["-d", path], { timeout: 8000 });
   return r.code === 0;
 }
 
@@ -392,7 +434,14 @@ function hintText(e) {
   if (folder) lines.push(L(`Folder: ${folder}`, `Папка: ${folder}`));
   if (e.machine) lines.push(L(`Machine: ${e.machine}`, `Машина: ${e.machine}`));
   if (e.reason === "crash" && e.coreReason) lines.push(L(`Reason: ${e.coreReason}`, `Причина: ${e.coreReason}`));
-  if (A.KINDS.includes(e.kind)) lines.push(e.sessionId ? `ID: ${e.sessionId}` : L("ID not found: resume starts a new session", "ID не найден: будет новая сессия"));
+  if (A.KINDS.includes(e.kind)) {
+    if (e.sessionId) {
+      lines.push(`ID: ${e.sessionId}`);
+      if (e.evidence === "metadata") lines.push(L("ID found from history (may be approximate)", "ID найден по истории (может быть неточным)"));
+    } else {
+      lines.push(L("ID not found: resume starts a new session", "ID не найден: будет новая сессия"));
+    }
+  }
   const hints = A.resumeHints(e);
   if (e.flags?.length) lines.push(L(`Flags: ${e.flags.join(" ")}`, `Флаги: ${e.flags.join(" ")}`));
   if (hints.includes("flags-unparsed")) lines.push(L("Launch flags not recognized: resume uses none", "Флаги исходного запуска не распознаны: возобновление без них"));
@@ -423,7 +472,7 @@ export class ArchiveView {
 
   row(t, e, view, nested = false) {
     const mark = archive.journal.marks[e.key];
-    const launching = mark && typeof mark === "object" && mark.launching;
+    const launching = Boolean(archive.journal.launching?.[e.key]);
     const resumed = mark && typeof mark === "object" && mark.resumedBy;
     const name = A.displayName(e);
     const metaParts = [e.project, e.branch && !["main", "master", "trunk", "develop", "dev"].includes(e.branch) ? e.branch : null, e.machine].filter(Boolean);

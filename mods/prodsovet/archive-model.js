@@ -19,6 +19,22 @@ export const LAUNCH_STALE_MS = 120000;
 export const DETAILS_PER_PASS = 20;
 export const LIMITS = { entries: 25, taken: 200, requestBytes: 16384 };
 export const KINDS = ["claude", "antigravity", "hermes"];
+const utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+export function byteLength(s) {
+  if (utf8Encoder) return utf8Encoder.encode(s).length;
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const c2 = s.charCodeAt(i + 1);
+      if (c2 >= 0xdc00 && c2 <= 0xdfff) { n += 4; i++; continue; }
+      n += 3;
+    } else n += 3;
+  }
+  return n;
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const SESSION_ID = { claude: UUID, antigravity: UUID, hermes: /^(local-[0-9a-f]{64}|[0-9]{8}_[0-9]{6}_[0-9a-f]{4,64})$/ };
 const PROFILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -222,7 +238,7 @@ export function snapshot({ terminals = [], panes = [], spaces = [], machines = [
     const agent = Boolean(kind) && !fgShell && !(t.program?.shell && !t.program?.agent);
     return {
       address: t.address, machine, createdMs: t.created_ms, pid: isInt(t.pid) ? t.pid : null, tk: termKey(machine, t.address, t.created_ms),
-      kind: agent ? kind : null, programAgent: Boolean(t.program?.agent), fgKind: agent && fgKind === kind ? fgKind : null, fgPid, fgArgv, fgCwd: str(fg?.cwd) ? fg.cwd : null,
+      kind: agent ? kind : null, programAgent: Boolean(t.program?.agent), wrapperShell: !agent && isWrapperShell(fgArgv), fgKind: agent && fgKind === kind ? fgKind : null, fgPid, fgArgv, fgCwd: str(fg?.cwd) ? fg.cwd : null,
       argv: Array.isArray(t.argv) ? t.argv : [], cwd: str(t.cwd) ? t.cwd : null, parent: str(t.parent) ? t.parent : null,
       pane: p ? p.pane : null, lastCwd: p?.cwd ?? (str(fg?.cwd) ? fg.cwd : null),
       space: tab?.space ?? null, tab: p?.tab ?? t.labels?.["herdr.tab"] ?? null, tabName: tab?.named ? tab.name : null,
@@ -263,7 +279,7 @@ export function snapshot({ terminals = [], panes = [], spaces = [], machines = [
 // ---------------------------------------------------------------- journal
 
 export function emptyJournal() {
-  return { version: VERSION, entries: {}, marks: {}, gens: {}, live: {}, core: {} };
+  return { version: VERSION, entries: {}, marks: {}, launching: {}, gens: {}, live: {}, core: {} };
 }
 
 // Parse and migrate the file's text. A newer version is not ours to touch.
@@ -275,13 +291,24 @@ export function loadJournal(text) {
   const version = raw.version ?? 0;
   if (!isInt(version) || version > VERSION) return { journal: null, status: "newer" };
   const j = emptyJournal();
-  for (const k of ["entries", "marks", "gens", "live", "core"]) if (isObj(raw[k])) j[k] = raw[k];
+  for (const k of ["entries", "marks", "launching", "gens", "live", "core"]) if (isObj(raw[k])) j[k] = raw[k];
   for (const [k, e] of Object.entries(j.entries)) {
     if (!isObj(e) || e.key !== k || !["live", "closed"].includes(e.state)) { delete j.entries[k]; continue; }
     for (const [f, v] of Object.entries(FIELD_DEFAULTS)) if (e[f] === undefined) e[f] = Array.isArray(v) ? [] : v;
     if (!isObj(e.resolve)) e.resolve = { tries: 0, next: 0, closedTried: false, final: false };
+    if (!isInt(e.epoch)) e.epoch = 0;
+    if (!isInt(e.updated)) e.updated = 0;
   }
-  for (const [k, m] of Object.entries(j.marks)) if (!(m === "hidden" || isObj(m))) delete j.marks[k];
+  for (const [k, m] of Object.entries(j.marks)) {
+    if (isObj(m) && m.launching) {
+      if (!j.launching[k]) j.launching[k] = { at: m.at ?? 0, terminal: m.terminal ?? null, uncertain: Boolean(m.uncertain), folder: m.folder ?? null, machine: j.entries[k]?.machine ?? null };
+      if (m.hidden) j.marks[k] = "hidden";
+      else delete j.marks[k];
+      continue;
+    }
+    if (!(m === "hidden" || isObj(m))) delete j.marks[k];
+  }
+  for (const [k, l] of Object.entries(j.launching)) if (!isObj(l) || !j.entries[k]) delete j.launching[k];
   for (const [k, c] of Object.entries(j.live)) if (!isObj(c)) delete j.live[k];
   return { journal: j, status: version === VERSION ? "ok" : "migrated" };
 }
@@ -292,6 +319,7 @@ const FIELD_DEFAULTS = {
   agentPid: null, agentCwd: null, launchCwd: null, lastCwd: null, space: null, tab: null, tabName: null, title: "",
   rootKey: null, origin: "observed", firstSeenMs: null, lastSeenMs: null, agentEndedMs: null, terminalClosedMs: null,
   reason: null, exitCode: null, signal: null, sessionId: null, evidence: null, checkoutRoot: null, project: null, branch: null,
+  epoch: 0, updated: 0,
 };
 const sameDefault = (v, d) => v === d || (Array.isArray(d) && Array.isArray(v) && v.length === 0);
 
@@ -302,20 +330,47 @@ export function saveJournal(j) {
     for (const [f, v] of Object.entries(e)) if (v !== undefined && !(f in FIELD_DEFAULTS && sameDefault(v, FIELD_DEFAULTS[f]))) out[f] = v;
     entries[k] = out;
   }
-  return JSON.stringify({ version: VERSION, entries, marks: j.marks, gens: j.gens, live: j.live, core: j.core });
+  const base = { version: VERSION, entries, marks: j.marks, gens: j.gens, live: j.live, core: j.core };
+  if (isObj(j.launching) && Object.keys(j.launching).length) base.launching = j.launching;
+  return JSON.stringify(base);
 }
 
-// Keep the file under `max` bytes (Herdr reads at most 1 MiB): the oldest
-// closed records without a mark go first, helpers before roots.
+// Keep the UTF-8 size under `max` bytes (Herdr reads at most 1 MiB):
+// 1) oldest closed records without a mark; 2) old core/gens indexes; 3) oldest marked closed records.
 export function trim(j, max) {
   let text = saveJournal(j);
-  if (text.length <= max) return 0;
-  const victims = Object.values(j.entries).filter(e => e.state === "closed" && !j.marks[e.key] && !j.marks[e.rootKey])
-    .sort((a, b) => Number(!a.rootKey) - Number(!b.rootKey) || endOf(a) - endOf(b));
+  if (byteLength(text) <= max) return 0;
   let n = 0;
-  while (text.length > max && victims.length) {
-    for (let i = 0; i < 50 && victims.length; i++) { const e = victims.shift(); delete j.entries[e.key]; n++; }
+  const unmarked = Object.values(j.entries).filter(e => e.state === "closed" && !j.marks[e.key] && !j.marks[e.rootKey] && !j.launching?.[e.key])
+    .sort((a, b) => Number(!a.rootKey) - Number(!b.rootKey) || endOf(a) - endOf(b));
+  while (byteLength(text) > max && unmarked.length) {
+    for (let i = 0; i < 50 && unmarked.length; i++) { const e = unmarked.shift(); delete j.entries[e.key]; n++; }
     text = saveJournal(j);
+  }
+  if (byteLength(text) > max) {
+    const keepEntries = new Set(Object.values(j.entries).map(e => e.address));
+    const coreAddrs = Object.keys(j.core).sort((a, b) => Number(keepEntries.has(a)) - Number(keepEntries.has(b)) || (j.core[a] ?? 0) - (j.core[b] ?? 0));
+    while (byteLength(text) > max && coreAddrs.length) {
+      for (let i = 0; i < 100 && coreAddrs.length; i++) delete j.core[coreAddrs.shift()];
+      text = saveJournal(j);
+    }
+    const keepTks = new Set(Object.values(j.entries).map(e => e.tk));
+    const oldGens = Object.keys(j.gens).filter(tk => !keepTks.has(tk) && !j.live[tk]);
+    while (byteLength(text) > max && oldGens.length) {
+      for (let i = 0; i < 100 && oldGens.length; i++) delete j.gens[oldGens.shift()];
+      text = saveJournal(j);
+    }
+  }
+  if (byteLength(text) > max) {
+    const marked = Object.values(j.entries).filter(e => e.state === "closed" && !j.launching?.[e.key])
+      .sort((a, b) => Number(j.marks[a.key] === "hidden") - Number(j.marks[b.key] === "hidden") || Number(!a.rootKey) - Number(!b.rootKey) || endOf(a) - endOf(b));
+    while (byteLength(text) > max && marked.length) {
+      for (let i = 0; i < 50 && marked.length; i++) {
+        const e = marked.shift();
+        delete j.entries[e.key]; delete j.marks[e.key]; n++;
+      }
+      text = saveJournal(j);
+    }
   }
   return n;
 }
@@ -327,24 +382,81 @@ export function prune(j, now) {
   let n = 0;
   for (const [k, e] of Object.entries(j.entries)) {
     if (e.state === "live" || now - endOf(e) <= RETENTION_MS) continue;
-    delete j.entries[k]; delete j.marks[k]; n++;
+    delete j.entries[k]; delete j.marks[k]; if (j.launching) delete j.launching[k]; n++;
   }
   // gens outlive their cards only while core may still list the terminal (no second import).
   const keep = new Set(Object.values(j.entries).map(e => e.tk));
   for (const tk of Object.keys(j.gens)) if (!keep.has(tk) && !j.live[tk] && j.core[addressOfTk(tk)] === undefined) delete j.gens[tk];
   for (const k of Object.keys(j.marks)) if (!j.entries[k]) delete j.marks[k];
+  if (j.launching) for (const k of Object.keys(j.launching)) if (!j.entries[k]) delete j.launching[k];
   return n;
 }
 
+const updatedOf = e => isInt(e?.updated) && e.updated > 0 ? e.updated : (endOf(e) || e?.lastSeenMs || e?.firstSeenMs || e?.createdMs || 0);
+
+// Merge a re-read disk journal with local unsaved changes after a CAS conflict.
+export function mergeJournals(disk, local) {
+  const m = emptyJournal();
+  const entryKeys = new Set([...Object.keys(disk?.entries ?? {}), ...Object.keys(local?.entries ?? {})]);
+  for (const k of entryKeys) {
+    const a = disk?.entries?.[k], b = local?.entries?.[k];
+    if (!a) { m.entries[k] = structuredClone(b); continue; }
+    if (!b) { m.entries[k] = structuredClone(a); continue; }
+    const win = updatedOf(b) >= updatedOf(a) ? b : a;
+    const lose = win === b ? a : b;
+    const out = structuredClone(win);
+    if (!out.sessionId && lose.sessionId) { out.sessionId = lose.sessionId; out.evidence = lose.evidence ?? null; }
+    if (!out.checkoutRoot && lose.checkoutRoot) out.checkoutRoot = lose.checkoutRoot;
+    if (!out.project && lose.project) out.project = lose.project;
+    if (!out.branch && lose.branch) out.branch = lose.branch;
+    if (!out.terminalClosedMs && lose.terminalClosedMs) out.terminalClosedMs = lose.terminalClosedMs;
+    m.entries[k] = out;
+  }
+  const markKeys = new Set([...Object.keys(disk?.marks ?? {}), ...Object.keys(local?.marks ?? {})]);
+  for (const k of markKeys) {
+    const a = disk?.marks?.[k], b = local?.marks?.[k];
+    if (isObj(a) && a.resumedBy && isObj(b) && b.resumedBy) m.marks[k] = (b.at ?? 0) >= (a.at ?? 0) ? structuredClone(b) : structuredClone(a);
+    else if (isObj(b) && b.resumedBy) m.marks[k] = structuredClone(b);
+    else if (isObj(a) && a.resumedBy) m.marks[k] = structuredClone(a);
+    else if (a === "hidden" || b === "hidden") m.marks[k] = "hidden";
+  }
+  const launchKeys = new Set([...Object.keys(disk?.launching ?? {}), ...Object.keys(local?.launching ?? {})]);
+  for (const k of launchKeys) {
+    if (!m.entries[k]) continue;
+    const a = disk?.launching?.[k], b = local?.launching?.[k];
+    if (!a) m.launching[k] = structuredClone(b);
+    else if (!b) m.launching[k] = structuredClone(a);
+    else m.launching[k] = (b.at ?? 0) >= (a.at ?? 0) ? structuredClone(b) : structuredClone(a);
+  }
+  for (const tk of new Set([...Object.keys(disk?.gens ?? {}), ...Object.keys(local?.gens ?? {})])) {
+    m.gens[tk] = Math.max(disk?.gens?.[tk] ?? 0, local?.gens?.[tk] ?? 0);
+  }
+  for (const tk of new Set([...Object.keys(disk?.live ?? {}), ...Object.keys(local?.live ?? {})])) {
+    const a = disk?.live?.[tk], b = local?.live?.[tk];
+    const pick = !a ? b : !b ? a : (b.gen ?? 0) >= (a.gen ?? 0) ? b : a;
+    if (!pick.key || m.entries[pick.key]?.state === "live") m.live[tk] = structuredClone(pick);
+  }
+  for (const addr of new Set([...Object.keys(disk?.core ?? {}), ...Object.keys(local?.core ?? {})])) {
+    m.core[addr] = Math.max(disk?.core?.[addr] ?? 0, local?.core?.[addr] ?? 0);
+  }
+  return m;
+}
+
 // ---------------------------------------------------------------- generations
+
+function launchKindOf(argv) {
+  const w = unwrap(argv);
+  return (w.form === "wrapper" || w.form === "direct") ? kindOfBin(w.command[0]) : null;
+}
 
 function newEntry(j, o, now, mode, extra = {}) {
   const gen = (j.gens[o.tk] ?? 0) + 1;
   j.gens[o.tk] = gen;
   const key = cardKey(o.tk, gen);
-  const info = mode === "agent" ? launchInfo(o.argv, o.fgArgv) : { flags: [], profile: null, recognized: false, dropped: false, source: "none", bin: null };
   const w = unwrap(o.argv);
-  const kind = mode === "agent" ? o.kind : (w.form === "wrapper" && !kindOfBin(w.command[0]) ? "other" : "shell");
+  const kind = mode === "agent" ? (o.kind ?? extra.kind ?? launchKindOf(o.argv)) : (w.form === "wrapper" && !kindOfBin(w.command[0]) ? "other" : "shell");
+  // Terminal launch argv applies ONLY to the first generation; later ones read foreground.argv only.
+  const info = mode === "agent" ? launchInfo(gen === 1 ? o.argv : null, o.fgArgv) : { flags: [], profile: null, recognized: false, dropped: false, source: "none", bin: null };
   const e = {
     key, tk: o.tk, gen, machine: o.machine, address: o.address, createdMs: o.createdMs, termPid: o.pid,
     kind, bin: info.kind === kind ? info.bin : null, flags: info.kind === kind ? info.flags : [], profile: info.kind === kind ? info.profile : null,
@@ -354,6 +466,7 @@ function newEntry(j, o, now, mode, extra = {}) {
     rootKey: null, state: "live", origin: "observed", firstSeenMs: now, lastSeenMs: now,
     agentEndedMs: null, terminalClosedMs: null, reason: null, exitCode: null, signal: null,
     sessionId: null, evidence: null, checkoutRoot: null, project: null, branch: null,
+    epoch: 0, updated: now,
     resolve: { tries: 0, next: now, closedTried: false, final: false },
     ...extra,
   };
@@ -361,15 +474,20 @@ function newEntry(j, o, now, mode, extra = {}) {
   return e;
 }
 
-function close(e, reason, at, terminalAt = null) {
+function close(e, reason, at, terminalAt = null, now = at) {
   if (!e || e.state !== "live") return false;
   e.state = "closed";
   e.reason = reason;
   if (KINDS.includes(e.kind)) e.agentEndedMs = at;
   if (terminalAt != null) e.terminalClosedMs = terminalAt;
   else if (!KINDS.includes(e.kind)) e.terminalClosedMs = at;
+  if (e.recovery) e.epoch = (e.epoch ?? 0) + 1;
+  delete e.exitCandidate;
   delete e.exitSince;
+  delete e.exitWrapper;
   delete e.recovery;
+  delete e.unconfirmed;
+  e.updated = Math.max(e.updated ?? 0, now);
   e.resolve = { ...(e.resolve ?? {}), next: Math.min(e.resolve?.next ?? 0, at), tries: 0 };
   return true;
 }
@@ -388,8 +506,8 @@ function rootKeyFor(j, o, snapTerms) {
 export function observe(j, snap, now, mem) {
   let urgent = false, changed = false;
   const vanished = [];
-  const start = (o, mode) => {
-    const e = newEntry(j, o, now, mode);
+  const start = (o, mode, extra = {}) => {
+    const e = newEntry(j, o, now, mode, extra);
     e.rootKey = rootKeyFor(j, o, snap.terms);
     j.live[o.tk] = { gen: e.gen, key: e.key, mode, termPid: o.pid };
     urgent = true;
@@ -401,46 +519,74 @@ export function observe(j, snap, now, mem) {
     let e = cur?.key ? j.entries[cur.key] : null;
     if (cur?.key && !e) { delete j.live[o.tk]; cur = null; }
     if (!cur) {
-      start(o, o.kind ? "agent" : "shell");
+      if (o.kind) start(o, "agent");
+      else {
+        const lKind = launchKindOf(o.argv);
+        if (lKind) start(o, "agent", { kind: lKind, unconfirmed: true });
+        else start(o, "shell");
+      }
       continue;
     }
     // Same address and created_ms, new terminal pid: core recovered it in place.
     if (o.pid !== null && cur.termPid !== null && o.pid !== cur.termPid) {
       cur.termPid = o.pid;
       if (cur.mode === "agent" && e) {
-        if (o.kind === e.kind && !o.machine && !e.resolve?.unsupported) {
+        if (o.kind === e.kind && !o.machine && !e.resolve?.unsupported && !e.unconfirmed) {
           e.recovery = { at: now, pid: o.pid, fgPid: o.fgPid };
           e.termPid = o.pid;
+          e.epoch = (e.epoch ?? 0) + 1;
+          e.updated = now;
           if (e.resolve) { e.resolve.next = now; e.resolve.tries = 0; }
           urgent = true;
           continue;
         }
-        close(e, "crash", now);
+        close(e, "crash", now, null, now);
         j.live[o.tk] = { gen: cur.gen, key: null, link: null, mode: "residual", termPid: o.pid };
         if (o.kind) start(o, "agent");
         urgent = true;
         continue;
       }
-      if (e) e.termPid = o.pid;
+      if (e) { e.termPid = o.pid; e.updated = now; }
       changed = true;
     }
     if (cur.mode === "agent" && e) {
       if (e.recovery) continue; // waits for the resolver (same conversation -> continues)
-      // Another agent process (a new pid under the agent's own name) is a new generation at once.
-      if (o.kind && (o.kind !== e.kind || (o.fgKind && e.agentPid !== null && o.fgPid !== null && o.fgPid !== e.agentPid))) {
-        close(e, e.exitSince && e.exitWrapper ? "exit" : "closed", e.exitSince ?? now);
+      if (e.unconfirmed) {
+        if (o.kind === e.kind) {
+          delete e.unconfirmed;
+          if (o.fgKind && o.fgPid !== null) { e.agentPid = o.fgPid; e.agentCwd = o.fgCwd; }
+          e.updated = now;
+          urgent = true;
+        } else if (o.kind && o.kind !== e.kind) {
+          close(e, "closed", now, null, now);
+          start(o, "agent");
+          continue;
+        }
+      } else if (o.kind && (o.kind !== e.kind || (o.fgKind && e.agentPid !== null && o.fgPid !== null && o.fgPid !== e.agentPid))) {
+        close(e, (e.exitSince || e.exitCandidate) && e.exitWrapper ? "exit" : "closed", e.exitSince ?? e.exitCandidate ?? now, null, now);
         start(o, "agent");
         continue;
-      }
-      if (o.kind) {
-        if (e.exitSince && (o.fgPid === e.agentPid || e.agentPid === null || (o.fgPid !== null && !o.fgKind))) {
-          delete e.exitSince; delete e.exitWrapper; urgent = true;
+      } else if (o.kind) {
+        if ((e.exitSince || e.exitCandidate) && (o.fgPid === e.agentPid || e.agentPid === null || (o.fgPid !== null && !o.fgKind))) {
+          delete e.exitCandidate; delete e.exitSince; delete e.exitWrapper; urgent = true;
         }
-        if (e.agentPid === null && o.fgKind && o.fgPid !== null) { e.agentPid = o.fgPid; e.agentCwd = o.fgCwd; urgent = true; }
-      } else if (!e.exitSince) {
-        e.exitSince = now;
-        e.exitWrapper = isWrapperShell(o.fgArgv);
-        changed = true;
+        if (e.agentPid === null && o.fgKind && o.fgPid !== null) { e.agentPid = o.fgPid; e.agentCwd = o.fgCwd; e.updated = now; urgent = true; }
+        if (e.gen > 1 && e.flagSource === "none" && o.fgKind === e.kind && Array.isArray(o.fgArgv) && kindOfBin(o.fgArgv[0]) === e.kind) {
+          const info = launchInfo(null, o.fgArgv);
+          if (info.kind === e.kind) {
+            e.bin = info.bin; e.flags = info.flags; e.profile = info.profile;
+            e.recognized = info.recognized; e.dropped = info.dropped; e.flagSource = info.source;
+            e.updated = now; urgent = true;
+          }
+        }
+      } else if (o.wrapperShell) {
+        // Require two consecutive wrapper-shell observations before starting the 3s /exit timer.
+        if (!e.exitSince) {
+          if (e.exitCandidate == null) { e.exitCandidate = now; e.exitWrapper = true; changed = true; }
+          else { e.exitSince = e.exitCandidate; delete e.exitCandidate; e.exitWrapper = true; changed = true; }
+        }
+      } else if (e.exitCandidate != null && !e.exitSince) {
+        delete e.exitCandidate; delete e.exitWrapper;
       }
     } else if (o.kind) {
       // An agent started in a shell (or again after an exit): the bare shell before it is not a card.
@@ -456,7 +602,7 @@ export function observe(j, snap, now, mem) {
       const was = `${e.lastCwd}\u0000${e.title}\u0000${e.tabName}\u0000${e.space}\u0000${e.tab}`;
       e.lastCwd = o.lastCwd ?? e.lastCwd; e.title = o.title || e.title; e.tabName = o.tabName ?? e.tabName;
       e.space = o.space ?? e.space; e.tab = o.tab ?? e.tab;
-      if (was !== `${e.lastCwd}\u0000${e.title}\u0000${e.tabName}\u0000${e.space}\u0000${e.tab}`) changed = true;
+      if (was !== `${e.lastCwd}\u0000${e.title}\u0000${e.tabName}\u0000${e.space}\u0000${e.tab}`) { e.updated = now; changed = true; }
       e.lastSeenMs = now;
     }
   }
@@ -487,12 +633,13 @@ function closeTerminal(j, tk, cur, at, core) {
   const reason = core ? coreReason(core) : "closed";
   if (e && e.state === "live") {
     const exited = cur.mode === "agent" && e.exitSince;
-    close(e, exited ? (e.exitWrapper ? "exit" : "closed") : reason, exited ? e.exitSince : at, at);
+    close(e, exited ? (e.exitWrapper ? "exit" : "closed") : reason, exited ? e.exitSince : at, at, at);
   } else if (cur.link && j.entries[cur.link] && j.entries[cur.link].terminalClosedMs == null) {
     j.entries[cur.link].terminalClosedMs = at;
+    j.entries[cur.link].updated = Math.max(j.entries[cur.link].updated ?? 0, at);
   }
   const target = e ?? (cur.link ? j.entries[cur.link] : null);
-  if (target && core) { target.exitCode = core.exit_code ?? null; target.signal = core.signal ?? null; target.coreReason = core.reason ?? null; }
+  if (target && core) { target.exitCode = core.exit_code ?? null; target.signal = core.signal ?? null; target.coreReason = core.reason ?? null; target.updated = Math.max(target.updated ?? 0, at); }
   delete j.live[tk];
 }
 
@@ -501,8 +648,8 @@ export function confirmExits(j, now) {
   let urgent = false;
   for (const [tk, cur] of Object.entries(j.live)) {
     const e = cur.mode === "agent" && cur.key ? j.entries[cur.key] : null;
-    if (!e || !e.exitSince || now - e.exitSince < EXIT_CONFIRM_MS) continue;
-    close(e, e.exitWrapper ? "exit" : "closed", e.exitSince);
+    if (!e || e.unconfirmed || !e.exitSince || now - e.exitSince < EXIT_CONFIRM_MS) continue;
+    close(e, e.exitWrapper ? "exit" : "closed", e.exitSince, null, now);
     j.live[tk] = { gen: cur.gen, key: null, link: e.key, mode: "residual", termPid: cur.termPid };
     urgent = true;
   }
@@ -516,9 +663,11 @@ export function settleRecovery(j, key, sessionId, now) {
   const same = Boolean(sessionId && e.sessionId && sessionId === e.sessionId);
   const { fgPid } = e.recovery;
   delete e.recovery;
+  e.epoch = (e.epoch ?? 0) + 1;
+  e.updated = Math.max(e.updated ?? 0, now);
   if (same) { e.agentPid = fgPid ?? e.agentPid; return true; }
   const cur = j.live[e.tk];
-  close(e, "crash", now);
+  close(e, "crash", now, null, now);
   if (cur) j.live[e.tk] = { gen: cur.gen, key: null, link: null, mode: "residual", termPid: cur.termPid };
   return true;
 }
@@ -539,7 +688,11 @@ export function parseCoreList(result) {
   const out = [];
   for (const t of d.terminals) {
     if (!isObj(t) || !str(t.address) || !["live", "finished"].includes(t.state)) return null;
-    out.push({ address: t.address, state: t.state, parent: str(t.parent) ? t.parent : null });
+    const item = { address: t.address, state: t.state, parent: str(t.parent) ? t.parent : null };
+    if ("finished_ms" in t) item.finished_ms = isInt(t.finished_ms) ? t.finished_ms : null;
+    if ("labels" in t) item.labels = isObj(t.labels) ? t.labels : null;
+    if ("template" in t) item.template = t.template ?? null;
+    out.push(item);
   }
   return out;
 }
@@ -576,9 +729,21 @@ export function reconcile(j, list, { sentAt, now, ready, seenSince = () => false
     if (e) e.reason = "unknown";
     urgent = true;
   }
-  // Finished terminals core still holds, never looked at in detail (parents first).
+  // Finished terminals core still holds, never looked at in detail (filtered + parents first).
   const known = j.core;
   const listByAddr = new Map(list.map(t => [t.address, t]));
+  const eligibleFinished = (t, seen = new Set()) => {
+    if (!t || t.state !== "finished" || seen.has(t.address)) return false;
+    seen.add(t.address);
+    if (t.template != null) return false;
+    if (t.finished_ms !== undefined && (t.finished_ms === null || now - t.finished_ms > RETENTION_MS)) return false;
+    if (!t.parent) return t.labels === undefined || labelled(t);
+    const m = machineOf(t.address);
+    const pa = m && !t.parent.includes("/") ? `${m}/${t.parent}` : t.parent;
+    if (Object.values(j.entries).some(e => e.address === pa)) return true;
+    const p = listByAddr.get(pa);
+    return p ? eligibleFinished(p, seen) : false;
+  };
   const depthOf = new Map();
   const depth = (addr, seen = new Set()) => {
     if (depthOf.has(addr)) return depthOf.get(addr);
@@ -594,7 +759,7 @@ export function reconcile(j, list, { sentAt, now, ready, seenSince = () => false
   };
   for (const t of list) {
     if (t.state !== "finished") continue;
-    if (known[t.address] === undefined) need.add(t.address);
+    if (known[t.address] === undefined && eligibleFinished(t)) need.add(t.address);
   }
   for (const a of Object.keys(known)) if (!byAddress.has(a)) delete known[a];
   return { need: [...need].sort((a, b) => depth(a) - depth(b)).slice(0, DETAILS_PER_PASS), urgent };
@@ -627,7 +792,8 @@ export function applyDetails(j, details, now) {
     else if (j.gens[tk]) {
       // Observed before: complete the last card, never a second one.
       const last = j.entries[cardKey(tk, j.gens[tk])];
-      if (last && last.terminalClosedMs == null) { last.terminalClosedMs = finished; urgent = true; }
+      if (last && last.unconfirmed) { delete last.unconfirmed; last.updated = Math.max(last.updated ?? 0, finished); urgent = true; }
+      if (last && last.terminalClosedMs == null) { last.terminalClosedMs = finished; last.updated = Math.max(last.updated ?? 0, finished); urgent = true; }
       if (last && last.exitCode == null) { last.exitCode = t.exit_code ?? null; last.signal = t.signal ?? null; last.coreReason = t.reason ?? null; }
     } else if (importable(j, t, byAddress) && now - finished <= RETENTION_MS) {
       importTerminal(j, t, tk, finished, now);
@@ -686,6 +852,7 @@ function importTerminal(j, t, tk, finished, now) {
     agentEndedMs: agentKind ? finished : null, terminalClosedMs: finished, reason: coreReason(t), coreReason: t.reason ?? null,
     exitCode: t.exit_code ?? null, signal: t.signal ?? null,
     sessionId: null, evidence: null, checkoutRoot: null, project: null, branch: null,
+    epoch: 0, updated: finished,
     resolve: { tries: 0, next: now, closedTried: false, final: !agentKind || Boolean(machine) },
   };
 }
@@ -720,11 +887,25 @@ function requestEntry(e) {
 }
 
 // One request: at most 25 entries, 200 taken IDs, 16 KiB serialized.
+// `taken` excludes recovering entries and confirmed `resumedBy` ancestor chains.
 export function buildResolverRequest(j, candidates, requestId) {
-  const recoveringKeys = new Set(candidates.filter(e => e.recovery).map(e => e.key));
+  const candKeys = new Set(candidates.filter(e => e.recovery).map(e => e.key));
+  const chainAddrs = new Set(candidates.map(e => e.address).filter(Boolean));
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [k, m] of Object.entries(j.marks)) {
+      if (!isObj(m) || !m.resumedBy || candKeys.has(k)) continue;
+      if (chainAddrs.has(m.resumedBy)) {
+        candKeys.add(k);
+        const e = j.entries[k];
+        if (e?.address && !chainAddrs.has(e.address)) { chainAddrs.add(e.address); grew = true; }
+      }
+    }
+  }
   const taken = [];
   for (const e of Object.values(j.entries)) {
-    if (recoveringKeys.has(e.key)) continue;
+    if (candKeys.has(e.key)) continue;
     if (e.sessionId && KINDS.includes(e.kind) && !e.machine && SESSION_ID[e.kind].test(e.sessionId)) taken.push({ kind: e.kind, sessionId: e.sessionId });
   }
   const req = { version: VERSION, requestId: String(requestId), taken: taken.slice(-LIMITS.taken), entries: [] };
@@ -788,13 +969,29 @@ export function parseResolverOutput(req, result) {
   return validateResponse(req, res);
 }
 
-// Apply to the generation each entryId names. An answer never removes or
-// weakens a confirmed ID; `unsupported` stops asking.
-export function applyResolver(j, req, results, now) {
+// Snapshot generation epoch/pid per request entry so late responses never hit a new epoch.
+export function resolverContext(j, req) {
+  const ctx = {};
+  for (const re of req.entries) {
+    const e = j.entries[re.entryId];
+    if (e) ctx[re.entryId] = { epoch: e.epoch ?? 0, pid: re.pid ?? null, recoveryAt: e.recovery?.at ?? null };
+  }
+  return ctx;
+}
+
+// Apply to the generation each entryId names, verifying epoch and pid still match.
+export function applyResolver(j, req, results, now, sent = null) {
   const recovered = [];
   for (const re of req.entries) {
     const e = j.entries[re.entryId], r = results[re.entryId];
     if (!e || !r) continue;
+    const s = sent?.[re.entryId];
+    if (s) {
+      if ((e.epoch ?? 0) !== s.epoch || (e.recovery?.at ?? null) !== s.recoveryAt) continue;
+      if (e.state === "live" && s.pid !== null && (e.recovery?.fgPid ?? e.agentPid) !== s.pid) continue;
+    } else if (e.state === "live" && re.pid !== null && (e.recovery?.fgPid ?? e.agentPid) !== re.pid) {
+      continue;
+    }
     const res = e.resolve ?? (e.resolve = { tries: 0, next: now, closedTried: false, final: false });
     res.tries = (res.tries ?? 0) + 1;
     if (re.state === "closed") res.closedTried = true;
@@ -802,7 +999,7 @@ export function applyResolver(j, req, results, now) {
     if (r.status === "matched") {
       const stronger = !e.sessionId || (e.evidence !== "process" && r.evidence === "process");
       if (e.recovery) { recovered.push([e.key, r.sessionId]); }
-      else if (stronger || e.sessionId === r.sessionId) { e.sessionId = r.sessionId; e.evidence = e.evidence === "process" ? "process" : r.evidence; }
+      else if (stronger || e.sessionId === r.sessionId) { e.sessionId = r.sessionId; e.evidence = e.evidence === "process" ? "process" : r.evidence; e.updated = Math.max(e.updated ?? 0, now); }
       if (e.sessionId) res.final = true;
     } else if (r.status === "unsupported") {
       if (re.state === "closed") res.final = true;
@@ -910,72 +1107,84 @@ export function launchArgs(e, target, folder, projectName) {
   return ["space.new", { name: projectName || leafName(folder), folder, ...(name ? { tab: name } : {}), ...(argv ? { argv } : {}), machine: target.machine, focus: true }];
 }
 
-// `herdr-app do` answer: {space, tab, terminal} or {error}.
+// `herdr-app do` answer: {space, tab, terminal} or {error}, mapped to short error codes.
 export function parseDoResult(result) {
   if (!isObj(result) || !str(result.stdout)) return { error: "no-answer" };
   let d;
   try { d = JSON.parse(result.stdout); } catch { return { error: "bad-answer" }; }
   if (!isObj(d)) return { error: "bad-answer" };
-  if (result.code !== 0 || str(d.error)) return { error: str(d.error) ? d.error.slice(0, 300) : "failed" };
+  if (result.code !== 0 || str(d.error)) {
+    const msg = str(d.error) ? d.error : "";
+    if (/no such file|not found|does not exist|cannot find|no such directory|не найден|нет такого/i.test(msg)) return { error: "no-folder" };
+    if (/unavailable|unreachable|offline|not connected|connection|ssh|timed out|timeout|недоступн/i.test(msg)) return { error: "offline" };
+    return { error: "launch-failed" };
+  }
   if (!str(d.space) || !str(d.tab) || !str(d.terminal)) return { error: "bad-answer" };
   return { space: d.space, tab: d.tab, terminal: d.terminal };
 }
 
-// launching -> confirmed | failed, kept in marks so a second copy sees the lock.
+// Launch locks live in j.launching, separate from j.marks visibility/resumed marks.
 export function beginLaunch(j, key, now) {
+  if (!j.launching) j.launching = {};
+  const l = j.launching[key];
+  if (isObj(l) && now - l.at < LAUNCH_STALE_MS) return false;
   const m = j.marks[key];
-  if (isObj(m) && m.launching && now - m.at < LAUNCH_STALE_MS) return false;
   if (isObj(m) && m.resumedBy) return false;
   if (!j.entries[key]) return false;
-  j.marks[key] = { launching: true, at: now, terminal: null, hidden: m === "hidden" };
+  j.launching[key] = { at: now, terminal: null, uncertain: false, folder: null, machine: j.entries[key].machine ?? null };
   return true;
 }
 
 export function touchLaunch(j, key, now, folder = null) {
-  const m = j.marks[key];
-  if (!isObj(m) || !m.launching) return;
-  if (isInt(now)) m.at = now;
-  if (str(folder)) m.folder = folder;
+  const l = j.launching?.[key];
+  if (!isObj(l)) return;
+  if (isInt(now)) l.at = now;
+  if (str(folder)) l.folder = folder;
 }
 
 export function launchStarted(j, key, answer, now = null) {
-  const m = j.marks[key];
-  if (!isObj(m) || !m.launching) return;
-  if (answer.terminal) m.terminal = answer.terminal;
-  if (isInt(now)) m.at = now;
+  const l = j.launching?.[key];
+  if (!isObj(l)) return;
+  if (answer.terminal) { l.terminal = answer.terminal; l.uncertain = false; }
+  if (isInt(now)) l.at = now;
 }
 
-function endLaunch(j, key) {
-  const m = j.marks[key];
-  if (m?.hidden) j.marks[key] = "hidden";
-  else delete j.marks[key];
+export function launchUncertain(j, key, now = null) {
+  const l = j.launching?.[key];
+  if (!isObj(l)) return;
+  l.uncertain = true;
+  if (isInt(now)) l.at = now;
 }
 
-export function failLaunch(j, key) { endLaunch(j, key); }
+export function failLaunch(j, key) {
+  if (j.launching) delete j.launching[key];
+}
 
-// Each snapshot: a launching card is confirmed once its terminal runs the
-// expected kind (a shell: at once); failed after LAUNCH_CONFIRM_MS.
+// Each snapshot: confirm ONLY by the terminal address from `do`; candidate search
+// runs only after timeout/uncertain outcome and only if there is a unique match.
 export function checkLaunches(j, snapTerms, now) {
   const events = [];
-  for (const [key, m] of Object.entries(j.marks)) {
-    if (!isObj(m) || !m.launching) continue;
+  if (!j.launching) return events;
+  for (const [key, l] of Object.entries(j.launching)) {
+    if (!isObj(l)) { delete j.launching[key]; continue; }
     const e = j.entries[key];
-    if (!e) { delete j.marks[key]; continue; }
+    if (!e) { delete j.launching[key]; continue; }
     const machine = e.machine ?? null;
-    let terminal = m.terminal;
-    if (!terminal) {
-      const want = [m.folder, e.lastCwd, e.launchCwd].filter(Boolean);
-      const found = [...snapTerms.values()].find(o => (o.machine ?? null) === machine && o.createdMs >= m.at - 1000 && o.root === o.address
+    let terminal = l.terminal;
+    if (!terminal && l.uncertain) {
+      const want = [l.folder, e.lastCwd, e.launchCwd].filter(Boolean);
+      const matches = [...snapTerms.values()].filter(o => (o.machine ?? null) === machine && o.createdMs >= l.at - 1000 && o.root === o.address
         && (KINDS.includes(e.kind) ? (o.kind === e.kind && (o.programAgent || o.fgKind === e.kind)) : true) && want.includes(o.cwd));
-      if (found) terminal = m.terminal = found.address;
+      if (matches.length === 1) terminal = l.terminal = matches[0].address;
     }
     const o = terminal ? [...snapTerms.values()].find(x => x.address === terminal) : null;
     const ok = o && (KINDS.includes(e.kind) ? (o.kind === e.kind && (o.programAgent || o.fgKind === e.kind)) : true);
     if (ok) {
+      delete j.launching[key];
       j.marks[key] = { resumedBy: terminal, at: now, machine };
       events.push({ key, ok: true, terminal });
-    } else if (now - m.at > LAUNCH_CONFIRM_MS) {
-      endLaunch(j, key);
+    } else if (now - l.at > LAUNCH_CONFIRM_MS) {
+      delete j.launching[key];
       events.push({ key, ok: false });
     }
   }

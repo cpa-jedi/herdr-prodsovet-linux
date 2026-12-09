@@ -32,6 +32,7 @@ MAX_AGY_HISTORY_BYTES = 2 * 1024 * 1024
 
 LIVE_CLAUDE_SKEW_MS = 5000
 CLOSED_SKEW_MS = 5000
+MAX_CLOSED_WINDOW_MS = 12 * 3600 * 1000
 HERMES_WINDOW_MS = 15000
 HERMES_END_SLACK_MS = 30000
 FALLBACK_NO_FINISH_MS = 60000
@@ -545,6 +546,16 @@ def _scan_claude_project_dir(
     return records
 
 
+def _closed_window(entry: dict[str, Any]) -> tuple[int, int] | None:
+    anchor_ms = entry["firstSeenMs"] if entry["firstSeenMs"] is not None else entry["createdMs"]
+    finished_ms = entry["finishedMs"]
+    if finished_ms is not None:
+        if finished_ms + CLOSED_SKEW_MS < anchor_ms or finished_ms - anchor_ms > MAX_CLOSED_WINDOW_MS:
+            return None
+        return anchor_ms - CLOSED_SKEW_MS, finished_ms + CLOSED_SKEW_MS
+    return anchor_ms - CLOSED_SKEW_MS, anchor_ms + FALLBACK_NO_FINISH_MS
+
+
 def _resolve_claude_closed(
     entry: dict[str, Any],
     home: Path,
@@ -552,6 +563,11 @@ def _resolve_claude_closed(
     budget: Budget,
     claude_cache: dict[str, list[tuple[str, str, int]]],
 ) -> set[str]:
+    window = _closed_window(entry)
+    if window is None:
+        return set()
+    start_ms, end_ms = window
+
     projects_dir = home / ".claude" / "projects"
     projects_real = _resolve_allowed_dir(projects_dir, home_real)
     if projects_real is None:
@@ -570,14 +586,6 @@ def _resolve_claude_closed(
         if encoded not in claude_cache:
             claude_cache[encoded] = _scan_claude_project_dir(projects_dir / encoded, projects_real, home_real, budget)
         records.extend(claude_cache[encoded])
-
-    start_ms = entry["createdMs"] - CLOSED_SKEW_MS
-    if entry["finishedMs"] is not None:
-        end_ms = entry["finishedMs"] + CLOSED_SKEW_MS
-    elif entry["firstSeenMs"] is not None:
-        end_ms = entry["firstSeenMs"] + FALLBACK_NO_FINISH_MS
-    else:
-        end_ms = entry["createdMs"] + FALLBACK_NO_FINISH_MS
 
     candidates: set[str] = set()
     for sid, rec_cwd, ts_ms in records:
@@ -749,19 +757,16 @@ def _resolve_agy_closed(
     budget: Budget,
     agy_cache: list[list[tuple[str, str, int]] | None],
 ) -> set[str]:
+    window = _closed_window(entry)
+    if window is None:
+        return set()
+    start_ms, end_ms = window
+
     if agy_cache[0] is None:
         agy_cache[0] = _load_agy_history(home, home_real, budget)
     records = agy_cache[0] or []
 
     expected_cwd = entry["agentCwd"] or entry["launchCwd"]
-    start_ms = entry["createdMs"] - CLOSED_SKEW_MS
-    if entry["finishedMs"] is not None:
-        end_ms = entry["finishedMs"] + CLOSED_SKEW_MS
-    elif entry["firstSeenMs"] is not None:
-        end_ms = entry["firstSeenMs"] + FALLBACK_NO_FINISH_MS
-    else:
-        end_ms = entry["createdMs"] + FALLBACK_NO_FINISH_MS
-
     candidates: set[str] = set()
     for cid, ws, ts_ms in records:
         if start_ms <= ts_ms <= end_ms and _same_path(ws, expected_cwd):
@@ -769,27 +774,60 @@ def _resolve_agy_closed(
     return candidates
 
 
-def _hermes_db_path(home: Path, home_real: str, profile: str | None) -> str | None:
+def _has_sticky_hermes_profile(
+    hermes_root: Path,
+    hermes_real: str,
+    home_real: str,
+    budget: Budget,
+) -> bool:
+    """Return True when ~/.hermes/active_profile redirects bare hermes away from default."""
+    ap_path = hermes_root / "active_profile"
+    if not os.path.lexists(ap_path):
+        return False
+    ap_real = _resolve_safe_file(ap_path, hermes_real, home_real, expected_name="active_profile")
+    if ap_real is None:
+        return True
+    raw = _read_bounded_bytes(ap_real, budget, 256)
+    if raw is None:
+        return True
+    name = raw.decode("utf-8-sig", errors="replace").strip()
+    return name != "default"
+
+
+def _hermes_db_path(
+    home: Path,
+    home_real: str,
+    profile: str | None,
+    budget: Budget,
+    sticky_cache: dict[str, bool],
+) -> tuple[str, str | None]:
     hermes_root = home / ".hermes"
     hermes_real = _resolve_allowed_dir(hermes_root, home_real)
     if hermes_real is None:
-        return None
+        return "unknown", None
 
-    if profile is None or profile.strip().casefold() == "default":
-        return _resolve_safe_file(hermes_root / "state.db", hermes_real, home_real, expected_name="state.db")
+    if profile is None:
+        if hermes_real not in sticky_cache:
+            sticky_cache[hermes_real] = _has_sticky_hermes_profile(hermes_root, hermes_real, home_real, budget)
+        if sticky_cache[hermes_real]:
+            return "unsupported", None
+        return "ok", _resolve_safe_file(hermes_root / "state.db", hermes_real, home_real, expected_name="state.db")
+
+    if profile.strip().casefold() == "default":
+        return "ok", _resolve_safe_file(hermes_root / "state.db", hermes_real, home_real, expected_name="state.db")
 
     canon = profile.strip().lower()
     if not PROFILE_NAME_PATTERN.fullmatch(canon):
-        return None
+        return "unknown", None
     profiles_root = hermes_root / "profiles"
     profiles_real = _resolve_allowed_dir(profiles_root, home_real)
     if profiles_real is None or not _is_within(profiles_real, hermes_real):
-        return None
+        return "unknown", None
     profile_dir = profiles_root / canon
     profile_real = _resolve_allowed_dir(profile_dir, home_real)
     if profile_real is None or not _is_within(profile_real, profiles_real):
-        return None
-    return _resolve_safe_file(profile_dir / "state.db", profile_real, home_real, expected_name="state.db")
+        return "unknown", None
+    return "ok", _resolve_safe_file(profile_dir / "state.db", profile_real, home_real, expected_name="state.db")
 
 
 def _load_hermes_sessions(
@@ -839,34 +877,41 @@ def _resolve_hermes(
     home_real: str,
     budget: Budget,
     hermes_cache: dict[str, list[tuple[str, str, str, float, float | None]]],
-) -> set[str]:
-    db_real = _hermes_db_path(home, home_real, entry["profile"])
+    sticky_cache: dict[str, bool],
+) -> tuple[str, set[str]]:
+    status, db_real = _hermes_db_path(home, home_real, entry["profile"], budget, sticky_cache)
+    if status == "unsupported":
+        return "unsupported", set()
     if db_real is None:
-        return set()
+        return "unknown", set()
     if db_real not in hermes_cache:
         hermes_cache[db_real] = _load_hermes_sessions(db_real, budget)
     rows = hermes_cache[db_real]
 
     expected_cwd = entry["agentCwd"] or entry["launchCwd"]
     anchor_ms = entry["firstSeenMs"] if entry["firstSeenMs"] is not None else entry["createdMs"]
+    is_live = entry["state"] == "live"
+    if not is_live and entry["finishedMs"] is not None:
+        if entry["finishedMs"] + CLOSED_SKEW_MS < anchor_ms or entry["finishedMs"] - anchor_ms > MAX_CLOSED_WINDOW_MS:
+            return "unknown", set()
     start_lo_s = (anchor_ms - HERMES_WINDOW_MS) / 1000.0
     start_hi_s = (anchor_ms + HERMES_WINDOW_MS) / 1000.0
-
-    is_live = entry["state"] == "live"
     finished_s = entry["finishedMs"] / 1000.0 if entry["finishedMs"] is not None else None
 
     candidates: set[str] = set()
     for sid, _source, row_cwd, started_at_s, ended_at_s in rows:
         if is_live and ended_at_s is not None:
             continue
+        if not is_live and ended_at_s is None:
+            continue
         if not (start_lo_s <= started_at_s <= start_hi_s):
             continue
-        if not is_live and ended_at_s is not None and finished_s is not None:
+        if not is_live and finished_s is not None:
             if ended_at_s < start_lo_s or ended_at_s > finished_s + HERMES_END_SLACK_MS / 1000.0:
                 continue
         if _same_path(row_cwd, expected_cwd):
             candidates.add(sid)
-    return candidates
+    return "candidates", candidates
 
 
 def resolve_batch(
@@ -893,6 +938,7 @@ def resolve_batch(
     claude_cache: dict[str, list[tuple[str, str, int]]] = {}
     agy_cache: list[list[tuple[str, str, int]] | None] = [None]
     hermes_cache: dict[str, list[tuple[str, str, str, float, float | None]]] = {}
+    hermes_sticky_cache: dict[str, bool] = {}
 
     # Per entry: (entry_id, kind, status_or_pending, evidence, candidate_sid)
     provisional: list[tuple[str, str, str, str | None, str | None]] = []
@@ -926,7 +972,10 @@ def resolve_batch(
                 else:
                     candidates = _resolve_agy_closed(entry, base_home, home_real, active_budget, agy_cache)
             elif kind == "hermes":
-                candidates = _resolve_hermes(entry, base_home, home_real, active_budget, hermes_cache)
+                tag, candidates = _resolve_hermes(entry, base_home, home_real, active_budget, hermes_cache, hermes_sticky_cache)
+                if tag == "unsupported":
+                    provisional.append((entry_id, kind, "unsupported", None, None))
+                    continue
         except BudgetExhausted:
             budget_hit = True
             provisional.append((entry_id, kind, "retryable", None, None))
@@ -940,7 +989,10 @@ def resolve_batch(
             continue
 
         sid = next(iter(candidates))
-        if sid in taken_by_kind[kind] or not SESSION_ID_PATTERNS[kind].fullmatch(sid):
+        if not SESSION_ID_PATTERNS[kind].fullmatch(sid):
+            provisional.append((entry_id, kind, "unknown", None, None))
+            continue
+        if evidence == "metadata" and sid in taken_by_kind[kind]:
             provisional.append((entry_id, kind, "unknown", None, None))
             continue
 
