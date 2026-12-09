@@ -10,10 +10,12 @@ import { px, current, hovered, glitchy, typed } from "./agency.js";
 import { mono, projectTile } from "./project-ui.js";
 import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-context.js";
 import { pathKey, leaf, inspectCheckout, projectGroups } from "./project-model.js";
+import { archive, ArchiveView } from "./archive.js";
 
 const CACHE = "projects.checkouts.v1";
 const FOLDS = "projects.folded.v1";
-// Which sidebar tab PA-Advanced shows: "projects" (the tree) or "sessions" (one flat list).
+// Which sidebar tab PA-Advanced shows: "projects" (the tree), "sessions" (one flat list)
+// or "archive" (closed sessions and terminals).
 export const VIEW = "projects.view.v1";
 // Hand order, shared by both tabs: project keys, and agent addresses (the
 // Projects tab applies it inside each checkout). The Sessions tab follows the
@@ -49,6 +51,7 @@ export class ProjectTree {
     this.workers = 0;
     this.checked = new Map();
     this.pressed = null; // { kind, id, scope, moved } while a row is being dragged
+    this.archiveView = new ArchiveView();
     this.over = null;
     this.sync(cx);
     cx.timer.every(15000, cx => { if (window().active) this.sync(cx); });
@@ -135,6 +138,8 @@ export class ProjectTree {
   render(cx, owner, list, withKids, collapsed, t, all) {
     this.sync(cx);
     const entries = this.entries(list);
+    // The archive watches every live terminal once per render (it throttles itself).
+    archive.observe(cx, all, entries);
     // Recover only Herdr's managed path convention, with one unambiguous local
     // repository. Cached Git identity takes precedence; never match arbitrary basenames.
     for (const e of entries) {
@@ -163,10 +168,19 @@ export class ProjectTree {
     owner.dragCard = null;
     owner.dragEnd = () => this.release();
     owner.rail = false;
-    const view = shared(VIEW) === "sessions" ? "sessions" : "projects";
+    // Folded to the rail there are no tabs: ARCHIVE shows the live navigation, and comes back unfolded.
+    const chosen = shared(VIEW);
+    const view = chosen === "sessions" ? "sessions" : chosen === "archive" && !collapsed ? "archive" : "projects";
     owner.caption = null;
     owner.rail = view === "projects" && !collapsed;
     if (view === "sessions") return this.sessions(cx, owner, projects, entries, withKids, collapsed, t, all);
+    if (view === "archive") {
+      // Live agents keep their navigation order; archived cards never join it, and no sprites run.
+      const live = projects.flatMap(p => p.checkouts.flatMap(c => c.members));
+      setAgentOrder([...new Set(live.flatMap(a => [a.address, ...owner.tree(all, a.address).map(s => s.t.address)]))]);
+      owner.drawn = false;
+      return this.frame(this.archiveView.rows(t, cx), collapsed, t, "archive");
+    }
     const ordered = projects.flatMap(p => p.checkouts.flatMap(c => c.members));
     if (!collapsed) {
       const checkoutOf = new Map(projects.flatMap(p => p.checkouts.flatMap(c => c.members.map(a => [a.address, c]))));
@@ -339,7 +353,7 @@ export class ProjectTree {
       .when(!open, el => el.child(svg(px("fold-right")).size(14).flex_none().text_color(t.dim)));
   }
 
-  // The column: PROJECTS | SESSIONS tabs, the open button and the scrolling list.
+  // The column: PROJECTS | SESSIONS | ARCHIVE tabs, the open button and the scrolling list.
   frame(rows, collapsed, t, view, manual = false) {
     const label = () => div().font_family(labelFont() ?? appearance().fonts.ui).text_size(fontSize("files.body"));
     const tab = (id, text) => {
@@ -349,8 +363,8 @@ export class ProjectTree {
         .child(on ? glitchy(label, text, t, { color: t.foreground, at: 40, length: 230 }) : label().text_color(t.dim).child(text));
     };
     return v_flex().size_full().min_h(0).bg(t.chrome)
-      .child(h_flex().h(36).px(collapsed ? 4 : 12).flex_none().items_center().gap(14)
-        .when(!collapsed, el => el.child(tab("projects", L("PROJECTS", "ПРОЕКТЫ"))).child(tab("sessions", L("SESSIONS", "СЕССИИ"))))
+      .child(h_flex().h(36).px(collapsed ? 4 : 10).flex_none().items_center().gap(10)
+        .when(!collapsed, el => el.child(tab("projects", L("PROJECTS", "ПРОЕКТЫ"))).child(tab("sessions", L("SESSIONS", "СЕССИИ"))).child(tab("archive", L("ARCHIVE", "АРХИВ"))))
         .child(div().flex_1())
         // SESSIONS sorts like the Workshop did: by status, or in your own order.
         .when(view === "sessions" && !collapsed, el => el.child(h_flex().flex_none().gap(2).items_center().children([

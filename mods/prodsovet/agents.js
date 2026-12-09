@@ -9,6 +9,7 @@ import { word, artFrame, artPath, artKind, ART_FRAMES } from "./creatures.js";
 import { conversationTitle } from "./antigravity-titles.js";
 import { spaceLabel } from "./filesystem.js";
 import { ProjectTree } from "./projects.js";
+import { archive } from "./archive.js";
 import { agency, accentOf, activitySpinner, googleActivityColor, current, onRail, hovered, glitchy, halftone, typed, px, icon as assetIcon, settled } from "./agency.js";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, appHome, exec } from "herdr";
@@ -113,7 +114,7 @@ export class Agents {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
-    if (props()?.role === "projects") { this.projects = new ProjectTree(); this.projects.init(cx); }
+    if (props()?.role === "projects") { this.projects = new ProjectTree(); this.projects.init(cx); archive.attach(this, cx); }
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = stored("changed", {});
     for (const [address, change] of Object.entries(this.changed)) {
@@ -143,6 +144,11 @@ export class Agents {
       this.tick = (this.tick + 1) % (ART_FRAMES * 1000);
       cx.notify();
     });
+  }
+
+  // The archive's journal: the owning copy writes what is still unsaved.
+  async close(_cx) {
+    if (this.projects) await archive.release(this);
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a

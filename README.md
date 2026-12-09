@@ -114,6 +114,11 @@ installed, and sends excerpts of the diff through your Codex account. Without Co
 runs your Claude Code once (`claude -p` with Haiku, no tools) and sends them through your
 Claude account. Nothing is committed until you press Enter or Commit.
 
+**Nothing closed is lost.** The ARCHIVE tab keeps closed sessions and terminals for 90 days,
+including agents that left with `/exit`. "Resume" continues the same Claude Code, Antigravity or
+Hermes conversation in its last folder with its original flags, or opens a shell there; "Hide"
+puts a card away. Session ids are read from the agents' own local metadata: see [ACCESS.md](ACCESS.md).
+
 **Fork a conversation.** `Cmd+Shift+F` opens a fork of the focused Claude Code or Codex
 conversation in a new tab; the original stays where it is. Codex needs
 `/title thread-id thread-name project-name` once: see [RECIPE.md](RECIPE.md). On Linux

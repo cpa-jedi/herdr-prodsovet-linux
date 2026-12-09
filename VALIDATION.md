@@ -1,5 +1,22 @@
 # Validation record
 
+## Unreleased: ARCHIVE tab (2026-12-09)
+
+On the same machine (Linux Mint 22.3, Herdr App 0.1.20, Core 0.1.23).
+
+- `python3 -B verify.py` passed: 89 Python tests (6 skipped, Windows-only) and all ten Node suites, including
+  `test_archive.mjs` (38 tests) and `test_sessions_resolver.py` (11 tests). `herdr-app check` passed for prodsovet.
+- Live probes in a temporary mod: after `/exit` an agent's terminal stays alive; `program.agent` turns false within
+  0.1 s and `foreground` returns to the wrapper shell (`[sh, "-i"]`) within about 1 s; a relaunch in the same pane
+  gets a new `foreground.pid`. `herdr-app do <command> <json>` answers `{space, tab, terminal}` to a mod; a failing
+  agent still leaves a live shell, so a resume is confirmed only when the agent itself shows up.
+- The resolver matched the live Claude Code and Antigravity sessions of this machine by process.
+- Not checked live: the ARCHIVE tab and its buttons in the Herdr window (to do after installation), keep-recovery
+  after a core crash (model tests only), remote machines, macOS and Windows.
+- Known limits: `/exit` while the Herdr window was closed is recorded as a plain close when the tab closes; a
+  helper whose parent could not be read from the core at import time may be missed; on Windows `/exit` shows only
+  when the terminal closes.
+
 ## Unreleased: Linux port (2026-12-07)
 
 Verified on Linux Mint 22.3 (Cinnamon, X11, Nemo), Herdr App 0.1.20, Core 0.1.23,
