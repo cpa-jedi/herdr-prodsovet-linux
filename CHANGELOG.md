@@ -6,6 +6,16 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- PA-Advanced: user-assigned agent roles (`orchestrator` / `helper` / unassigned) stored in
+  `~/.config/herdr-app/data/prodsovet/roles.json` (with generated rules in `roles-rules.md` beside it, both written
+  atomically via compare-and-swap with a key-level operation queue). Defaults apply per agent type (`claude`, `agy`,
+  `hermes`, `codex`, and other program keys, falling back to OSC 7501 `app` for generic keys); per-project overrides
+  use the canonical physical repository/folder key (`HOME` and remote machines never store project overrides; an
+  explicit `null` disables the default for that project). Added section `03 ROLES` before `04 FOLDER` in `OPEN PROJECT`
+  and a project-role toggle pill on `SESSIONS` cards.
+- PA-Advanced: `inspectCheckout` now recognizes Russian Git "not a git repository" output alongside English so
+  non-Git folders resolve as `"folder"` instead of `"unavailable"`.
+
 - PA-Advanced: an ARCHIVE tab next to PROJECTS and SESSIONS. It keeps closed sessions and terminals for 90 days:
   a closed tab or pane, a closed space, an agent's `/exit` (seen while the Herdr window is open), a crash or
   restart. Terminals Herdr's core already remembered as finished are imported too. Each card shows the agent,

@@ -13,6 +13,8 @@ const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
 let execFixture=null;
 let focusNow=()=>({space:'main',agent:'a1'});
+let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null;
+const rolesDisk=new Map();
 function element(type='div') {
  const node={type,_children:[],events:{},attrs:{}};
  const proxy=new Proxy(node,{get(target,key){
@@ -35,20 +37,36 @@ const theme=()=>new Proxy({}, {get:()=> '#777777'});
 const host={
  spaces:()=>sp,panes:()=>ps,terminals:()=>ts,agents:()=>ag.map(a=>({...a})),props:()=>pr,
  machines:()=>machineList,focused:()=>focusNow(),
- shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),home:()=>'/home/test',appHome:()=>root,
+ shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
+ checking:()=>!rolesStorageOn,
+ readTextFile:async p=>{if(rolesReadHook)await rolesReadHook(p);return rolesDisk.has(p)?rolesDisk.get(p):null;},
+ writeTextFile:async(p,text,expected)=>{
+   if(rolesWriteHook)await rolesWriteHook(p,text,expected);
+   calls.push({write:p,text,expected});
+   if(rolesFailWrite)throw Error('CAS write failed');
+   const cur=rolesDisk.has(p)?rolesDisk.get(p):null;
+   if(cur!==expected)throw Error('CAS conflict');
+   rolesDisk.set(p,text);return null;
+ },
  settings:()=>({dark:true}),window:()=>({active:true,platform:process.platform==='win32'?'windows':'macos'}),theme,
  layout:()=>({id:'sidebar',size:{px:width}}),setAgentOrder:x=>order=x,
  run:(name,args)=>calls.push({name,args}),notify:n=>calls.push({notify:n}),playSound:x=>calls.push({sound:x}),openOverlay:p=>calls.push({overlay:p}),closeOverlay:id=>calls.push({close:id}),
  knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
  exec:async(cmd,args,opts)=>{
    if(execFixture)return execFixture(cmd,args,opts);
+   if(cmd==='hc'&&args[0]==='get'){
+     const found=ts.find(t=>t.address===args[1]);
+     if(!found)return {code:1,stdout:'',stderr:'not found'};
+     return {code:0,stdout:JSON.stringify({address:found.address,state:found.state??'live',created_ms:found.created_ms??1000,cwd:found.cwd,argv:found.argv??[],labels:found.labels??{}}),stderr:''};
+   }
+   if(cmd==='pwd'&&opts?.cwd==='/home/test'&&!opts?.on)return {code:0,stdout:'/home/test\n',stderr:''};
    if(cmd==='test')return {code:0,stdout:'',stderr:''};
    if(['py','python','python3'].includes(cmd)){const r=spawnSync(cmd,args,{encoding:'utf8'});return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??String(r.error??'')};}
    if(opts?.cwd?.startsWith(temp)) {const r=spawnSync(cmd,args,{cwd:opts.cwd,encoding:'utf8'});return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??String(r.error??'')};}
    return {code:1,stdout:'',stderr:'unavailable'};
  }
 };
-const ctx=vm.createContext({console,Date,JSON,Object,String,Number,Set,Map,Error,Boolean,Math,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
+const ctx=vm.createContext({console,Date,JSON,Object,String,Number,Set,Map,Error,Boolean,Math,TextEncoder,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
 const cache=new Map();
 function synth(name,exports){const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const[k,v]of Object.entries(exports))this.setExport(k,v)},{context:ctx,identifier:name});cache.set(name,m);}
 synth('herdr',host);
@@ -64,7 +82,50 @@ const openerModule=await load(path.join(root,'mods/prodsovet/open-project.js'));
 const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));await subMenuModule.evaluate();
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
-const cx={notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn(fn){const p=fn(cx);pending.push(p);return p;}};
+const allViewTasks=[];
+const spawnWithCancel=(fn,opts,viewTasks=null)=>{
+ let done=false,cancelled=false,resolveFlush;
+ const flushHandle=new Promise(r=>{resolveFlush=r;});
+ const task={cancel(){cancelled=true;done=true;resolveFlush();},is_done:()=>done};
+ allViewTasks.push(task);
+ if(opts?.owner!==null&&viewTasks)viewTasks.push(task);
+ Promise.resolve(fn(makeAsyncCx(viewTasks))).then(r=>cancelled?new Promise(()=>{}):r).finally(()=>{done=true;resolveFlush();});
+ pending.push(flushHandle);
+ return {cancel:task.cancel,is_done:task.is_done};
+};
+const makeAsyncCx=(viewTasks=null)=>({notify(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn:(fn,opts)=>spawnWithCancel(fn,opts,viewTasks)});
+const makeViewCx=()=>{
+ const viewTasks=[];
+ let closed=false;
+ return {
+   notify(){if(closed)throw Error('View closed');},
+   stop_propagation(){},
+   timer:{every(){},after(){}},
+   focus_handle:()=>({focus(){}}),
+   spawn:(fn,opts)=>spawnWithCancel(fn,opts,viewTasks),
+   closeView({forceCancelAll=false}={}){closed=true;for(const t of forceCancelAll?allViewTasks:viewTasks)t.cancel();},
+   get viewTasks(){return viewTasks;},
+ };
+};
+const cx={notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn:(fn,opts)=>spawnWithCancel(fn,opts,null)};
+function findPath(node,id){
+ if(!node||typeof node!=='object')return null;
+ if(node.attrs?.id===id)return [node];
+ for(const ch of node._children??[]){const p=findPath(ch,id);if(p)return [node,...p];}
+ return null;
+}
+function dispatch(tree,id,eventName,arg={}){
+ const chain=findPath(tree,id);
+ assert.ok(chain,'target not found: '+id);
+ let stopped=false,stops=0;
+ for(let i=chain.length-1;i>=0&&!stopped;i--){
+   const fn=chain[i].events?.[eventName];
+   if(!fn)continue;
+   const evCx={...cx,stop_propagation(){stopped=true;stops++;}};
+   fn(arg,evCx);
+ }
+ return {stopped,stops};
+}
 async function flush(){while(pending.length)await Promise.all(pending.splice(0));}
 const nodes=n=>typeof n==='object'&&n?[n,...n._children.flatMap(nodes)]:[];
 const byId=(tree,id)=>nodes(tree).find(n=>n.attrs.id===id);
@@ -578,5 +639,385 @@ try {
    const tabs=new tabsModule.namespace.default();tabs.init();assert.equal(tabs.panels.keep,'files');
    storage.set('panels','[]');tabs.init();assert.deepEqual(plain(tabs.panels),{});
  });
+
+ // ── Agent roles UI tests ──
+ const rolesModule=await load(path.join(root,'mods/prodsovet/roles.js'));await rolesModule.evaluate();
+ const rolesSvc=rolesModule.namespace.roles;
+ const rolesJsonPath=()=>path.join(temp,'app/data/prodsovet/roles.json');
+
+ await test('Sessions role badge appears only in Sessions, uses two-repo initial cwd, cycles 4 states with bubbling isolation, and queues rapid clicks',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1');
+   const repo2=path.join(temp,'second-project');fs.mkdirSync(repo2);
+   git(repo2,'init','-q');git(repo2,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init2');
+   try {
+     // Two distinct repos: a1 terminal started in repo2 while its pane/space is in repo.
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
+     ts=ts.map(t=>({...t,created_ms:t.created_ms??1000,cwd:t.address==='a1'?repo2:t.address==='a2'?wt:t.cwd}));
+     ps=ps.map(p=>p.terminal==='a1'?{...p,cwd:repo}:p);
+
+     // Before rolesSvc is loaded, badge renders disabled and does not write on click
+     rolesSvc.loaded=false;
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);
+     const preLoadBadge=byId(tree,'role-a1');
+     if(preLoadBadge){
+       assert.equal(preLoadBadge.attrs.opacity,0.5);
+       dispatch(tree,'role-a1','on_click');
+       assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)],undefined);
+     }
+     await rolesSvc.refresh(cx,{force:true});
+
+     // Projects view has no role badge
+     state.set('projects.view.v1','projects');
+     tree=owner.render(cx);await flush();
+     assert.equal(byId(tree,'role-a1'),undefined);
+
+     // Sessions view shows role badge pointing to repo2 (actual write target), not repo
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);await flush();
+     tree=owner.render(cx);
+     const badge=byId(tree,'role-a1');
+     assert.ok(badge);
+     assert.equal(text(badge),'ПОМ');
+     assert.ok(badge.attrs.tooltip.includes('по умолчанию для codex'));
+     assert.ok(badge.attrs.tooltip.includes(fs.realpathSync(repo2)));
+
+     // Dispatch through bubbling tree: clicking role-a1 must NOT reach parent ag-a1 (no focus, no drag)
+     calls.length=0;
+     const dDown=dispatch(tree,'role-a1','on_mouse_down');
+     assert.equal(dDown.stopped,true);
+     assert.equal(owner.projects.pressed,null);
+     const dUp=dispatch(tree,'role-a1','on_mouse_up');
+     assert.equal(dUp.stopped,true);
+     const dClick=dispatch(tree,'role-a1','on_click');
+     assert.equal(dClick.stopped,true);
+     await flush();
+     assert.equal(calls.some(c=>c.name==='pane.focus'),false);
+     assert.notEqual(state.get('projects.sessionsManual.v1'),true);
+
+     // State 1 -> orchestrator written to repo2 (never repo)
+     tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'ОРК');
+     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes(`для проекта ${fs.realpathSync(repo2)}`));
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)].codex,'orchestrator');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)],undefined);
+
+     // Two rapid clicks before flush advance state sequentially: orchestrator -> helper -> null
+     dispatch(tree,'role-a1','on_click');
+     dispatch(tree,'role-a1','on_click');
+     await flush();
+     tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'—');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)].codex,null);
+
+     // State 4 -> back to inherit default (helper)
+     dispatch(tree,'role-a1','on_click');await flush();
+     tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'ПОМ');
+     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('по умолчанию для codex'));
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)],undefined);
+
+     // Ordinary row click and drag still bubble and work when targeting ag-a1 directly
+     calls.length=0;
+     dispatch(tree,'ag-a1','on_click');
+     assert.deepEqual(plain(calls.filter(c=>c.name==='pane.focus')),[{name:'pane.focus',args:{pane:'p1'}}]);
+     dispatch(tree,'ag-a1','on_mouse_down');
+     dispatch(tree,'ag-a2','on_mouse_move');
+     dispatch(tree,'ag-a2','on_mouse_up');
+     assert.equal(state.get('projects.sessionsManual.v1'),true);
+   } finally {
+     rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     ts=savedTs;ps=savedPs;ag=savedAg;sp=savedSp;
+     state.set('projects.view.v1',savedView??'projects');
+     state.delete('projects.sessionOrder.v1');state.delete('projects.sessionsManual.v1');
+   }
+ });
+
+ await test('Sessions excludes HOME, remote cards (neutral state, even with matching local path), and generic keys without app',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1'),savedMachines=machineList;
+   try {
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
+     await rolesSvc.refresh(cx,{force:true});
+     machineList=[{name:null,layout:'ready'},{name:'vps',layout:'ready'}];
+     sp=[
+       {id:'homeSp',name:'~',machine:null,folder:'/home/test',active:true,tabs:[{id:'th',name:'1'}]},
+       {id:'remSp',name:'project',machine:'vps',folder:repo,active:false,tabs:[{id:'tr',name:'1'}]},
+       {id:'genSp',name:'gen',machine:null,folder:repo,active:false,tabs:[{id:'tg',name:'1'}]},
+     ];
+     ps=[
+       {pane:'ph',tab:'th',terminal:'tHome',cwd:'/home/test',program:{agent:true,name:'Codex',key:'codex'}},
+       {pane:'pr',tab:'tr',terminal:'vps/tRem',cwd:repo,program:{agent:true,name:'Codex',key:'codex'}},
+       {pane:'pg',tab:'tg',terminal:'tGen',cwd:repo,program:{agent:true,name:'Agent',key:'agent'},app:null},
+     ];
+     ts=[
+       {address:'tHome',state:'live',cwd:'/home/test',program:ps[0].program},
+       {address:'vps/tRem',state:'live',cwd:repo,program:ps[1].program},
+       {address:'tGen',state:'live',cwd:repo,program:ps[2].program,app:null},
+     ];
+     ag=[
+       {address:'tHome',pane:'ph',space:'homeSp',space_name:'~',tab:'th',status:'idle',program:ps[0].program},
+       {address:'vps/tRem',pane:'pr',space:'remSp',space_name:'project',tab:'tr',status:'idle',program:ps[1].program},
+       {address:'tGen',pane:'pg',space:'genSp',space_name:'gen',tab:'tg',status:'idle',program:ps[2].program,app:null},
+     ];
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);await flush();
+     tree=owner.render(cx);
+
+     // Generic agent without app gets no role badge
+     assert.equal(byId(tree,'role-tGen'),undefined);
+
+     // Remote card shows neutral "—" (never local default) and local-only tooltip
+     const remBadge=byId(tree,'role-vps/tRem');
+     assert.equal(text(remBadge),'—');
+     assert.ok(remBadge.attrs.tooltip.includes('Удалённая машина'));
+
+     // HOME and remote cards render disabled badges that do not write to roles.json on click
+     const before=rolesDisk.get(rolesJsonPath());
+     dispatch(tree,'role-tHome','on_click');await flush();
+     dispatch(tree,'role-vps/tRem','on_click');await flush();
+     assert.equal(rolesDisk.get(rolesJsonPath()),before);
+     assert.equal(byId(tree,'role-tHome').attrs.opacity,0.5);
+     assert.equal(remBadge.attrs.opacity,0.5);
+   } finally {
+     rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     ts=savedTs;ps=savedPs;ag=savedAg;sp=savedSp;machineList=savedMachines;
+     state.set('projects.view.v1',savedView??'projects');
+   }
+ });
+
+ await test('OPEN PROJECT orders 01..04 (04 kept on remote), separates scope from role, saves before space.new/select, and handles errors/close',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedMachines=machineList;
+   const targetDir=path.join(temp,'open-proj-roles');fs.mkdirSync(targetDir);
+   try {
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
+     pr={role:'open-project'};
+     const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
+     const ui=dialog.render();
+     // Section order by explicit labels and container IDs
+     const body=byId(ui,'open-project-body');
+     const flatText=body._children.map(c=>c.attrs?.id?`#${c.attrs.id}`:text(c)).filter(Boolean);
+     const idx01=flatText.findIndex(s=>s.includes('01')&&s.includes('КОМПЬЮТЕР'));
+     const idx02=flatText.findIndex(s=>s.includes('02')&&s.includes('ПЕРВАЯ СЕССИЯ'));
+     const idx03=flatText.findIndex(s=>s.includes('03')&&s.includes('РОЛИ'));
+     const idxRoles=flatText.indexOf('#open-project-roles');
+     const idx04=flatText.findIndex(s=>s.includes('04')&&s.includes('ПАПКА'));
+     assert.ok(idx01>=0&&idx02>idx01&&idx03>idx02&&idxRoles>idx03&&idx04>idxRoles);
+
+     // Untouched row shows default as info text, not highlighted as chosen; toggling Default checkbox alone creates no role change
+     assert.equal(dialog.roleDraft.size,0);
+     assert.ok(text(byId(ui,'open-project-role-codex')).includes('по умолчанию: Помощник'));
+     byId(ui,'open-project-role-codex-default').events.on_click({},cx);
+     assert.equal(dialog.roleDraft.get('codex').role,null);
+     byId(dialog.render(),'open-project-role-codex-default').events.on_click({},cx);
+     assert.equal(dialog.roleDraft.size,0);
+
+     // Choose orchestrator for codex in this project, verify saved BEFORE space.new
+     byId(dialog.render(),'open-project-role-codex-orchestrator').events.on_click({},cx);
+     dialog.path=targetDir;calls.length=0;dialog.submit(cx);await flush();
+     const writeIdx=calls.findIndex(c=>c.write===rolesJsonPath());
+     const openIdx=calls.findIndex(c=>c.name==='space.new');
+     assert.ok(writeIdx>=0 && openIdx>writeIdx);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(targetDir)].codex,'orchestrator');
+     assert.ok(calls.some(c=>'close' in c));
+
+     // Write error keeps dialog open with draft preserved and never calls space.new/select
+     const dialogErr=new openerModule.namespace.default();dialogErr.init({},cx);await flush();
+     byId(dialogErr.render(),'open-project-role-codex-helper').events.on_click({},cx);
+     rolesFailWrite=true;
+     dialogErr.path=targetDir;calls.length=0;dialogErr.submit(cx);await flush();
+     rolesFailWrite=false;
+     assert.ok(dialogErr.error);
+     assert.equal(dialogErr.roleDraft.get('codex').role,'helper');
+     assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
+
+     // Project-scoped draft for HOME is rejected
+     execFixture=async(cmd,args,opts)=>{
+       if(cmd==='pwd'&&!opts?.on)return {code:0,stdout:'/home/test\n',stderr:''};
+       if(cmd==='git'&&!opts?.on)return {code:1,stdout:'',stderr:'not a git repository'};
+       return {code:1,stdout:'',stderr:'unavailable'};
+     };
+     dialogErr.path='/home/test';calls.length=0;dialogErr.submit(cx);await flush();
+     assert.ok(dialogErr.error);
+     assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
+
+     // Remote machine hides 03 ROLES, keeps section 04 for FOLDER ON THE SERVER, and skips saving even when local draft existed
+     machineList=[{name:null,layout:'ready'},{name:'server',layout:'ready'}];
+     execFixture=async(cmd,args,opts)=>{
+       if(cmd==='pwd'&&opts?.on==='server'&&!opts.cwd)return {code:0,stdout:'/home/remote\n',stderr:''};
+       if(cmd==='pwd'&&opts?.on==='server')return {code:0,stdout:'/srv/app\n',stderr:''};
+       if(cmd==='git'&&opts?.on==='server')return {code:1,stdout:'',stderr:'not a git repository'};
+       return {code:1,stdout:'',stderr:'unavailable'};
+     };
+     dialogErr.machine('server',cx);await flush();
+     const remoteUi=dialogErr.render();
+     assert.equal(byId(remoteUi,'open-project-roles'),undefined);
+     const remBody=byId(remoteUi,'open-project-body')._children.map(c=>text(c));
+     assert.ok(remBody.some(s=>s.includes('04')&&s.includes('ПАПКА НА СЕРВЕРЕ')));
+     const beforeRemote=rolesDisk.get(rolesJsonPath());
+     dialogErr.path='/srv/app';calls.length=0;dialogErr.submit(cx);await flush();
+     assert.equal(rolesDisk.get(rolesJsonPath()),beforeRemote);
+     assert.ok(calls.some(c=>c.name==='space.new'));
+
+     // Switching back to local and selecting an already open project saves default before space.select
+     execFixture=null;
+     dialogErr.machine(null,cx);await flush();
+     byId(dialogErr.render(),'open-project-role-codex-orchestrator').events.on_click({},cx);
+     byId(dialogErr.render(),'open-project-role-codex-default').events.on_click({},cx);
+     dialogErr.path=repo;calls.length=0;dialogErr.submit(cx);await flush();
+     const w2=calls.findIndex(c=>c.write===rolesJsonPath());
+     const s2=calls.findIndex(c=>c.name==='space.select');
+     assert.ok(w2>=0&&s2>w2);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).defaults.codex,'orchestrator');
+
+     // External close before roles.commit aborts without writing or opening
+     const dialogClosed=new openerModule.namespace.default();dialogClosed.init({},cx);await flush();
+     byId(dialogClosed.render(),'open-project-role-codex-orchestrator').events.on_click({},cx);
+     dialogClosed.path=targetDir;
+     const beforeClosed=rolesDisk.get(rolesJsonPath());
+     let releaseResolve;
+     execFixture=async(cmd,args,opts)=>{
+       if(cmd==='pwd')return new Promise(r=>{releaseResolve=()=>r({code:0,stdout:targetDir+'\n',stderr:''});});
+       return {code:1,stdout:'',stderr:'unavailable'};
+     };
+     calls.length=0;dialogClosed.submit(cx);
+     await new Promise(r=>setTimeout(r,5));
+     dialogClosed.close();
+     releaseResolve();
+     await flush();
+     assert.equal(rolesDisk.get(rolesJsonPath()),beforeClosed);
+     assert.equal(calls.length,0);
+   } finally {
+     execFixture=null;rolesFailWrite=false;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     pr=savedProps;machineList=savedMachines;calls.length=0;
+   }
+ });
+
+ await test('OPEN PROJECT close -> reopen during pending read and write never wedges shared service, and SESSIONS click aborts stale symlink target',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1');
+   const dirA=path.join(temp,'cancel-open-a'),dirB=path.join(temp,'cancel-open-b'),symClick=path.join(temp,'cancel-sym');
+   fs.mkdirSync(dirA);fs.mkdirSync(dirB);
+   git(dirA,'init','-q');git(dirA,'-c','user.name=T','-c','user.email=t@e','commit','--allow-empty','-qm','a');
+   git(dirB,'init','-q');git(dirB,'-c','user.name=T','-c','user.email=t@e','commit','--allow-empty','-qm','b');
+   fs.symlinkSync(dirA,symClick);
+   try {
+     pr={role:'open-project'};
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{codex:'helper'},projects:{}})+'\n');
+
+     // 1) Close dialog1 while initial readTextFile is pending -> reopen dialog2 cleanly
+     let releaseRead;
+     rolesReadHook=async p=>{if(p===rolesJsonPath()&&!releaseRead)await new Promise(r=>{releaseRead=r;});};
+     const d1Cx=makeViewCx();
+     const d1=new openerModule.namespace.default();d1.init({},d1Cx);
+     await new Promise(r=>setTimeout(r,5));
+     d1.close();d1Cx.closeView();
+     rolesReadHook=null;releaseRead();
+     const d2Cx=makeViewCx();
+     const d2=new openerModule.namespace.default();d2.init({},d2Cx);await flush();
+     assert.equal(rolesSvc.loaded,true);
+
+     // 2) Close dialog2 while writeTextFile is pending -> no space.new/select for d2; dialog3 writes cleanly
+     let releaseWrite;
+     rolesWriteHook=async p=>{if(p===rolesJsonPath()&&!releaseWrite)await new Promise(r=>{releaseWrite=r;});};
+     byId(d2.render(),'open-project-role-codex-orchestrator').events.on_click({},d2Cx);
+     d2.path=dirA;calls.length=0;d2.submit(d2Cx);
+     await new Promise(r=>setTimeout(r,15));
+     d2.close();d2Cx.closeView();
+     rolesWriteHook=null;releaseWrite();
+     await flush();
+     assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'),false);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirA)].codex,'orchestrator');
+
+     const d3Cx=makeViewCx();
+     const d3=new openerModule.namespace.default();d3.init({},d3Cx);await flush();
+     byId(d3.render(),'open-project-role-codex-helper').events.on_click({},d3Cx);
+     d3.path=dirB;calls.length=0;d3.submit(d3Cx);await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'helper');
+     assert.ok(calls.some(c=>c.name==='space.new'));
+
+     // 2b) Forced task cancellation of d4's active write unblocks ALREADY-QUEUED d5 dialog (d5 does not hang)
+     let stuckD4=false;
+     rolesWriteHook=async p=>{if(p===rolesJsonPath()&&!stuckD4){stuckD4=true;await new Promise(()=>{});}};
+     const d4Cx=makeViewCx(),d5Cx=makeViewCx();
+     const d4=new openerModule.namespace.default();d4.init({},d4Cx);
+     const d5=new openerModule.namespace.default();d5.init({},d5Cx);
+     await flush();
+     byId(d4.render(),'open-project-role-codex-none').events.on_click({},d4Cx);
+     byId(d5.render(),'open-project-role-codex-orchestrator').events.on_click({},d5Cx);
+     d4.path=dirA;d5.path=dirB;
+     calls.length=0;
+     allViewTasks.length=0;
+     d4.submit(d4Cx);
+     await new Promise(r=>setTimeout(r,15));
+     const d4Tasks=allViewTasks.splice(0);
+     d5.submit(d5Cx); // queued behind d4 BEFORE d4 is cancelled
+     rolesWriteHook=null;
+     d4.close();for(const t of d4Tasks)t.cancel();rolesSvc.detach(d4Cx);
+     await flush();
+     assert.equal(d4.closed,true);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirA)].codex,'orchestrator');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
+     assert.equal(calls.filter(c=>c.name==='space.new').length,1);
+     assert.equal(calls.find(c=>c.name==='space.new').args.folder,fs.realpathSync(dirB));
+
+     // 3) SESSIONS click: terminal replacement after render AND symlink A -> B during queue wait both abort stale write
+     pr={role:'projects'};
+     sp=[{id:'symSp',name:'sym',machine:null,folder:symClick,active:true,tabs:[{id:'tsym',name:'1'}]}];
+     ps=[{pane:'psym',tab:'tsym',terminal:'aSym',cwd:symClick,program:{agent:true,name:'Codex',key:'codex'}}];
+     ts=[{address:'aSym',state:'live',cwd:symClick,created_ms:777,program:ps[0].program}];
+     ag=[{address:'aSym',pane:'psym',space:'symSp',space_name:'sym',tab:'tsym',status:'idle',program:ps[0].program}];
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);await flush();
+     tree=owner.render(cx);
+     assert.ok(byId(tree,'role-aSym').attrs.tooltip.includes(fs.realpathSync(dirA)));
+
+     // 3a) Terminal generation changed after render -> click rejected without writing to dirA
+     ts=[{address:'aSym',state:'live',cwd:symClick,created_ms:888,program:ps[0].program}];
+     dispatch(tree,'role-aSym','on_click');await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirA)].codex,'orchestrator');
+
+     // Re-render for generation 888
+     tree=owner.render(cx);await flush();tree=owner.render(cx);
+     assert.ok(byId(tree,'role-aSym').attrs.tooltip.includes(fs.realpathSync(dirA)));
+
+     // 3b) Symlink A -> B redirected WHILE click is queued behind a slow write -> aborts stale write to dirA, updates to dirB
+     let releaseQueued;
+     let blockQueued=false;
+     rolesWriteHook=async p=>{if(p===rolesJsonPath()&&!blockQueued){blockQueued=true;await new Promise(r=>{releaseQueued=r;});}};
+     const bgSave=rolesSvc.commit([{scope:'default',agentType:'hermes',value:'helper'}],cx);
+     await new Promise(r=>setTimeout(r,5));
+     dispatch(tree,'role-aSym','on_click'); // queued behind bgSave
+     fs.unlinkSync(symClick);fs.symlinkSync(dirB,symClick);
+     rolesWriteHook=null;releaseQueued();
+     await bgSave;
+     await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirA)].codex,'orchestrator');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
+     tree=owner.render(cx);
+     assert.ok(byId(tree,'role-aSym').attrs.tooltip.includes(fs.realpathSync(dirB)));
+
+     // 3c) hc get error or invalid JSON when terminals() is empty -> rejected, card invalidated, no write
+     ts=[];
+     execFixture=async(cmd,args)=>cmd==='hc'&&args[0]==='get'?{code:1,stdout:'',stderr:'not found'}:{code:1,stdout:'',stderr:'unavailable'};
+     dispatch(tree,'role-aSym','on_click');await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
+     assert.equal(rolesSvc.termProjects.has('aSym'),false);
+
+     rolesSvc.termProjects.set('aSym',{createdMs:888,rawCwd:symClick,status:'ready',projectKey:fs.realpathSync(dirB),checkedAt:Date.now()});
+     execFixture=async(cmd,args)=>cmd==='hc'&&args[0]==='get'?{code:0,stdout:'{broken json',stderr:''}:{code:1,stdout:'',stderr:'unavailable'};
+     dispatch(tree,'role-aSym','on_click');await flush();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dirB)].codex,'orchestrator');
+     assert.equal(rolesSvc.termProjects.has('aSym'),false);
+     execFixture=null;
+   } finally {
+     rolesReadHook=null;rolesWriteHook=null;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     pr=savedProps;ts=savedTs;ps=savedPs;ag=savedAg;sp=savedSp;
+     state.set('projects.view.v1',savedView??'projects');calls.length=0;
+   }
+ });
+
  console.log(`${n} project tree tests passed`);
 } finally {fs.rmSync(temp,{recursive:true,force:true});}

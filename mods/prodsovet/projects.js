@@ -3,7 +3,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { isRecord, listOr } from "./storage.js";
-import { spaces, machines, shared, setShared, exec, run, openOverlay, home, window, setAgentOrder } from "herdr";
+import { spaces, machines, shared, setShared, exec, run, openOverlay, home, window, setAgentOrder, notify } from "herdr";
 import { workspace, spaceLabel, join, within, native, thisComputer, shortcut } from "./filesystem.js";
 import { appearance, fontSize, labelFont, L, radius } from "./appearance.js";
 import { px, current, hovered, glitchy, typed } from "./agency.js";
@@ -11,6 +11,8 @@ import { mono, projectTile } from "./project-ui.js";
 import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-context.js";
 import { pathKey, leaf, inspectCheckout, projectGroups } from "./project-model.js";
 import { archive, ArchiveView } from "./archive.js";
+import { roles } from "./roles.js";
+import { normalizeAgentType } from "./roles-model.js";
 
 const CACHE = "projects.checkouts.v1";
 const FOLDS = "projects.folded.v1";
@@ -172,6 +174,7 @@ export class ProjectTree {
     const chosen = shared(VIEW);
     const view = chosen === "sessions" ? "sessions" : chosen === "archive" && !collapsed ? "archive" : "projects";
     owner.caption = null;
+    owner.roleBadge = null;
     owner.rail = view === "projects" && !collapsed;
     if (view === "sessions") return this.sessions(cx, owner, projects, entries, withKids, collapsed, t, all);
     if (view === "archive") {
@@ -294,6 +297,7 @@ export class ProjectTree {
   // Sessions tab: every agent in one list, most urgent and most recent first;
   // each card says which project (and worktree branch) it works in.
   sessions(cx, owner, projects, entries, withKids, collapsed, t, all) {
+    roles.refreshOnFocus(cx);
     const home = new Map();
     for (const p of projects) {
       const main = p.checkouts.find(c => !c.meta.linked);
@@ -301,6 +305,8 @@ export class ProjectTree {
       for (const c of p.checkouts) for (const s of c.spaces) home.set(s.id, { p, c, tile });
     }
     const cwdOf = new Map(entries.map(e => [e.space.id, e.cwd]));
+    const liveByAddr = new Map(all.map(x => [x.address, x]));
+    const spaceById = new Map(entries.map(e => [e.space.id, e.space]));
     const urgency = a => Math.max(ranks[a.status] ?? 0, ...owner.tree(all, a.address).map(s => ranks[owner.listed?.get(s.t.address) ?? s.t.status] ?? 0));
     const manual = shared(SESSIONS_MANUAL) === true, order = listOr(shared(SESSION_ORDER));
     const all2 = projects.flatMap(p => p.checkouts.flatMap(c => c.members));
@@ -310,6 +316,83 @@ export class ProjectTree {
     if (!collapsed) {
       const shown = flat.map(a => a.address);
       owner.dragCard = (el, a) => this.drag(el, t, "agent", a.address, "sessions", shown, (from, to) => { this.reorderAgents(shown, from, to); setShared(SESSIONS_MANUAL, true); });
+      owner.roleBadge = new Map();
+      for (const a of flat) {
+        const agentType = normalizeAgentType(a);
+        if (!agentType) continue;
+        const machine = (a.address.includes("/") ? a.address.split("/")[0] : null) ?? spaceById.get(a.space)?.machine ?? null;
+        const term = liveByAddr.get(a.address);
+        const proj = roles.inspectTerminalProject(cx, a.address, term?.cwd ?? null, machine, term?.created_ms ?? null);
+        const remote = proj.status === "remote";
+        const readyRoles = roles.loaded && !roles.disabled && !roles.readOnly;
+        const res = (!remote && roles.loaded) ? roles.resolve(agentType, proj.projectKey) : { role: null, source: "none", projectState: undefined };
+        const active = readyRoles && proj.status === "ready" && Boolean(proj.projectKey);
+        const label = remote ? "—" : res.role === "orchestrator" ? L("ORC", "ОРК") : res.role === "helper" ? L("HLP", "ПОМ") : "—";
+        const roleText = remote
+          ? L("Remote machine", "Удалённая машина")
+          : !roles.loaded && !roles.disabled
+            ? L("Loading roles…", "Загружаю роли…")
+            : res.role === "orchestrator"
+              ? L("Orchestrator", "Оркестратор")
+              : res.role === "helper"
+                ? L("Helper", "Помощник")
+                : L("No role assigned", "Роль не назначена");
+        const sourceText = remote
+          ? L("roles are local only", "роли только локально")
+          : !roles.loaded && !roles.disabled
+            ? L("waiting for roles.json", "ожидаю загрузку roles.json")
+            : proj.status === "home"
+              ? (res.role ? L(`default for ${agentType} (home folder)`, `по умолчанию для ${agentType} (домашняя папка)`) : L("home folder (defaults only)", "домашняя папка (только по умолчанию)"))
+              : (proj.status === "pending" || proj.status === "unavailable")
+                ? L("resolving terminal project folder…", "определяю папку проекта терминала…")
+                : (roles.readOnly && roles.errorMessage)
+                  ? roles.errorMessage
+                  : res.source === "project" && res.projectState === null
+                    ? L(`disabled for ${proj.projectKey}`, `отключена для проекта ${proj.projectKey}`)
+                    : res.source === "project"
+                      ? L(`for ${proj.projectKey}`, `для проекта ${proj.projectKey}`)
+                      : proj.projectKey
+                        ? L(`default for ${agentType} (project: ${proj.projectKey})`, `по умолчанию для ${agentType} (проект: ${proj.projectKey})`)
+                        : L(`default for ${agentType}`, `по умолчанию для ${agentType}`);
+        const tip = [
+          `${roleText} · ${sourceText}`,
+          active ? L("Click to change role for this project", "Клик — сменить роль для этого проекта") : null,
+        ].filter(Boolean).join("\n");
+        const badFile = roles.error === "corrupt" || roles.error === "newer";
+        const borderColor = badFile ? t.blocked : res.role === "orchestrator" ? t.accent + "90" : t.border;
+        const bgColor = res.role === "orchestrator" ? t.accent + "1a" : res.role === "helper" ? t.surface : null;
+        const textColor = badFile ? t.blocked : res.role === "orchestrator" ? t.foreground : res.role === "helper" ? t.muted : t.dim;
+        owner.roleBadge.set(a.address, div().id(`role-${a.address}`).h(18).px(5).flex_none().flex().items_center().justify_center()
+          .rounded(radius(4)).border_1().border_color(borderColor).when(Boolean(bgColor), el => el.bg(bgColor))
+          .font_family(mono()).text_size(9).text_color(textColor).tooltip(tip)
+          .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.release(); })
+          .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.release(); })
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.release();
+            if (!active) return;
+            cx.spawn(async acx => {
+              try {
+                const outcome = await roles.verifyAndCycleProjectRole({
+                  address: a.address,
+                  rawCwd: term?.cwd ?? null,
+                  machine,
+                  createdMs: term?.created_ms ?? null,
+                  expectedKey: proj.projectKey,
+                  agentType,
+                }, acx);
+                if (!outcome.ok && (outcome.reason === "stale-target" || outcome.reason === "stale-terminal")) {
+                  notify({ title: L("Session or project changed", "Сессия или проект изменились"), body: L("The card was updated; click again to change its role.", "Карточка обновлена — нажми ещё раз для смены роли."), level: "info" });
+                }
+              } catch (err) {
+                notify({ title: L("Could not save role", "Не удалось сохранить роль"), body: String(err?.message ?? err), level: "warning" });
+              }
+            });
+          })
+          .when(active, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)))
+          .when(!active, el => el.opacity(0.5))
+          .child(label));
+      }
     }
     setAgentOrder([...new Set(flat.flatMap(a => [a.address, ...owner.tree(all, a.address).map(s => s.t.address)]))]);
     owner.caption = new Map(flat.map(a => {
@@ -324,6 +407,11 @@ export class ProjectTree {
     // By status: the same sections as the Workshop (need you, done, working,
     // resting); each header folds its section. By hand: one flat list.
     const rows = [];
+    const rolesNotice = roles.errorMessage || roles.rulesError;
+    if (!collapsed && rolesNotice) {
+      rows.push(div().id("sessions-roles-error").mx(6).mb(4).px(8).py(5).rounded(radius(6)).border_1().border_color(t.blocked + "50").bg(t.blocked + "14")
+        .text_size(fontSize("agents.meta")).text_color(t.blocked).child(rolesNotice));
+    }
     let last = null;
     flat.forEach((a, i) => {
       const r = urgency(a) || ranks.idle, id = `sessions-sec-${r}`;

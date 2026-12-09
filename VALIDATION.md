@@ -1,5 +1,32 @@
 # Validation record
 
+## Unreleased: Agent roles (2026-12-09)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py` passed: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 11 Node
+  suites, including `test_roles.mjs` (18 tests) and `test_projects.mjs` (53 tests).
+- `test_roles.mjs` covers the 3 project-key states (`undefined` / role / `null`), 4-step card click cycle, `defaults`
+  inheritance, `HOME` rejection before and after Git, real temporary Git repositories with symlink, linked worktree,
+  separate `--git-dir`, and bare repository (`--is-bare-repository`), Windows case/separator and `.git` normalization,
+  generic program key fallback to `app` (and refusal without `app`), `constructor` key round-trip, rejection of
+  relative/duplicate normalized keys, CAS conflict replay between two editors including deletions and same-key
+  last-saved-wins, corrupt/newer-version file preservation, `roles-rules.md` generation/error visibility/CAS
+  maintenance, host-faithful `spawn`/`AsyncContext` + delayed-read discard, rapid queued clicks, generation/TTL
+  `pending` state and `hc get` fallback TTL refresh, click-time symlink A->B verification, view close & forced task
+  cancellation recovery, and 2 s focus refresh throttling.
+- `test_projects.mjs` covers the `SESSIONS` role badge (shown only in `SESSIONS`, disabled before initial load, two
+  separate repos verifying terminal initial `cwd` and tooltip target, 4-state cycle and rapid queued clicks, bubbling
+  dispatch isolation of `mouse_down`/`mouse_up`/`click` from row focus and drag while normal clicks and drags work,
+  exclusion of `HOME`, neutral state on remote cards even with matching local paths, generic keys without `app`, and
+  click-time abort on repointed symlink A->B), and `OPEN PROJECT` (`01..04` order with `04` kept on remote, scope
+  separated from explicit role pick, CAS save before `space.new`/`space.select`, keeping the dialog open with draft on
+  write error or `HOME` project draft, external close abort before commit, close->reopen during pending read/write,
+  and skipping saves on remote machines).
+- Not checked live: interactive clicks in the Herdr GUI window, `herdr-app check` after installation, global agent
+  instruction files (excluded from this phase), live agents re-reading `roles.json` / `roles-rules.md`, remote
+  machines, macOS, and Windows.
+
 ## Unreleased: ARCHIVE tab (2026-12-09)
 
 On the same machine (Linux Mint 22.3, Herdr App 0.1.20, Core 0.1.23).
