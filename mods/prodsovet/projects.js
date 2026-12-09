@@ -373,7 +373,17 @@ export class ProjectTree {
             if (!active) return;
             cx.spawn(async acx => {
               try {
-                await roles.cycleProjectRole(proj.projectKey, agentType, acx);
+                const outcome = await roles.verifyAndCycleProjectRole({
+                  address: a.address,
+                  rawCwd: term?.cwd ?? null,
+                  machine,
+                  createdMs: term?.created_ms ?? null,
+                  expectedKey: proj.projectKey,
+                  agentType,
+                }, acx);
+                if (!outcome.ok && outcome.reason === "stale-target") {
+                  notify({ title: L("Project folder changed", "Папка проекта изменилась"), body: L("The card was updated; click again to change its role.", "Карточка обновлена — нажми ещё раз для смены роли."), level: "info" });
+                }
               } catch (err) {
                 notify({ title: L("Could not save role", "Не удалось сохранить роль"), body: String(err?.message ?? err), level: "warning" });
               }

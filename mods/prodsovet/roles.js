@@ -3,8 +3,9 @@
 // key-level operation queue, maintenance of roles-rules.md, focus-throttled
 // reload, and shared physical-path + Git project key resolution.
 //
-// `herdr` is read as a namespace: test stubs and older hosts without
-// readTextFile/writeTextFile/checking keep roles read-only/inactive cleanly.
+// Shared I/O tasks are spawned with `{ owner: null }` so closing a transient view
+// (such as OPEN PROJECT) never cancels shared service state; cancelled tasks are
+// also detected via `task.is_done()` and recovered safely.
 import * as herdr from "herdr";
 import { L } from "./appearance.js";
 import { onWindows, localOperation } from "./filesystem.js";
@@ -35,6 +36,14 @@ async function ensureDataDir() {
   } catch { /* best effort */ }
 }
 
+function spawnIndependent(cx, body) {
+  if (cx && typeof cx.spawn === "function") {
+    return cx.spawn(acx => body(acx), { owner: null });
+  }
+  body(null);
+  return { cancel() {}, is_done: () => true };
+}
+
 export class RolesService {
   constructor() {
     this.data = R.emptyRoles();
@@ -46,21 +55,28 @@ export class RolesService {
     this.rulesError = null;
     this.lastLoadedAt = -Infinity;
     this.lastRulesCheckAt = -Infinity;
-    this.refreshPromise = null;
+    this.refreshState = null;  // { promise, settle, task, settled }
     this.writeQueue = Promise.resolve();
+    this.writeActive = null;   // { task, settled }
     this.writeEpoch = 0;
     this.committing = 0;
     this.subscribers = new Set();
     this.physHomeCache = null; // { raw, path, at }
     this.physPaths = new Map(); // rawPath -> { path, at }
     this.termProjects = new Map();
-    this.termInFlight = new Set();
-    this.termCwds = new Map(); // address -> { createdMs, cwd }
+    this.termInFlight = new Map(); // address -> { gen, task, settled }
+    this.termSeq = 0;
+    this.termCwds = new Map(); // address -> { createdMs, cwd, at }
   }
 
   get disabled() {
     const checking = typeof herdr.checking === "function" ? herdr.checking() : false;
     return checking || typeof herdr.readTextFile !== "function" || typeof herdr.writeTextFile !== "function";
+  }
+
+  // Compatibility getter for callers/tests inspecting pending refresh.
+  get refreshPromise() {
+    return this.refreshState?.promise ?? null;
   }
 
   register(acx) {
@@ -94,6 +110,27 @@ export class RolesService {
     }
   }
 
+  // Releases any shared wait whose underlying task was cancelled without running finally.
+  recoverCancelledWaits() {
+    if (this.refreshState && !this.refreshState.settled && this.refreshState.task?.is_done?.()) {
+      const stale = this.refreshState;
+      this.refreshState = null;
+      stale.settled = true;
+      stale.settle(this.data);
+    }
+    if (this.writeActive && !this.writeActive.settled && this.writeActive.task?.is_done?.()) {
+      this.writeActive = null;
+      this.committing = 0;
+      this.writeQueue = Promise.resolve();
+      this.writeEpoch++;
+    }
+    for (const [addr, entry] of [...this.termInFlight.entries()]) {
+      if (!entry.settled && entry.task?.is_done?.()) {
+        this.termInFlight.delete(addr);
+      }
+    }
+  }
+
   attach(acx = null) {
     this.register(acx);
     if (this.disabled) return;
@@ -105,6 +142,7 @@ export class RolesService {
 
   detach(acx = null) {
     this.unregister(acx);
+    this.recoverCancelledWaits();
   }
 
   refreshOnFocus(cx = null) {
@@ -115,8 +153,9 @@ export class RolesService {
   }
 
   // Returns a Promise that settles only when the file read completes (never resolves to Task).
-  // Uses only AsyncContext after await, and discards reads started before a newer commit.
+  // Runs in an owner-independent task (`owner: null`) and recovers if cancelled.
   refresh(cx = null, { force = false } = {}) {
+    this.recoverCancelledWaits();
     if (this.disabled) {
       this.data = R.emptyRoles();
       this.loaded = true;
@@ -125,11 +164,12 @@ export class RolesService {
     if (!force && this.loaded && Date.now() - this.lastLoadedAt < FOCUS_REFRESH_MS) {
       return Promise.resolve(this.data);
     }
-    if (this.refreshPromise) return this.refreshPromise;
+    if (this.refreshState) return this.refreshState.promise;
 
     let settle;
     const promise = new Promise(resolve => { settle = resolve; });
-    this.refreshPromise = promise;
+    const state = { promise, settle, task: null, settled: false };
+    this.refreshState = state;
     const startEpoch = this.writeEpoch;
 
     const body = async acx => {
@@ -181,21 +221,19 @@ export class RolesService {
           if (this.rulesError) notifyNeeded = true;
         }
       } finally {
-        if (this.refreshPromise === promise) this.refreshPromise = null;
+        if (this.refreshState === state) this.refreshState = null;
+        state.settled = true;
         settle(this.data);
         if (notifyNeeded) this.notifyAll(acx);
       }
     };
 
-    if (cx && typeof cx.spawn === "function") {
-      try {
-        cx.spawn(acx => body(acx));
-      } catch {
-        if (this.refreshPromise === promise) this.refreshPromise = null;
-        settle(this.data);
-      }
-    } else {
-      body(null);
+    try {
+      state.task = spawnIndependent(cx, body);
+    } catch {
+      if (this.refreshState === state) this.refreshState = null;
+      state.settled = true;
+      settle(this.data);
     }
     return promise;
   }
@@ -232,11 +270,11 @@ export class RolesService {
     return false;
   }
 
-  // Serialized key-level operation queue: accepts either static ops or a builder
-  // `freshData => ops` evaluated on the fresh disk state at the start of this turn.
-  // Never calls notify() inside the CAS try/catch block.
-  commit(opsOrBuilder, acx = null) {
-    const run = async () => {
+  // Serialized key-level operation queue executed inside owner-independent tasks
+  // (`owner: null`) so closing the initiating view never leaves the tail wedged.
+  commit(opsOrBuilder, cx = null) {
+    this.recoverCancelledWaits();
+    const execute = async acx => {
       if (this.disabled) throw new Error(L("Roles storage is unavailable.", "Хранилище ролей недоступно."));
       this.committing++;
       let notifyNeeded = false;
@@ -327,11 +365,31 @@ export class RolesService {
         notifyNeeded = true;
         throw new Error(this.errorMessage);
       } finally {
-        this.committing--;
+        this.committing = Math.max(0, this.committing - 1);
         if (notifyNeeded) this.notifyAll(acx);
       }
     };
-    const p = this.writeQueue.then(run, run);
+
+    const p = this.writeQueue.then(() => new Promise((resolve, reject) => {
+      const active = { task: null, settled: false };
+      this.writeActive = active;
+      try {
+        active.task = spawnIndependent(cx, async acx => {
+          try {
+            resolve(await execute(acx));
+          } catch (err) {
+            reject(err);
+          } finally {
+            active.settled = true;
+            if (this.writeActive === active) this.writeActive = null;
+          }
+        });
+      } catch (err) {
+        active.settled = true;
+        if (this.writeActive === active) this.writeActive = null;
+        reject(err);
+      }
+    }));
     this.writeQueue = p.catch(() => {});
     return p;
   }
@@ -344,14 +402,69 @@ export class RolesService {
     }, acx);
   }
 
+  // Click-time freshness check: re-resolves physical paths and Git identity before writing,
+  // preventing writes to a stale project key when e.g. a symlink moved A -> B.
+  async verifyAndCycleProjectRole({ address, rawCwd = null, machine = null, createdMs = null, expectedKey, agentType }, cx = null) {
+    if (machine != null || (typeof address === "string" && address.includes("/"))) {
+      return { ok: false, reason: "remote" };
+    }
+    let effectiveCwd = rawCwd;
+    if (!effectiveCwd) {
+      try {
+        const det = await hcRun(["get", address, "--json"]);
+        if (!det.code && det.stdout) {
+          const obj = JSON.parse(det.stdout);
+          if (typeof obj?.cwd === "string" && obj.cwd.trim()) {
+            effectiveCwd = obj.cwd;
+            this.termCwds.set(address, { createdMs, cwd: effectiveCwd, at: Date.now() });
+          }
+        }
+      } catch { /* fall through */ }
+    }
+    if (!effectiveCwd) {
+      this.termProjects.delete(address);
+      this.notifyAll(cx);
+      return { ok: false, reason: "unavailable" };
+    }
+    const physHome = await this.physicalHome(true);
+    const physCwd = await this.physicalPath(effectiveCwd, null, true);
+    if (!physHome || !physCwd) {
+      this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status: "unavailable", projectKey: null, checkedAt: Date.now() });
+      this.notifyAll(cx);
+      return { ok: false, reason: "unavailable" };
+    }
+    if (R.isHomePath(physCwd, physHome)) {
+      this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status: "home", projectKey: null, checkedAt: Date.now() });
+      this.notifyAll(cx);
+      return { ok: false, reason: "home" };
+    }
+    const meta = await inspectCheckout(herdr.exec, physCwd, null);
+    const freshKey = R.projectKey({ cwd: physCwd, home: physHome, on: null, meta });
+    const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
+    const status = freshKey ? "ready" : R.isHomePath(metaRoot, physHome) ? "home" : "unavailable";
+    this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status, projectKey: freshKey, checkedAt: Date.now() });
+    if (!freshKey) {
+      this.notifyAll(cx);
+      return { ok: false, reason: status };
+    }
+    if (freshKey !== expectedKey) {
+      this.notifyAll(cx);
+      return { ok: false, reason: "stale-target", actualKey: freshKey };
+    }
+    await this.cycleProjectRole(freshKey, agentType, cx);
+    return { ok: true, projectKey: freshKey };
+  }
+
   resolve(agentOrProgram, projKey = null) {
     return R.resolveRole(this.data, agentOrProgram, projKey);
   }
 
-  async physicalPath(rawPath, on = null) {
+  async physicalPath(rawPath, on = null, fresh = false) {
     if (!rawPath || on != null) return rawPath;
-    const cached = this.physPaths.get(rawPath);
-    if (cached && Date.now() - cached.at < PATH_TTL_MS) return cached.path;
+    if (!fresh) {
+      const cached = this.physPaths.get(rawPath);
+      if (cached && Date.now() - cached.at < PATH_TTL_MS) return cached.path;
+    }
     try {
       let resolved = null;
       if (onWindows(on)) {
@@ -370,13 +483,13 @@ export class RolesService {
   }
 
   // Never substitutes raw home() if physical resolution fails.
-  async physicalHome() {
+  async physicalHome(fresh = false) {
     const raw = typeof herdr.home === "function" ? herdr.home() : null;
     if (!raw) return null;
-    if (this.physHomeCache && this.physHomeCache.raw === raw && Date.now() - this.physHomeCache.at < PATH_TTL_MS) {
+    if (!fresh && this.physHomeCache && this.physHomeCache.raw === raw && Date.now() - this.physHomeCache.at < PATH_TTL_MS) {
       return this.physHomeCache.path;
     }
-    const resolved = await this.physicalPath(raw, null);
+    const resolved = await this.physicalPath(raw, null, fresh);
     if (!resolved) return null;
     this.physHomeCache = { raw, path: resolved, at: Date.now() };
     return resolved;
@@ -390,25 +503,33 @@ export class RolesService {
   }
 
   inspectTerminalProject(cx, address, rawCwd = null, machine = null, createdMs = null) {
+    this.recoverCancelledWaits();
     if (machine != null || (typeof address === "string" && address.includes("/"))) {
       return { status: "remote", projectKey: null };
     }
+    const now = Date.now();
     const cwdRec = this.termCwds.get(address);
-    const fallbackCwd = cwdRec && cwdRec.createdMs === createdMs ? cwdRec.cwd : null;
-    const cwd = rawCwd || fallbackCwd || null;
+    const validFallbackCwd = cwdRec && cwdRec.createdMs === createdMs && (now - cwdRec.at < READY_RETRY_MS)
+      ? cwdRec.cwd
+      : null;
+    const cwd = rawCwd || validFallbackCwd || null;
     const cached = this.termProjects.get(address);
     if (cached && cached.createdMs === createdMs && cached.rawCwd === cwd) {
       const ttl = cached.status === "unavailable" ? UNAVAILABLE_RETRY_MS : READY_RETRY_MS;
-      if (Date.now() - cached.checkedAt < ttl) return cached;
-      if (this.termInFlight.has(address)) return cached;
+      if (now - cached.checkedAt < ttl) return cached;
     }
+    // Expired or mismatched key must return `pending` (badge disabled) until confirmed.
+    this.termProjects.delete(address);
     if (this.termInFlight.has(address)) return { status: "pending", projectKey: null };
     if (typeof herdr.exec !== "function") return { status: "unavailable", projectKey: null };
 
-    this.termInFlight.add(address);
+    const gen = ++this.termSeq;
+    const entry = { gen, task: null, settled: false };
+    this.termInFlight.set(address, entry);
+
     const run = async acx => {
       try {
-        let effectiveCwd = cwd;
+        let effectiveCwd = rawCwd || validFallbackCwd || null;
         if (!effectiveCwd) {
           try {
             const det = await hcRun(["get", address, "--json"]);
@@ -416,17 +537,19 @@ export class RolesService {
               const obj = JSON.parse(det.stdout);
               if (typeof obj?.cwd === "string" && obj.cwd.trim()) {
                 effectiveCwd = obj.cwd;
-                this.termCwds.set(address, { createdMs, cwd: effectiveCwd });
+                this.termCwds.set(address, { createdMs, cwd: effectiveCwd, at: Date.now() });
               }
             }
           } catch { /* fall through */ }
         }
+        if (this.termInFlight.get(address)?.gen !== gen) return;
         if (!effectiveCwd) {
           this.termProjects.set(address, { createdMs, rawCwd: null, status: "unavailable", projectKey: null, checkedAt: Date.now() });
           return;
         }
         const physHome = await this.physicalHome();
         const physCwd = await this.physicalPath(effectiveCwd, null);
+        if (this.termInFlight.get(address)?.gen !== gen) return;
         if (!physHome || !physCwd) {
           this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status: "unavailable", projectKey: null, checkedAt: Date.now() });
           return;
@@ -436,6 +559,7 @@ export class RolesService {
           return;
         }
         const meta = await inspectCheckout(herdr.exec, physCwd, null);
+        if (this.termInFlight.get(address)?.gen !== gen) return;
         const key = R.projectKey({ cwd: physCwd, home: physHome, on: null, meta });
         const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
         const status = key
@@ -445,20 +569,19 @@ export class RolesService {
             : "unavailable";
         this.termProjects.set(address, { createdMs, rawCwd: effectiveCwd, status, projectKey: key, checkedAt: Date.now() });
       } finally {
-        this.termInFlight.delete(address);
+        entry.settled = true;
+        if (this.termInFlight.get(address) === entry) this.termInFlight.delete(address);
         this.notifyAll(acx);
       }
     };
-    if (cx && typeof cx.spawn === "function") {
-      try {
-        cx.spawn(acx => run(acx));
-      } catch {
-        this.termInFlight.delete(address);
-      }
-    } else {
-      run(null);
+
+    try {
+      entry.task = spawnIndependent(cx, run);
+    } catch {
+      entry.settled = true;
+      if (this.termInFlight.get(address) === entry) this.termInFlight.delete(address);
     }
-    return cached && cached.createdMs === createdMs && cached.rawCwd === cwd ? cached : { status: "pending", projectKey: null };
+    return { status: "pending", projectKey: null };
   }
 }
 

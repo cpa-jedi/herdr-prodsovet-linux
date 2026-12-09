@@ -17,11 +17,20 @@ export async function inspectCheckout(exec, cwd, on, previous) {
     ]);
     if (top.code || common.code) {
       if (/not a git repository|не найден git репозиторий|не является репозиторием git/i.test(top.stderr || common.stderr)) return { cwd, on, kind: "folder" };
+      if (!common.code) {
+        const bare = await git(["rev-parse", "--is-bare-repository"]);
+        if (!bare.code && bare.stdout.trim() === "true") {
+          const repo = gitPath(common.stdout.trimEnd());
+          const sep = isWindowsPath(repo) ? "\\" : "/";
+          const main = (isWindowsPath(repo) ? repo.toLowerCase() : repo).endsWith(`${sep}.git`) ? (repo.slice(0, -5) || "/") : repo;
+          return { cwd, on, root: repo, repo, main, kind: "git", bare: true, linked: false, branch: branch.code ? "(detached)" : branch.stdout.trim() };
+        }
+      }
       return { ...previous, cwd, on, unavailable: true };
     }
     const root = gitPath(top.stdout.trimEnd()), repo = gitPath(common.stdout.trimEnd());
     const sep = isWindowsPath(root) ? "\\" : "/";
-    const main = (isWindowsPath(repo) ? repo.toLowerCase() : repo).endsWith(`${sep}.git`) ? repo.slice(0, -5) : repo;
+    const main = (isWindowsPath(repo) ? repo.toLowerCase() : repo).endsWith(`${sep}.git`) ? (repo.slice(0, -5) || "/") : repo;
     const own = root.endsWith(sep) ? `${root}.git` : `${root}${sep}.git`;
     return { cwd, on, root, repo, main, kind: "git", linked: !samePath(repo, own), branch: branch.code ? "(detached)" : branch.stdout.trim() };
   } catch {
