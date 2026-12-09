@@ -1075,6 +1075,159 @@ class ResolverContractAndSecurityTests(unittest.TestCase):
         resp_h2 = sessions.resolve_batch(req_hermes, home=self.home, proc_root=self.proc)
         self.assertEqual(resp_h2["results"]["h-closed-null-end"], {"status": "unsupported"})
 
+    def test_hermes_started_before_observation_and_proc_starttime(self) -> None:
+        clk = os.sysconf("SC_CLK_TCK")
+        btime_s = 1796116165
+        created_ms = 1796718467534
+        late_seen_ms = 1796814063131  # +26.5h after terminal creation
+
+        (self.proc / "stat").write_text(f"cpu  0 0 0 0\nbtime {btime_s}\n", encoding="utf-8")
+
+        def write_pid_stat(pid: int, start_ms: int, comm: str = "hermes") -> None:
+            pdir = self.proc / str(pid)
+            pdir.mkdir(parents=True, exist_ok=True)
+            ticks = int(((start_ms / 1000.0) - btime_s) * clk)
+            after_fields = ["S"] + ["0"] * 18 + [str(ticks), "100"]
+            (pdir / "stat").write_text(f"{pid} ({comm}) " + " ".join(after_fields) + "\n", encoding="utf-8")
+            for forbidden in ("environ", "cmdline"):
+                f = pdir / forbidden
+                f.write_bytes(b"SECRET=1\x00")
+                self.forbidden_paths.add(os.path.realpath(f))
+
+        # Case 1: Live Hermes already running at createdMs (+1.3s), first observed 26.5h later.
+        # Case 2: User sat in bash from createdMs, started Hermes 3h before first observation.
+        # Case 3: Ambiguous two matching Hermes sessions in same cwd -> unknown.
+        # Case 4: Non-Linux fallback with firstSeenMs=None anchors at createdMs -> matched.
+        # Case 5: Malicious /proc/<pid>/stat symlink -> never opened, falls back cleanly.
+        t_hermes_3h_ago = late_seen_ms - 3 * 3600 * 1000
+        write_pid_stat(6001, created_ms - 1900, comm="hermes")
+        write_pid_stat(6002, t_hermes_3h_ago, comm="hermes (cli)")
+        write_pid_stat(6003, created_ms, comm="hermes")
+        (self.proc / "6004").mkdir(parents=True, exist_ok=True)
+        os.symlink(str(self.home / ".hermes/.env"), str(self.proc / "6004/stat"))
+        # Stale PID older than createdMs - HERMES_WINDOW_MS must be ignored.
+        write_pid_stat(6005, created_ms - 3600 * 1000, comm="hermes")
+
+        create_hermes_db(
+            self.home / ".hermes/state.db",
+            [
+                (HERMES_ID_1, "local", "/home/user/tg-mon", (created_ms + 1309) / 1000.0, None),
+                (HERMES_ID_2, "local", "/home/user/late-shell", (t_hermes_3h_ago + 1500) / 1000.0, None),
+                ("local-" + ("c3" * 32), "local", "/home/user/ambig", (created_ms + 1000) / 1000.0, None),
+                ("local-" + ("d4" * 32), "local", "/home/user/ambig", (created_ms + 2000) / 1000.0, None),
+                (HERMES_ID_OLD, "local", "/home/user/old-mac", (created_ms + 1200) / 1000.0, None),
+            ],
+        )
+
+        orig_open = builtins.open
+        opened_names: list[str] = []
+
+        def guard_open(file, *args, **kwargs):
+            if not isinstance(file, int):
+                real = os.path.realpath(os.fspath(file))
+                self.assertNotIn(real, self.forbidden_paths, f"Forbidden file opened: {real}")
+                opened_names.append(os.path.basename(real))
+            return orig_open(file, *args, **kwargs)
+
+        req = {
+            "version": 1,
+            "requestId": "hermes-preexisting",
+            "taken": [],
+            "entries": [
+                {
+                    "entryId": "preexisting-live-late-seen",
+                    "state": "live",
+                    "kind": "hermes",
+                    "pid": 6001,
+                    "launchCwd": "/home/user/tg-mon",
+                    "agentCwd": "/home/user/tg-mon",
+                    "createdMs": created_ms,
+                    "firstSeenMs": late_seen_ms,
+                    "finishedMs": None,
+                    "profile": None,
+                },
+                {
+                    "entryId": "preexisting-shell-then-hermes",
+                    "state": "live",
+                    "kind": "hermes",
+                    "pid": 6002,
+                    "launchCwd": "/home/user/late-shell",
+                    "agentCwd": "/home/user/late-shell",
+                    "createdMs": created_ms,
+                    "firstSeenMs": late_seen_ms,
+                    "finishedMs": None,
+                    "profile": None,
+                },
+                {
+                    "entryId": "ambiguous-two-candidates",
+                    "state": "live",
+                    "kind": "hermes",
+                    "pid": 6003,
+                    "launchCwd": "/home/user/ambig",
+                    "agentCwd": "/home/user/ambig",
+                    "createdMs": created_ms,
+                    "firstSeenMs": late_seen_ms,
+                    "finishedMs": None,
+                    "profile": None,
+                },
+                {
+                    "entryId": "symlink-stat-fallback",
+                    "state": "live",
+                    "kind": "hermes",
+                    "pid": 6004,
+                    "launchCwd": "/home/user/old-mac",
+                    "agentCwd": "/home/user/old-mac",
+                    "createdMs": created_ms,
+                    "firstSeenMs": None,
+                    "finishedMs": None,
+                    "profile": None,
+                },
+                {
+                    "entryId": "stale-pid-ignored-uses-firstSeen",
+                    "state": "live",
+                    "kind": "hermes",
+                    "pid": 6005,
+                    "launchCwd": "/home/user/tg-mon",
+                    "agentCwd": "/home/user/tg-mon",
+                    "createdMs": created_ms,
+                    "firstSeenMs": late_seen_ms,
+                    "finishedMs": None,
+                    "profile": None,
+                },
+            ],
+        }
+        with mock.patch.object(builtins, "open", side_effect=guard_open):
+            resp = sessions.resolve_batch(req, home=self.home, proc_root=self.proc, platform="linux")
+        self.assert_valid_contract_response(req, resp)
+        self.assertEqual(resp["results"]["preexisting-live-late-seen"], {"status": "matched", "sessionId": HERMES_ID_1, "evidence": "metadata"})
+        self.assertEqual(resp["results"]["preexisting-shell-then-hermes"], {"status": "matched", "sessionId": HERMES_ID_2, "evidence": "metadata"})
+        self.assertEqual(resp["results"]["ambiguous-two-candidates"], {"status": "unknown"})
+        self.assertEqual(resp["results"]["symlink-stat-fallback"], {"status": "matched", "sessionId": HERMES_ID_OLD, "evidence": "metadata"})
+        self.assertEqual(resp["results"]["stale-pid-ignored-uses-firstSeen"], {"status": "unknown"})
+        self.assertNotIn("environ", opened_names)
+        self.assertNotIn("cmdline", opened_names)
+
+        # Non-Linux fallback uses createdMs when firstSeenMs is None.
+        req_darwin = {
+            "version": 1,
+            "requestId": "hermes-darwin",
+            "taken": [],
+            "entries": [{
+                "entryId": "preexisting-darwin",
+                "state": "live",
+                "kind": "hermes",
+                "pid": 6001,
+                "launchCwd": "/home/user/tg-mon",
+                "agentCwd": "/home/user/tg-mon",
+                "createdMs": created_ms,
+                "firstSeenMs": None,
+                "finishedMs": None,
+                "profile": None,
+            }],
+        }
+        resp_darwin = sessions.resolve_batch(req_darwin, home=self.home, proc_root=self.proc, platform="darwin")
+        self.assertEqual(resp_darwin["results"]["preexisting-darwin"], {"status": "matched", "sessionId": HERMES_ID_1, "evidence": "metadata"})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
