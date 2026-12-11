@@ -24,14 +24,19 @@ export function readTerminalRowsText(address) {
   const lines = [];
   let buf = "";
   for (const row of slice.rows) {
-    const line = (row?.cells ?? []).map((c) => c?.text ?? "").join("");
+    const line = (row?.cells ?? [])
+      .map((c) => {
+        if (c?.spacer) return "";
+        return c?.text === "" || c?.text == null ? " " : String(c.text);
+      })
+      .join("");
     buf += line;
     if (!row?.wrapped) {
-      lines.push(buf);
+      lines.push(buf.trimEnd());
       buf = "";
     }
   }
-  if (buf) lines.push(buf);
+  if (buf) lines.push(buf.trimEnd());
   return lines.join("\n");
 }
 
