@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Needs-you prompt tooltip (2026-12-11)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 13 Node suites passed, including `tests/test_prompt_preview.mjs` (8 tests).
+- `tests/test_prompt_preview.mjs` covers: Claude Code bash permission & question extraction (without earlier assistant prose), Agy permission & question prompts, Hermes approval & inline `[y/N]` / question prompts, generic and empty/`report.msg` fallbacks, secret masking (`Bearer`, `*TOKEN*=`, `*KEY*=`, `*SECRET*=`, `*PASSWORD*=`, `--token`, JWT, long hex/base64 while preserving paths and short SHAs), ellipsis truncation, `userConfig` defaults/corrupt/bounds/2s throttle without writing, hover-delay `Popup` opening via `terminalRows` (with soft-wrap joining), in-memory `(address, status, since)` caching, early-exit timer cancellation, `hc read` fallback with loading state on `subRow` pills, compact `!` exclusion, and drag suppression.
+- `herdr-app check` passed on `mods/prodsovet`.
+- Not checked live: interactive pointer hover timing and `Popup` positioning in a running Herdr GUI window, remote SSH `hc read`, macOS, and Windows.
+
 ## Unreleased: Clickable waiting status indicator (2026-12-11)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

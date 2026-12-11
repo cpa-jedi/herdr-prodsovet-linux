@@ -182,6 +182,13 @@ synth('gpui-kit', {
 synth('gpui-base', {
   v_flex: () => element('v'),
   h_flex: () => element('h'),
+  Popup: {
+    new: (id, trigger) => {
+      const el = element('popup').id(id);
+      if (trigger) el.child(trigger);
+      return el;
+    },
+  },
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   Scrollbar: { new: () => element('scrollbar') },
   v_virtual_list: () => element('vlist'),

@@ -133,6 +133,32 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Remote agents on older cores that omit `since` sort after timed sessions by name and address; offline/unavailable remote machines cannot be focused while disconnected.
 - Verified with unit and mocked-host UI tests (`test_waiting.mjs`, `verify.py`) and `herdr-app check`; interactive clicks in a live Herdr GUI window were not tested in this run.
 
+## Prompt preview tooltip on "Needs you" badges
+
+**What it does**
+
+- Hovering over the `NEEDS YOU` / `ЖДЁТ ТЕБЯ` label on expanded session cards (`PROJECTS` / `SESSIONS`) or the `Needs you` / `Ждёт тебя` pill on sub-agent rows opens a narrow wrapped popup (`max_w(260)`) after a configurable delay (default `200` ms) showing what the agent is asking for (`Allow: <command>`, `Question: …`, or the last meaningful lines).
+- Reads the terminal screen strictly on hover after the delay (never during `render()` or background timers), trying Herdr's synchronous `terminalRows` first and falling back to `hc read <address> --json` (1.5 s timeout) for inactive tabs, pane-less sub-agents, and remote machines; shows `Ждёт ответа…` / `Needs your input…` while loading and falls back to `report.msg` or a neutral label on error/empty screen.
+- Masks secret-shaped values (`Bearer …`, `*TOKEN*=`, `*KEY*=`, `*SECRET*=`, `*PASSWORD*=`, JWTs, long base64/hex) as `***`, keeps previews strictly in RAM (cached by `(address, status, since)`), cancels timers on pointer exit, and stays suppressed during card drag-and-drop.
+
+**How to enable / configure**
+
+- Enabled by default; compact `!` markers in the collapsed rail and folded headers stay plain without a popup.
+- Optionally customize delay and length in `~/.config/herdr-app/data/prodsovet/config.json` (read-only, reloaded on focus at most once every 2 s; missing or invalid fields fall back to defaults):
+  ```json
+  {
+    "needsYouTooltipDelayMs": 200,
+    "needsYouTooltipMaxChars": 160
+  }
+  ```
+- Valid bounds: `needsYouTooltipDelayMs` in `0..5000` ms, `needsYouTooltipMaxChars` in `20..2000` characters.
+
+**Limitations**
+
+- Prompt extraction relies on common TUI layouts for Claude Code, Antigravity (`agy`), and Hermes, with a generic tail fallback for custom prompts.
+- Remote machines over SSH can show the loading label briefly while `hc read` runs, or fall back to `report.msg` if the 1.5 s timeout expires.
+- Verified with unit and mocked-host UI tests (`test_prompt_preview.mjs`, `verify.py`) and `herdr-app check`; interactive hover timing in a live Herdr GUI window was not tested in this run.
+
 ## Planned
 
 Future improvements will be added here.

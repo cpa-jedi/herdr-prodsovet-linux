@@ -6,6 +6,14 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Sidebar (`PROJECTS` / `SESSIONS`): hovering the `NEEDS YOU` / `ЖДЁТ ТЕБЯ` label on an expanded session card or the
+  `Needs you` / `Ждёт тебя` pill on a sub-agent row opens a narrow wrapped `Popup` after a configurable delay
+  (default 200 ms) showing what the agent is waiting for (`Allow: <command>` / `Question: …` / meaningful tail lines),
+  read lazily only on hover via `terminalRows` with an `hc read <addr> --json` fallback for unattached tabs,
+  pane-less sub-agents, and remote machines. Secret-like tokens (`Bearer`, `*TOKEN*=`, `*KEY*=`, `*SECRET*=`,
+  `*PASSWORD*=`, JWTs, long base64/hex) are masked as `***`, previews stay in memory only, and preferences live in
+  read-only `~/.config/herdr-app/data/prodsovet/config.json` (`needsYouTooltipDelayMs`, `needsYouTooltipMaxChars`).
+
 - Status bar: clicking `! WAITING N` / `! ЖДУТ N` cycles through all blocked sessions via `agent.focus`
   (oldest waiting first by `since`, falling back to name and address; starting after the currently focused
   waiting session or the last shown one, wrapping around). Both the badge counter and the cycle list now

@@ -11,6 +11,8 @@ import { spaceLabel } from "./filesystem.js";
 import { ProjectTree } from "./projects.js";
 import { archive } from "./archive.js";
 import { roles } from "./roles.js";
+import { NeedsYouTooltip } from "./needs-tooltip.js";
+import { userConfig } from "./user-config.js";
 import { agency, accentOf, activitySpinner, googleActivityColor, current, onRail, hovered, glitchy, halftone, typed, px, icon as assetIcon, settled } from "./agency.js";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, appHome, exec } from "herdr";
@@ -115,6 +117,9 @@ export class Agents {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    this.needsTip = new NeedsYouTooltip();
+    this.configCx = cx;
+    userConfig.attach(cx);
     if (props()?.role === "projects") {
       this.projects = new ProjectTree();
       this.projects.init(cx);
@@ -155,6 +160,8 @@ export class Agents {
 
   // The archive's journal: the owning copy writes what is still unsaved.
   async close(_cx) {
+    this.needsTip?.dispose();
+    userConfig.detach(this.configCx);
     if (this.projects) {
       roles.detach(this.rolesCx);
       await archive.release(this);
@@ -290,7 +297,12 @@ export class Agents {
         .child(s.lines.map((l, i) => (i === s.lines.length - 1 ? `${l}─` : l ? `${l} ` : "  ")).join(""))))
       .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.name || conversationTitle(k, k) || k.template || k.program?.name || k.address))
       .when(this.hoveredSub === k.address, el => el.child(this.subMenuButton(t, k)))
-      .when(showChildStatus(st), el => el.child(this.status(t, { ...k, status: st }, compact, google)));
+      .when(showChildStatus(st), el => el.child(this.status(t, {
+        ...k,
+        status: st,
+        since: k.since ?? k.status_ms ?? null,
+        reportMsg: k.report?.msg ?? null,
+      }, compact, google)));
   }
 
   subMenuButton(t, k) {
@@ -310,7 +322,26 @@ export class Agents {
     const color = t[a.status] ?? t.dim;
     if (a.status === "working") return activitySpinner(google, agency() ? accentOf(a.program, t) : t.working).mx(1);
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(radius(4)).bg(t.blocked + "26").text_size(fontSize("agents.badge")).font_weight(appearance().weights.bold).text_color(t.blocked).flex().items_center().justify_center().child("!");
-    if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(radius(5)).bg(t.blocked + "26").text_size(fontSize("agents.badge")).font_weight(appearance().weights.semibold).text_color(t.blocked).flex().items_center().child(L("Needs you", "Ждёт тебя"));
+    if (a.status === "blocked") {
+      const pill = div().id(`needs-sub-trig-${a.address}`).flex_none().px(6).h(18).rounded(radius(5)).bg(t.blocked + "26")
+        .text_size(fontSize("agents.badge")).font_weight(appearance().weights.semibold).text_color(t.blocked)
+        .flex().items_center().child(L("Needs you", "Ждёт тебя"));
+      if (!this.needsTip || !a.address) return pill;
+      const key = `sub:${a.address}`;
+      return this.needsTip.wrap(
+        t,
+        `needs-sub-${a.address}`,
+        pill.on_hover((over, cx) => this.needsTip.onHover(over, cx, {
+          key,
+          address: a.address,
+          status: a.status,
+          since: a.since ?? null,
+          reportMsg: a.reportMsg ?? a.report?.msg ?? null,
+          isDragging: () => Boolean(this.projects?.pressed),
+        })),
+        key,
+      );
+    }
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(radius(4)).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(radius(4)).bg(a.status === "done" ? color : t.dim + "00");
@@ -319,6 +350,8 @@ export class Agents {
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
+    userConfig.refreshOnFocus(cx);
+    this.needsTip?.clearIfDragging(Boolean(this.projects?.pressed));
     const collapsed = narrow();
     const sort = sortOf();
     const all = terminals();
@@ -353,6 +386,14 @@ export class Agents {
     const spaceById = new Map(spaces().map((s) => [s.id, s]));
     list = list.map((a) => (spaceById.has(a.space) ? { ...a, space_name: spaceLabel(spaceById.get(a.space)) } : a));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
+    if (this.needsTip?.hoveredKey) {
+      const k = this.needsTip.hoveredKey;
+      const addr = k.slice(k.indexOf(":") + 1);
+      const stillBlocked = k.startsWith("card:")
+        ? this.listed.get(addr) === "blocked"
+        : live.has(addr) && kidStatus(live.get(addr), this.listed) === "blocked";
+      if (!stillBlocked) this.needsTip.clear();
+    }
     this.migratePins(all);
     const shown = focused()?.agent;
     const now_focus = focused();
@@ -524,7 +565,24 @@ export class Agents {
             .child(div().min_w(0).max_w(this.projects ? 1000 : full && more ? 100 : 180).truncate().text_size(fontSize("agents.body")).text_color(idle ? t.muted : t.foreground).when(Boolean(this.projects), el => el.tooltip(name)).child(name))
             .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_size(fontSize("agents.secondary")).text_color(t.dim).child(`\u00b7 ${more}`))))
           .child(h_flex().min_w(0).gap(6).items_center().text_size(fontSize("agents.meta")).text_color(t.dim)
-            .when(a.status === "blocked", el => el.child(div().flex_none().text_color(tint).child(word("blocked"))))
+            .when(a.status === "blocked", el => {
+              const badge = div().id(`needs-card-trig-${a.address}`).flex_none().text_color(tint).child(word("blocked"));
+              if (!this.needsTip) return el.child(badge);
+              const key = `card:${a.address}`;
+              return el.child(this.needsTip.wrap(
+                t,
+                `needs-card-${a.address}`,
+                badge.on_hover((over, cx) => this.needsTip.onHover(over, cx, {
+                  key,
+                  address: a.address,
+                  status: a.status,
+                  since: a.since ?? live.get(a.address)?.status_ms ?? null,
+                  reportMsg: live.get(a.address)?.report?.msg ?? null,
+                  isDragging: () => Boolean(this.projects?.pressed),
+                })),
+                key,
+              ));
+            })
             .when(Boolean(this.caption?.get(a.address)), el => el.child(this.caption.get(a.address)))
             .when(a.status == null, el => el.child(div().text_color(t.dim).child(a.program?.shell ? L("TERMINAL", "ТЕРМИНАЛ") : L("STATUS UNKNOWN", "СТАТУС НЕИЗВЕСТЕН"))))
             .when(Boolean(machine), el => el.child(div().flex_none().child(machine)))
