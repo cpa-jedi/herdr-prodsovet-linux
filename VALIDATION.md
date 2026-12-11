@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Permission Yes/No quick actions (2026-12-11)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 14 Node suites passed, including `tests/test_permission_actions.mjs` (8 tests).
+- `tests/test_permission_actions.mjs` covers: `classifyPermissionPrompt` (Claude Code old boxed & new dashed-divider 2/3-option layouts selecting one-time `Yes` and explicit `No` while never selecting `don't ask` / `session` / `always` / `allow all`; Agy 2/4-option `Allow once` vs `Deny`; Hermes numbered, `[1. Allow once]`-keyed, and `[y/N]` prompts while rejecting unkeyed bracket bars; rejecting free questions, `AskUserQuestion`, `Type something`, always-only, and ambiguous menus), background `(address, since)` in-memory caching without synchronous `render()` screen reads, RU/EN button labels and tooltips on expanded main cards, exclusion of `subRow` pills and collapsed `!` markers, event isolation from card focus and `dragEnd()`, live re-read & prompt-signature re-verification before `hc keys` (local and `<machine>/` remote), abort + notification on changed prompt or non-live/non-blocked state, `inFlight` double-click guard, and zero prompt/permission writes to `localStorage` or disk.
+- `herdr-app check` passed on `mods/prodsovet`.
+- Not checked live: interactive mouse clicks on real running terminals in a Herdr GUI window, remote SSH `hc read`/`hc keys`, macOS, and Windows.
+
 ## Unreleased: Needs-you prompt tooltip (2026-12-11)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

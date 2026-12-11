@@ -6,6 +6,15 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Sidebar (`AGENTS` / `PROJECTS` / `SESSIONS`): expanded blocked main session cards show inline `Yes` / `No`
+  (`Да` / `Нет`) permission buttons beside `NEEDS YOU` / `ЖДЁТ ТЕБЯ` when background classification confirms a
+  clear one-time approval prompt (`Allow once` / `Yes` vs explicit `No` / `Deny`, never `always` / session-wide
+  options and never free-form `AskUserQuestion` or ambiguous menus). Classifications stay in RAM keyed by
+  `(address, since)` without synchronous `render()` screen reads or disk/log persistence; clicking verifies
+  the terminal is still live and blocked, re-reads the screen to confirm the prompt signature matches, and sends
+  the response via `hc keys` (supporting both local and `<machine>/` remote targets) while isolating clicks
+  from card focus and drag-and-drop.
+
 - Sidebar (`PROJECTS` / `SESSIONS`): hovering the `NEEDS YOU` / `ЖДЁТ ТЕБЯ` label on an expanded session card or the
   `Needs you` / `Ждёт тебя` pill on a sub-agent row opens a narrow wrapped `Popup` after a configurable delay
   (default 200 ms) showing what the agent is waiting for (`Allow: <command>` / `Question: …` / meaningful tail lines),
