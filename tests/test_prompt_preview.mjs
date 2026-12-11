@@ -155,6 +155,73 @@ await test('puts command first before description/warning in Claude Code and Agy
   );
 });
 
+await test('extracts new Claude Code sectioned layout with ╌╌╌╌ dividers and │/┆ borders (with and without description)', () => {
+  const newClaude = [
+    'Bash command',
+    'Shallow-clone reference repositories for reading',
+    '',
+    '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌',
+    ' │ S=/tmp/scratch; mkdir -p $S/ref && cd $S/ref && git clone -q --depth 1',
+    ' │ https://example.com/repo.git sample && git clone -q --depth 1',
+    ' │ https://example.com/other.git other 2>&1 | tail -15',
+    '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌',
+    ' ┆ Brace expansion; under the read block (permissions.blockReadsOutsideWorkingDirectories) a command',
+    ' ┆ the shell parser cannot analyze asks the person',
+    '',
+    'Do you want to proceed?',
+    '❯ 1. Yes',
+    '  2. No',
+    '↑ 79 more lines',
+    'Tab to amend · ctrl+x readline',
+  ].join('\n');
+
+  const preview = P.formatPromptPreview(newClaude, { lang: 'en', maxChars: 160 });
+  assert.match(preview, /^Allow: Shallow-clone reference repositories for reading — S=\/tmp\/scratch; mkdir -p \$S\/ref && cd \$S\/ref && git clone -q --depth 1 https:\/\/example\.com\/repo\.git/);
+  assert.doesNotMatch(preview, /[─━╌╍┄┅┈┉│┃┆┇┊┋╎╏▏║]/);
+  assert.doesNotMatch(preview, /blockReadsOutsideWorkingDirectories/);
+
+  // Long maxChars includes warning after the joined command
+  const full = P.formatPromptPreview(newClaude, { lang: 'ru', maxChars: 500 });
+  assert.match(full, /^Разрешить: Shallow-clone reference repositories for reading — S=\/tmp\/scratch.*tail -15 — Brace expansion; under the read block/);
+
+  // Without description: goes straight to the joined command
+  const noDesc = [
+    'Bash command',
+    '┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄',
+    ' ┊ npm ci &&',
+    ' ╎ npm test',
+    'Do you want to proceed?',
+    '❯ 1. Yes',
+    '  2. No',
+  ].join('\n');
+  assert.equal(
+    P.formatPromptPreview(noDesc, { lang: 'en', maxChars: 160 }),
+    'Allow: npm ci && npm test',
+  );
+
+  // Scrolled tall command where header scrolled off the top
+  const scrolled = [
+    ' │ cat > NOTICE.md <<\'EOF\'',
+    ' │ uv sync -q 2>&1 | tail -15',
+    '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌',
+    ' │ Parser skipped input due to heredoc',
+    ' │ (permissions.blockReadsOutsideWorkingDirectories)',
+    'Do you want to proceed?',
+    '❯ 1. Yes',
+    '  2. No',
+    '↑ 79 more lines',
+  ].join('\n');
+  const scrolledPreview = P.formatPromptPreview(scrolled, { lang: 'en', maxChars: 90 });
+  assert.match(scrolledPreview, /^Allow: cat > NOTICE\.md <<'EOF' uv sync -q 2>&1 \| tail -15/);
+  assert.doesNotMatch(scrolledPreview, /╌/);
+
+  // Line/dot/border-only lines are filtered out
+  assert.deepEqual(
+    P.cleanScreenLines('───\n╌╌╌\n┄┄┄\n---\n···...\n ▏ actual line\n ┃ second'),
+    ['actual line', 'second'],
+  );
+});
+
 await test('generic fallback, empty screen fallback, secret masking, and ellipsis truncation', () => {
   const generic = ['Compiling crate core...', 'Waiting for user input in /work/app/src/main.js'].join('\n');
   assert.equal(P.formatPromptPreview(generic, { lang: 'ru', maxChars: 160 }), generic);
