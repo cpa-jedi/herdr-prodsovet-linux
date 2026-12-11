@@ -6,6 +6,12 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Status bar: clicking `! WAITING N` / `! ЖДУТ N` cycles through all blocked sessions via `agent.focus`
+  (oldest waiting first by `since`, falling back to name and address; starting after the currently focused
+  waiting session or the last shown one, wrapping around). Both the badge counter and the cycle list now
+  include blocked/error pane-less sub-agents (matching the SESSIONS view) as well as pane-owning agents,
+  across spaces and remote machines.
+
 - PA-Advanced: user-assigned agent roles (`orchestrator` / `helper` / unassigned) stored in
   `~/.config/herdr-app/data/prodsovet/roles.json` (with generated rules in `roles-rules.md` beside it, both written
   atomically via compare-and-swap with a key-level operation queue). Defaults apply per agent type (`claude`, `agy`,

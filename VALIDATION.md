@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Clickable waiting status indicator (2026-12-11)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 12 Node suites passed, including `tests/test_waiting.mjs` (6 tests).
+- `tests/test_waiting.mjs` covers: `since` ascending sort with `null` at end and name/address fallback, `terminal.status_ms` and custom title fallback, live pane-less descendant sub-agents (`blocked` and `error`) counted once and included in cycle without duplicating kept sub-agents, round-robin cycling (`focused` priority, `lastAddress` fallback, list shrink/change between clicks, empty list), and mocked-host `Status` UI rendering/click (`#status-waiting`, RU/EN tooltips, `mouse_down` `stop_propagation`, `agent.focus` dispatch across sub-agents and remote `<machine>/` addresses).
+- `herdr-app check` passed on `mods/prodsovet`.
+- Not checked live: interactive mouse clicks on the status bar in a running Herdr GUI window, remote offline machines, macOS, and Windows.
+
 ## Unreleased: Agent roles (2026-12-09)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

@@ -9,6 +9,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, panes, props, run, theme, home, layout, window, shared, setShared, spaces, keys, focused, exec, appHome, closeOverlay, settings, terminals, nextCommand, openOverlay } from "herdr";
 import { conversationTitle, watchConversationTitles } from "./antigravity-titles.js";
+import { waitingAgents, nextWaiting } from "./waiting.js";
 import { panePalette, styledLayout, withTerminal } from "./palette.js";
 import OpenProject from "./open-project.js";
 import { openProjectDialog, nextProjectTab, openSessionMenu } from "./project-context.js";
@@ -46,13 +47,16 @@ function toggleSidebar() {
 function folder(cwd) {
   return cwd ? tilde(cwd) : "";
 }
+const waitingList = (all = terminals(), list = agents().map(a => ({ ...a, status: settled(a.status, a.address, all) }))) =>
+  waitingAgents(list, all, panes(), (item, term) => conversationTitle(item, term));
+
 const counts = () => {
   const all = terminals();
   const list = agents().map(a => ({ ...a, status: settled(a.status, a.address, all) }));
   return {
     total: list.length,
     working: list.filter((a) => a.status === "working").length,
-    blocked: list.filter((a) => a.status === "blocked").length,
+    blocked: waitingList(all, list).length,
     done: list.filter((a) => a.status === "done").length,
   };
 };
@@ -159,6 +163,7 @@ class Status {
   init(_p, cx) {
     watchConversationTitles(cx);
     this.limits = null;
+    this.lastWaitingAddr = null;
     this.refresh(cx);
     cx.timer.every(180000, (cx) => this.refresh(cx));
     this.activity = stored("activity", {});
@@ -275,11 +280,21 @@ class Status {
     try { run("layout.set", { layout: next }); }
     catch (error) { this.pending = null; throw error; }
   }
+  focusNextWaiting() {
+    const target = nextWaiting(waitingList(), focused(), this.lastWaitingAddr);
+    if (!target) {
+      this.lastWaitingAddr = null;
+      return;
+    }
+    this.lastWaitingAddr = target.address;
+    run("agent.focus", { terminal: target.address });
+  }
   render() {
     const t = theme();
     this.syncFrame();
     const space = spaces().find((s) => s.active);
     const c = counts();
+    if (c.blocked === 0) this.lastWaitingAddr = null;
     const cell = (text, color) => div().flex_none().text_color(color ?? t.muted).child(text);
     return h_flex().size_full().px(10).gap(10).items_center().bg(t.chrome).border_t(1).border_color(t.border)
       .when(Boolean(labelFont()), (el) => el.font_family(labelFont()))
@@ -290,7 +305,18 @@ class Status {
       .when(c.working > 0, (el) => el.child(cell(`${L("WORKING", "РАБОТАЮТ")} ${c.working}`, t.working)))
       .when(agency(), (el) => el.child(h_flex().flex_none().gap(5).items_center()
         .child(cell(L("1H", "ЧАС"), t.dim)).child(cell(`${this.busyMinutes()}${L("m", "м")}`, c.working > 0 ? t.working : t.muted))))
-      .when(c.blocked > 0, (el) => el.child(cell(`! ${L("WAITING", "ЖДУТ")} ${c.blocked}`, t.blocked).loop("opacity", { from: 0.35, to: 1, period: 800 })))
+      .when(c.blocked > 0, (el) => el.child(
+        cell(`! ${L("WAITING", "ЖДУТ")} ${c.blocked}`, t.blocked)
+          .id("status-waiting")
+          .px(4)
+          .rounded(radius(4))
+          .cursor_pointer()
+          .tooltip(L("Go to waiting session", "Перейти к ждущей сессии"))
+          .hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click(() => this.focusNextWaiting())
+          .loop("opacity", { from: 0.35, to: 1, period: 800 }),
+      ))
       .when(c.done > 0, (el) => el.child(cell(`✓ ${L("DONE", "ГОТОВО")} ${c.done}`, t.done)))
       .when(Boolean(this.limits?.claude), el => el.child(this.limit(t, "CLAUDE", this.limits.claude)))
       .when(Boolean(this.limits?.codex), el => el.child(this.limit(t, "CODEX", this.limits.codex)))
