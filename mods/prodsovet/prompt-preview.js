@@ -14,7 +14,7 @@ const FOOTER_HINT_RE =
   /^(?:esc\s+to\s+cancel|enter\s+to\s+(?:confirm|select)|tab\s+to\s+amend|shift\+tab|use\s+arrow|↑\/↓|[↑↓]\s*\d+\s+more\s+lines?\b|press\s+enter|\?\s+for\s+shortcuts|type\s+your\s+answer|accept\s+edits|bypass\s+permissions|ctrl\+[a-z])/i;
 
 const OPTION_LINE_RE =
-  /^(?:[❯›>*•]\s*)?(?:\d+[.)]\s+|\[(?:allow(?:\s+once|\s+always)?|deny|yes|no|y\/n)\]|(?:allow\s+once|allow\s+always|allow\s+for\s+session|yes,\s+and\s+don't\s+ask|yes|no|deny|reject|cancel|type\s+something)\b|\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\))/i;
+  /^(?:[❯›>*•]\s*)?(?:\d+[.)]\s+|\[(?:\d+[.):\-]\s*)?(?:allow(?:\s+once|\s+always)?|deny|yes|no|y\/n)\]|(?:allow\s+once|allow\s+always|allow\s+for\s+session|yes,\s+and\s+don't\s+ask|yes|no|deny|reject|cancel|type\s+something)\b|\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\))/i;
 
 const APPROVAL_OPTION_RE =
   /\b(?:allow|approve|proceed|deny|reject|don't ask again|yes|no|разрешить|отклонить)\b|\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\)/i;
@@ -274,4 +274,163 @@ export function formatPromptPreview(screenText, { lang = "ru", maxChars = 160, f
   const extracted = extractPromptSummary(screenText, { lang });
   if (!extracted) return waitingFallbackText({ reportMsg: fallbackMsg, lang, maxChars });
   return truncateText(maskSecrets(extracted), maxChars);
+}
+
+const NEVER_ALWAYS_OPT_RE =
+  /\b(?:always|session|all\s+edits|allow\s+all|don't\s+ask(?:\s+again)?|do\s+not\s+ask(?:\s+again)?|remember|permanently|every\s+time|навсегда|для\s+(?:этой\s+)?сессии|больше\s+не\s+спрашивать)\b/i;
+
+const ONE_TIME_YES_OPT_RE =
+  /^(?:yes(?:\s*,\s*allow\s+once)?|allow\s+once|approve\s+once|proceed|да|разрешить(?:\s+один\s+раз)?)(?:$|\s*[([,:]|\s+and\b)/i;
+
+const EXPLICIT_NO_OPT_RE =
+  /^(?:no|deny|reject|decline|cancel|нет|отклонить|запретить)(?:$|\s*[([,:])/i;
+
+const FREE_QUESTION_OPT_RE =
+  /^(?:type\s+something|other\b|chat\s+about\s+this|свой\s+вариант|другое\b)/i;
+
+const STRICT_PERMISSION_CUE_RE =
+  /^(?:do\s+you\s+want\s+to\b|allow\b|approve\b|requesting\s+permission|bash\s+command|run\s+(?:this\s+)?command|execute\b|edit(?:\s+file)?|write(?:\s+file)?|read(?:\s+file)?|web\s*fetch|web\s*search|notebook\s+edit|permission(?:\s+required)?|confirm\s+command|proceed\??|want\s+to\s+proceed\??|разрешить|выполнить|запрос\s+разрешения)/i;
+
+function parseNumberedOptions(optionLines) {
+  const parsed = [];
+  for (const raw of optionLines) {
+    const clean = raw.replace(/^[❯›>*•]\s*/, "").trim();
+    const m = clean.match(/^(\d+)[.)]\s+(.+)$/);
+    if (!m) return null;
+    parsed.push({ digit: m[1], label: m[2].trim() });
+  }
+  return parsed.length >= 2 ? parsed : null;
+}
+
+function parseBracketedOptions(optionLines) {
+  const joined = optionLines.join(" ").trim();
+  const brackets = [...joined.matchAll(/\[([^\]]+)\]/g)].map((m) => m[1].trim());
+  if (brackets.length < 2) return null;
+  if (brackets.every((b) => /^(?:y\s*\/\s*n)$/i.test(b))) return null;
+  return brackets;
+}
+
+function buildPermissionSignature(detail, yesLabel, yesKeys, noLabel, noKeys) {
+  const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  return JSON.stringify([
+    "permission",
+    norm(detail),
+    norm(yesLabel),
+    yesKeys,
+    norm(noLabel),
+    noKeys,
+  ]);
+}
+
+/**
+ * Strictly classifies whether `screenText` is a one-time Yes/No permission prompt
+ * (and NOT a free-form question or ambiguous menu). Returns:
+ * `{ kind: "permission" | "question" | "other", yesKeys, noKeys, signature }`.
+ */
+export function classifyPermissionPrompt(screenText) {
+  const entries = parseScreenEntries(screenText, 60);
+  while (entries.length && (entries.at(-1).isDivider || FOOTER_HINT_RE.test(entries.at(-1).text))) entries.pop();
+  if (!entries.length) return { kind: "other", yesKeys: null, noKeys: null, signature: null };
+
+  const lines = entries.filter((e) => !e.isDivider).map((e) => e.text);
+  if (!lines.length) return { kind: "other", yesKeys: null, noKeys: null, signature: null };
+
+  let optEnd = -1;
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 10); i--) {
+    if (OPTION_LINE_RE.test(lines[i])) {
+      optEnd = i;
+      break;
+    }
+  }
+
+  let optStart = -1;
+  if (optEnd !== -1) {
+    optStart = optEnd;
+    while (optStart > 0 && OPTION_LINE_RE.test(lines[optStart - 1])) optStart--;
+  }
+
+  const contextEnd = optStart !== -1 ? optStart : lines.length;
+  const contextLines = lines
+    .slice(Math.max(0, contextEnd - 16), contextEnd)
+    .filter((l) => !FOOTER_HINT_RE.test(l) && !GENERIC_HEADER_RE.test(l));
+
+  const detail = extractPromptSummary(screenText, { lang: "en" });
+  const tailInlineConfirm = /\s*(?:\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\))\s*$/i;
+  const hasInlineConfirm =
+    contextLines.some((l) => tailInlineConfirm.test(l)) ||
+    (optStart !== -1 && optEnd === optStart && tailInlineConfirm.test(lines[optStart]));
+
+  // 1) Inline [y/n] / [y/N] confirmation (e.g. Hermes / shell)
+  if (hasInlineConfirm && (optStart === -1 || optEnd === optStart)) {
+    const yesKeys = ["y", "enter"];
+    const noKeys = ["n", "enter"];
+    return {
+      kind: "permission",
+      yesKeys,
+      noKeys,
+      signature: buildPermissionSignature(detail, "y", yesKeys, "n", noKeys),
+    };
+  }
+
+  if (optStart === -1) {
+    const hasQuestion = contextLines.some((l) => l.endsWith("?") || /^(?:question|вопрос)\s*:/i.test(l));
+    return { kind: hasQuestion ? "question" : "other", yesKeys: null, noKeys: null, signature: null };
+  }
+
+  const optionLines = lines.slice(optStart, optEnd + 1);
+
+  // 2) Numbered menu (Claude Code, Agy, numbered Hermes)
+  const numbered = parseNumberedOptions(optionLines);
+  if (numbered) {
+    if (numbered.some((o) => FREE_QUESTION_OPT_RE.test(o.label))) {
+      return { kind: "question", yesKeys: null, noKeys: null, signature: null };
+    }
+    const yesMatches = numbered.filter((o) => !NEVER_ALWAYS_OPT_RE.test(o.label) && ONE_TIME_YES_OPT_RE.test(o.label));
+    const noMatches = numbered.filter((o) => EXPLICIT_NO_OPT_RE.test(o.label));
+    const hasPermCue =
+      contextLines.some((l) => STRICT_PERMISSION_CUE_RE.test(l)) ||
+      yesMatches.some((o) => /\b(?:allow\s+once|approve\s+once)\b/i.test(o.label));
+
+    if (yesMatches.length === 1 && noMatches.length === 1 && hasPermCue) {
+      const yesOpt = yesMatches[0];
+      const noOpt = noMatches[0];
+      const yesKeys = [yesOpt.digit];
+      const noKeys = [noOpt.digit];
+      return {
+        kind: "permission",
+        yesKeys,
+        noKeys,
+        signature: buildPermissionSignature(detail, yesOpt.label, yesKeys, noOpt.label, noKeys),
+      };
+    }
+    const hasQuestion = contextLines.some((l) => l.endsWith("?") || /^(?:question|вопрос)\s*:/i.test(l));
+    return { kind: hasQuestion ? "question" : "other", yesKeys: null, noKeys: null, signature: null };
+  }
+
+  // 3) Explicitly numbered bracketed choices (e.g. "[1] Allow once [2] Allow always [3] Deny")
+  const bracketed = parseBracketedOptions(optionLines);
+  if (bracketed) {
+    const keyed = bracketed
+      .map((label) => {
+        const m = label.match(/^(\d+)\s*[.):\-]\s*(.+)$/);
+        return m ? { digit: m[1], label: m[2].trim() } : null;
+      })
+      .filter(Boolean);
+    if (keyed.length === bracketed.length) {
+      const yesMatches = keyed.filter((o) => !NEVER_ALWAYS_OPT_RE.test(o.label) && ONE_TIME_YES_OPT_RE.test(o.label));
+      const noMatches = keyed.filter((o) => EXPLICIT_NO_OPT_RE.test(o.label));
+      if (yesMatches.length === 1 && noMatches.length === 1) {
+        const yesKeys = [yesMatches[0].digit];
+        const noKeys = [noMatches[0].digit];
+        return {
+          kind: "permission",
+          yesKeys,
+          noKeys,
+          signature: buildPermissionSignature(detail, yesMatches[0].label, yesKeys, noMatches[0].label, noKeys),
+        };
+      }
+    }
+  }
+
+  return { kind: "question", yesKeys: null, noKeys: null, signature: null };
 }

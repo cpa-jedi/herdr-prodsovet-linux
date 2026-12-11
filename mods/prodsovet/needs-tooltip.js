@@ -40,7 +40,7 @@ export function readTerminalRowsText(address) {
   return lines.join("\n");
 }
 
-async function readScreenViaHc(address, acx, timeoutMs = HC_TIMEOUT_MS) {
+export async function readScreenViaHc(address, acx, timeoutMs = HC_TIMEOUT_MS) {
   let res = null;
   try {
     if (typeof herdr.hc === "function") {

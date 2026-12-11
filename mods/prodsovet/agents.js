@@ -12,6 +12,7 @@ import { ProjectTree } from "./projects.js";
 import { archive } from "./archive.js";
 import { roles } from "./roles.js";
 import { NeedsYouTooltip } from "./needs-tooltip.js";
+import { PermissionActions } from "./permission-actions.js";
 import { userConfig } from "./user-config.js";
 import { agency, accentOf, activitySpinner, googleActivityColor, current, onRail, hovered, glitchy, halftone, typed, px, icon as assetIcon, settled } from "./agency.js";
 import { v_flex, h_flex } from "gpui-base";
@@ -118,6 +119,7 @@ export class Agents {
     if (props()?.sortMenu) return;
     this.folded = new Set();
     this.needsTip = new NeedsYouTooltip();
+    this.permActions = new PermissionActions();
     this.configCx = cx;
     userConfig.attach(cx);
     if (props()?.role === "projects") {
@@ -161,6 +163,7 @@ export class Agents {
   // The archive's journal: the owning copy writes what is still unsaved.
   async close(_cx) {
     this.needsTip?.dispose();
+    this.permActions?.dispose();
     userConfig.detach(this.configCx);
     if (this.projects) {
       roles.detach(this.rolesCx);
@@ -415,6 +418,7 @@ export class Agents {
     setAgentOrder(list.map((a) => a.address));
     this.drawn = !collapsed && list.length > 0;
     this.busy = list.some((a) => a.status !== "idle");
+    if (!collapsed) this.permActions?.syncBlocked(cx, list.filter((a) => a.status === "blocked"), live);
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
@@ -566,22 +570,57 @@ export class Agents {
             .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_size(fontSize("agents.secondary")).text_color(t.dim).child(`\u00b7 ${more}`))))
           .child(h_flex().min_w(0).gap(6).items_center().text_size(fontSize("agents.meta")).text_color(t.dim)
             .when(a.status === "blocked", el => {
+              const cardSince = a.since ?? live.get(a.address)?.status_ms ?? null;
               const badge = div().id(`needs-card-trig-${a.address}`).flex_none().text_color(tint).child(word("blocked"));
-              if (!this.needsTip) return el.child(badge);
-              const key = `card:${a.address}`;
-              return el.child(this.needsTip.wrap(
+              const wrappedBadge = !this.needsTip ? badge : this.needsTip.wrap(
                 t,
                 `needs-card-${a.address}`,
                 badge.on_hover((over, cx) => this.needsTip.onHover(over, cx, {
-                  key,
+                  key: `card:${a.address}`,
                   address: a.address,
                   status: a.status,
-                  since: a.since ?? live.get(a.address)?.status_ms ?? null,
+                  since: cardSince,
                   reportMsg: live.get(a.address)?.report?.msg ?? null,
                   isDragging: () => Boolean(this.projects?.pressed),
                 })),
-                key,
-              ));
+                `card:${a.address}`,
+              );
+              const perm = this.permActions?.getAction(a.address, cardSince);
+              if (!perm) return el.child(wrappedBadge);
+              const sending = this.permActions.isSending(a.address);
+              const btn = (choice, text, tip, color, borderColor, bgColor) => div()
+                .id(`perm-${choice}-${a.address}`)
+                .h(16)
+                .px(5)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius(4))
+                .border_1()
+                .border_color(borderColor)
+                .when(Boolean(bgColor), b => b.bg(bgColor))
+                .font_family(labelFont())
+                .text_size(10)
+                .text_color(color)
+                .tooltip(tip)
+                .when(!sending, b => b.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input ?? color)))
+                .when(sending, b => b.opacity(0.5))
+                .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.dragEnd?.(); })
+                .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.dragEnd?.(); })
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.dragEnd?.();
+                  if (sending) return;
+                  this.permActions?.respond(cx, { address: a.address, since: cardSince, choice });
+                })
+                .child(text);
+              const yesColor = t.accent ?? tint;
+              const yesBorder = t.accent ? t.accent + "90" : t.border;
+              const yesBg = t.accent ? t.accent + "1a" : null;
+              return el.child(wrappedBadge)
+                .child(btn("yes", L("Yes", "Да"), L("Allow once", "Разрешить один раз"), yesColor, yesBorder, yesBg))
+                .child(btn("no", L("No", "Нет"), L("Deny", "Отклонить"), t.muted ?? t.dim, t.border, t.surface ?? null));
             })
             .when(Boolean(this.caption?.get(a.address)), el => el.child(this.caption.get(a.address)))
             .when(a.status == null, el => el.child(div().text_color(t.dim).child(a.program?.shell ? L("TERMINAL", "ТЕРМИНАЛ") : L("STATUS UNKNOWN", "СТАТУС НЕИЗВЕСТЕН"))))

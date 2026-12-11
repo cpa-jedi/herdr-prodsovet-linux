@@ -159,6 +159,24 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Remote machines over SSH can show the loading label briefly while `hc read` runs, or fall back to `report.msg` if the 1.5 s timeout expires.
 - Verified with unit and mocked-host UI tests (`test_prompt_preview.mjs`, `verify.py`) and `herdr-app check`; interactive hover timing in a live Herdr GUI window was not tested in this run.
 
+## Inline "Yes / No" permission buttons on blocked cards
+
+**What it does**
+
+- Adds compact inline `Yes` / `No` (`Да` / `Нет` in Russian, with `Allow once` / `Разрешить один раз` and `Deny` / `Отклонить` tooltips) buttons next to `NEEDS YOU` / `ЖДЁТ ТЕБЯ` on expanded main session cards (`AGENTS`, `PROJECTS`, `SESSIONS`) when the blocked prompt is strictly recognized as a permission request with explicit one-time approval and explicit deny actions.
+- Keeps classification (`(address, since)` keyed, concurrency-capped at 4) strictly in background tasks and RAM — never reading terminal screens synchronously during `render()` and never persisting prompts or classifications to `localStorage`, files, or logs.
+- Never triggers or auto-selects session/always approvals (`always`, `for this session`, `don't ask again`, `allow all`) and hides buttons on free-form questions (`AskUserQuestion`, `Type something`, ambiguous multi-choice menus), sub-agent rows (`subRow`), and collapsed `!` markers.
+- On click, guards against double-clicks in flight, isolates mouse events from card focus and drag-and-drop, verifies the terminal is still `live` and `blocked`, re-reads the screen via `terminalRows` / `hc read` to confirm the prompt signature is unchanged, and only then dispatches the one-time keys with `hc keys` (supporting both local and `<machine>/` remote addresses); aborts with a warning notification if the prompt changed.
+
+**How to enable / configure**
+
+- Enabled automatically for blocked main session cards; no extra settings or hooks are required.
+
+**Limitations**
+
+- Only standard permission prompts with clear one-time digits or `[y/N]` confirmation (Claude Code, Antigravity `agy`, Hermes) show inline buttons; unkeyed button bars or custom prompts remain reachable by focusing the terminal.
+- Verified with unit and mocked-host UI tests (`test_permission_actions.mjs`, `verify.py`) and `herdr-app check`; clicking buttons in a live Herdr GUI window against running agent terminals was not tested in this run.
+
 ## Planned
 
 Future improvements will be added here.
