@@ -18,10 +18,13 @@ const APPROVAL_OPTION_RE =
   /\b(?:allow|approve|proceed|deny|reject|don't ask again|yes|no|разрешить|отклонить)\b|\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\)/i;
 
 const PERMISSION_HEADER_RE =
-  /^(?:do you want to proceed|allow\b|approve\b|bash command|run command|execute\b|edit file|write file|read file|web\s*fetch|permission(?:\s+required)?|confirm command|tool call|разрешить|выполнить)/i;
+  /^(?:do you want to proceed|allow\b|approve\b|requesting permission|bash command|run command|execute\b|edit(?:\s+file)?|write(?:\s+file)?|read(?:\s+file)?|web\s*fetch|web\s*search|notebook\s*edit|permission(?:\s+required)?|confirm command|tool call|разрешить|выполнить|запрос разрешения)/i;
 
 const TOOL_HEADER_ONLY_RE =
-  /^(?:bash command|run command|approve command|execute command|edit file|write file|read file|tool call|command|bash|permission required|do you want to proceed\??|want to proceed\??|proceed\??):?$/i;
+  /^(?:bash command|run command|approve command|execute command|execute tool|requesting permission(?:\s+for)?|edit(?:\s+file)?|write(?:\s+file)?|read(?:\s+file)?|web\s*fetch|web\s*search|notebook\s*edit|tool call|command|bash|permission required|confirmation|do you want to proceed\??|want to proceed\??|proceed\??|запрос разрешения|выполнить команду|команда|хотите продолжить\??):?$/i;
+
+const NOTE_OR_WARNING_RE =
+  /^(?:reason\s*:|warning\s*:|note\s*:|⚠|a\s+variable\s+in\s+this\s+command|\(permissions\.|причина\s*:|предупреждение\s*:)/i;
 
 const GENERIC_HEADER_RE =
   /^(?:options|choose|select an option|pick one|варианты):?$/i;
@@ -122,7 +125,7 @@ export function extractPromptSummary(screenText, { lang = "ru" } = {}) {
 
   const contextEnd = optStart !== -1 ? optStart : lines.length;
   const contextLines = lines
-    .slice(Math.max(0, contextEnd - 8), contextEnd)
+    .slice(Math.max(0, contextEnd - 16), contextEnd)
     .filter((l) => !FOOTER_HINT_RE.test(l) && !GENERIC_HEADER_RE.test(l));
 
   if (!contextLines.length) {
@@ -137,14 +140,17 @@ export function extractPromptSummary(screenText, { lang = "ru" } = {}) {
     contextLines.some((l) => PERMISSION_HEADER_RE.test(l));
 
   if (isApproval) {
-    // If a tool header (e.g. "Bash command", "Approve command:") appears above the detail,
-    // discard lines prior to it so assistant prose doesn't leak into the preview.
+    // If a tool header (e.g. "Bash command", "Requesting permission for:", "Approve command:")
+    // appears above the detail, keep lines after it in forward order so the command comes first
+    // and any description/warning/Reason follows if space remains within maxChars.
     let startIdx = 0;
+    let hasToolHeader = false;
     for (let i = contextLines.length - 1; i >= 0; i--) {
       if (TOOL_HEADER_ONLY_RE.test(contextLines[i]) && i < contextLines.length - 1) {
         const after = contextLines.slice(i + 1).some((l) => !TOOL_HEADER_ONLY_RE.test(l));
         if (after) {
           startIdx = i + 1;
+          hasToolHeader = true;
           break;
         }
       }
@@ -155,7 +161,16 @@ export function extractPromptSummary(screenText, { lang = "ru" } = {}) {
       .filter((l) => l && !TOOL_HEADER_ONLY_RE.test(l));
 
     let detail;
-    if (useful.length) {
+    if (hasToolHeader && useful.length) {
+      const noteIdx = useful.findIndex((l, idx) => idx > 0 && NOTE_OR_WARNING_RE.test(l));
+      if (noteIdx > 0) {
+        const cmdPart = useful.slice(0, noteIdx).join(" — ");
+        const notePart = useful.slice(noteIdx).join(" ");
+        detail = `${cmdPart} — ${notePart}`;
+      } else {
+        detail = useful.join(" — ");
+      }
+    } else if (useful.length) {
       const explicitPerm = [...useful].reverse().find((l) => /^(?:allow|approve|разрешить)\b/i.test(l));
       detail = explicitPerm ?? useful.slice(-2).join(" — ");
     } else {

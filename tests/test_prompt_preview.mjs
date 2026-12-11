@@ -114,6 +114,47 @@ await test('extracts Hermes approval and question prompts', () => {
   );
 });
 
+await test('puts command first before description/warning in Claude Code and Agy permission prompts', () => {
+  const claudeWithWarning = [
+    '│ Bash command                                                        │',
+    '│                                                                     │',
+    '│   ls -la "$TARGET_DIR"                                              │',
+    '│   List target directory contents                                    │',
+    '│                                                                     │',
+    "│ A variable in this command can't be checked before it runs;         │",
+    '│ under the read block (permissions.blockReadsOutsideWorkingDirectories) │',
+    '│ a command and the shell parser cannot analyze the target paths.     │',
+    '│                                                                     │',
+    '│ Do you want to proceed?                                             │',
+    '│ ❯ 1. Yes                                                            │',
+    '│   2. Yes, and don\'t ask again                                       │',
+    '│   3. No                                                             │',
+  ].join('\n');
+
+  const shortPreview = P.formatPromptPreview(claudeWithWarning, { lang: 'en', maxChars: 70 });
+  assert.match(shortPreview, /^Allow: ls -la "\$TARGET_DIR"/);
+  assert.doesNotMatch(shortPreview, /blockReadsOutsideWorkingDirectories/);
+
+  const fullPreview = P.formatPromptPreview(claudeWithWarning, { lang: 'ru', maxChars: 240 });
+  assert.match(fullPreview, /^Разрешить: ls -la "\$TARGET_DIR" — List target directory contents — A variable in this command/);
+
+  const agyReqPerm = [
+    'Requesting permission for:',
+    '  git rebase origin/main',
+    'Reason: Replay local feature commits onto latest main',
+    'Allow once',
+    'Deny',
+  ].join('\n');
+  assert.equal(
+    P.formatPromptPreview(agyReqPerm, { lang: 'en', maxChars: 45 }),
+    'Allow: git rebase origin/main — Reason: Repl…',
+  );
+  assert.equal(
+    P.formatPromptPreview(agyReqPerm, { lang: 'ru', maxChars: 160 }),
+    'Разрешить: git rebase origin/main — Reason: Replay local feature commits onto latest main',
+  );
+});
+
 await test('generic fallback, empty screen fallback, secret masking, and ellipsis truncation', () => {
   const generic = ['Compiling crate core...', 'Waiting for user input in /work/app/src/main.js'].join('\n');
   assert.equal(P.formatPromptPreview(generic, { lang: 'ru', maxChars: 160 }), generic);
@@ -304,6 +345,7 @@ const agentsMod = await load(path.join(root, 'mods/prodsovet/agents.js'));
 await agentsMod.evaluate();
 
 const { parseUserConfig, DEFAULT_USER_CONFIG, userConfig } = configMod.namespace;
+const { readTerminalRowsText } = tooltipMod.namespace;
 const { Agents } = agentsMod.namespace;
 
 const pendingTasks = [];
@@ -374,6 +416,28 @@ function collectText(node) {
 const configPath = path.join(temp, 'data/prodsovet/config.json');
 
 try {
+  await test('readTerminalRowsText reconstructs empty space cells, wide Cyrillic/emoji/CJK graphemes, and wrapped lines', () => {
+    const toCells = (chars) => chars.map((ch) => (ch === '' ? { text: '', wide: false } : { text: ch, wide: [...ch].some((c) => c.codePointAt(0) > 0x2e7f) }));
+    rowsByAddr.set('wide-test', [
+      {
+        cells: toCells(['A', '', 'v', 'a', 'r', 'i', 'a', 'b', 'l', 'e', '']),
+        wrapped: true,
+      },
+      {
+        cells: [
+          ...toCells(['п', 'р', 'о', 'в', 'е', 'р', 'к', 'а', '', '🚀']),
+          { text: '', spacer: true },
+          ...toCells(['', '中', '文', '', '', '']),
+        ],
+        wrapped: false,
+      },
+    ]);
+
+    const text = readTerminalRowsText('wide-test');
+    assert.equal(text, 'A variable проверка 🚀 中文');
+    assert.doesNotMatch(text, /Avariable/);
+  });
+
   await test('userConfig parses defaults, invalid JSON, out-of-range bounds, and throttles 2s reload without writing', async () => {
     const plain = (x) => JSON.parse(JSON.stringify(x));
     assert.deepEqual(plain(parseUserConfig(null)), plain(DEFAULT_USER_CONFIG));
