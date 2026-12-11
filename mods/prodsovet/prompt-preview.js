@@ -5,11 +5,13 @@
 const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_OTHER_RE = /\x1b[@-Z\\-_]/g;
-const BOX_EDGE_RE = /^[│┃┆┇║\s]+|[│┃┆┇║\s]+$/g;
-const DIVIDER_ONLY_RE = /^[\s─━═\-_=·•*╭╮╰╯┌┐└┘├┤┬┴┼│┃┆┇║]+$/;
+const BOX_EDGE_CHARS = "│┃┆┇┊┋╎╏▏║";
+const BOX_EDGE_RE = new RegExp(`^[${BOX_EDGE_CHARS}\\s]+|[${BOX_EDGE_CHARS}\\s]+$`, "g");
+const DIVIDER_ONLY_RE = /^[\s─━╌╍┄┅┈┉\-–—_=·•.╭╮╰╯┌┐└┘├┤┬┴┼│┃┆┇┊┋╎╏▏║*]+$/;
+const SECTION_DIVIDER_RE = /^(?=.*[─━╌╍┄┅┈┉\-–—·.]{4,})[\s─━╌╍┄┅┈┉\-–—·.]+$/;
 
 const FOOTER_HINT_RE =
-  /^(?:esc\s+to\s+cancel|enter\s+to\s+(?:confirm|select)|tab\s+to\s+amend|shift\+tab|use\s+arrow|↑\/↓|press\s+enter|\?\s+for\s+shortcuts|type\s+your\s+answer|accept\s+edits|bypass\s+permissions|ctrl\+[a-z])/i;
+  /^(?:esc\s+to\s+cancel|enter\s+to\s+(?:confirm|select)|tab\s+to\s+amend|shift\+tab|use\s+arrow|↑\/↓|[↑↓]\s*\d+\s+more\s+lines?\b|press\s+enter|\?\s+for\s+shortcuts|type\s+your\s+answer|accept\s+edits|bypass\s+permissions|ctrl\+[a-z])/i;
 
 const OPTION_LINE_RE =
   /^(?:[❯›>*•]\s*)?(?:\d+[.)]\s+|\[(?:allow(?:\s+once|\s+always)?|deny|yes|no|y\/n)\]|(?:allow\s+once|allow\s+always|allow\s+for\s+session|yes,\s+and\s+don't\s+ask|yes|no|deny|reject|cancel|type\s+something)\b|\[\s*y\s*\/\s*n\s*\]|\(\s*y\s*\/\s*n\s*\))/i;
@@ -39,15 +41,28 @@ export function stripAnsi(text) {
     .replace(ANSI_OTHER_RE, "");
 }
 
-export function cleanScreenLines(screenText, tailLimit = 35) {
+function parseScreenEntries(screenText, tailLimit = 50) {
   const rawLines = stripAnsi(screenText).split("\n");
-  const cleaned = [];
+  const entries = [];
   for (const raw of rawLines) {
+    const trimmedRaw = raw.trim();
+    if (!trimmedRaw) continue;
+    if (SECTION_DIVIDER_RE.test(trimmedRaw)) {
+      entries.push({ text: "", isDivider: true });
+      continue;
+    }
     const line = raw.replace(BOX_EDGE_RE, "").replace(/\s+/g, " ").trim();
     if (!line || DIVIDER_ONLY_RE.test(line) || SHELL_PROMPT_ONLY_RE.test(line)) continue;
-    cleaned.push(line);
+    entries.push({ text: line, isDivider: false });
   }
-  return cleaned.slice(-tailLimit);
+  return entries.slice(-tailLimit);
+}
+
+export function cleanScreenLines(screenText, tailLimit = 35) {
+  return parseScreenEntries(screenText, tailLimit * 2)
+    .filter((e) => !e.isDivider)
+    .map((e) => e.text)
+    .slice(-tailLimit);
 }
 
 export function maskSecrets(text) {
@@ -103,8 +118,11 @@ function stripOptionDecor(line) {
 }
 
 export function extractPromptSummary(screenText, { lang = "ru" } = {}) {
-  const lines = cleanScreenLines(screenText);
-  while (lines.length && FOOTER_HINT_RE.test(lines.at(-1))) lines.pop();
+  const entries = parseScreenEntries(screenText, 60);
+  while (entries.length && (entries.at(-1).isDivider || FOOTER_HINT_RE.test(entries.at(-1).text))) entries.pop();
+  if (!entries.length) return "";
+
+  const lines = entries.filter((e) => !e.isDivider).map((e) => e.text);
   if (!lines.length) return "";
 
   let optEnd = -1;
@@ -123,12 +141,30 @@ export function extractPromptSummary(screenText, { lang = "ru" } = {}) {
     optionsText = lines.slice(optStart, optEnd + 1).join(" ");
   }
 
-  const contextEnd = optStart !== -1 ? optStart : lines.length;
-  const contextLines = lines
-    .slice(Math.max(0, contextEnd - 16), contextEnd)
-    .filter((l) => !FOOTER_HINT_RE.test(l) && !GENERIC_HEADER_RE.test(l));
+  const firstOptionLine = optStart !== -1 ? lines[optStart] : null;
+  let entryContextEnd = entries.length;
+  if (optStart !== -1) {
+    let seenNonDiv = 0;
+    for (let i = 0; i < entries.length; i++) {
+      if (!entries[i].isDivider) {
+        if (seenNonDiv === optStart) {
+          entryContextEnd = i;
+          break;
+        }
+        seenNonDiv++;
+      }
+    }
+  }
+
+  const rawContextEntries = entries
+    .slice(Math.max(0, entryContextEnd - 28), entryContextEnd)
+    .filter((e) => e.isDivider || (!FOOTER_HINT_RE.test(e.text) && !GENERIC_HEADER_RE.test(e.text)));
+  const contextLines = rawContextEntries.filter((e) => !e.isDivider).map((e) => e.text).slice(-16);
 
   if (!contextLines.length) {
+    if (firstOptionLine && OPTION_LINE_RE.test(firstOptionLine)) {
+      return lines.slice(-2).map(stripOptionDecor).filter(Boolean).join(" · ");
+    }
     return lines.slice(-2).map(stripOptionDecor).filter(Boolean).join(" · ");
   }
 
@@ -140,9 +176,52 @@ export function extractPromptSummary(screenText, { lang = "ru" } = {}) {
     contextLines.some((l) => PERMISSION_HEADER_RE.test(l));
 
   if (isApproval) {
-    // If a tool header (e.g. "Bash command", "Requesting permission for:", "Approve command:")
-    // appears above the detail, keep lines after it in forward order so the command comes first
-    // and any description/warning/Reason follows if space remains within maxChars.
+    const prefix = lang === "ru" ? "Разрешить" : "Allow";
+    const hasDividers = rawContextEntries.some((e) => e.isDivider);
+
+    // New Claude Code sectioned prompt (header/description, ╌╌╌╌, command lines, ╌╌╌╌, warning lines).
+    if (hasDividers) {
+      let headerEntryIdx = -1;
+      for (let i = rawContextEntries.length - 1; i >= 0; i--) {
+        const e = rawContextEntries[i];
+        if (!e.isDivider && TOOL_HEADER_ONLY_RE.test(e.text) && i < rawContextEntries.length - 1) {
+          const hasUsefulAfter = rawContextEntries.slice(i + 1).some((x) => !x.isDivider && !TOOL_HEADER_ONLY_RE.test(x.text));
+          if (hasUsefulAfter) {
+            headerEntryIdx = i;
+            break;
+          }
+        }
+      }
+      const scoped = headerEntryIdx >= 0 ? rawContextEntries.slice(headerEntryIdx + 1) : rawContextEntries;
+      const sections = [];
+      let cur = [];
+      for (const e of scoped) {
+        if (e.isDivider) {
+          if (cur.length) {
+            sections.push(cur);
+            cur = [];
+          }
+        } else {
+          const t = e.text.replace(tailInlineConfirm, "").replace(/^(?:command|команда)\s*:\s*/i, "").trim();
+          if (t && !TOOL_HEADER_ONLY_RE.test(t)) cur.push(t);
+        }
+      }
+      if (cur.length) sections.push(cur);
+
+      if (sections.length >= 2) {
+        const joined = sections.map((sec) => sec.join(" "));
+        const detail = joined.join(" — ");
+        if (/^(?:allow|разрешить)\b/i.test(detail)) return detail;
+        return `${prefix}: ${detail}`;
+      }
+      if (sections.length === 1) {
+        const detail = sections[0].join(" ");
+        if (/^(?:allow|разрешить)\b/i.test(detail)) return detail;
+        return `${prefix}: ${detail}`;
+      }
+    }
+
+    // Standard (non-sectioned) prompt layout
     let startIdx = 0;
     let hasToolHeader = false;
     for (let i = contextLines.length - 1; i >= 0; i--) {
@@ -176,7 +255,6 @@ export function extractPromptSummary(screenText, { lang = "ru" } = {}) {
     } else {
       detail = contextLines.at(-1).replace(tailInlineConfirm, "").trim();
     }
-    const prefix = lang === "ru" ? "Разрешить" : "Allow";
     if (/^(?:allow|разрешить)\b/i.test(detail)) return detail;
     return `${prefix}: ${detail}`;
   }

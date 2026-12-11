@@ -17,7 +17,7 @@ export function readTerminalRowsText(address) {
   const head = herdr.terminalRows(address, 0, 1);
   if (!head || typeof head.total !== "number") return null;
   if (head.total <= 0) return "";
-  const count = Math.min(40, head.total);
+  const count = Math.min(60, head.total);
   const from = Math.max(0, head.total - count);
   const slice = from === 0 && count === 1 ? head : herdr.terminalRows(address, from, count);
   if (!slice || !Array.isArray(slice.rows)) return null;
