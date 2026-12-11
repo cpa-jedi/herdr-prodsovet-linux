@@ -71,7 +71,7 @@ const cache=new Map();
 function synth(name,exports){const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const[k,v]of Object.entries(exports))this.setExport(k,v)},{context:ctx,identifier:name});cache.set(name,m);}
 synth('herdr',host);
 synth('gpui-kit',{View:class {},div:()=>element(),svg:p=>element('svg').path(p),image:p=>element('image').path(p)});
-synth('gpui-base',{v_flex:()=>element('v'),h_flex:()=>element('h'),ScrollHandle:{new:()=>({scroll_to_item(){}})},InputState:{new:({value})=>({text:value,events:{},value(){return this.text;},set_value(v){this.text=v;},on(name,fn){this.events[name]=fn;},focus(){}})},Input:{new:()=>element('input')}});
+synth('gpui-base',{v_flex:()=>element('v'),h_flex:()=>element('h'),Popup:{new:(id,trigger)=>{const el=element('popup').id(id);if(trigger)el.child(trigger);return el;}},ScrollHandle:{new:()=>({scroll_to_item(){}})},InputState:{new:({value})=>({text:value,events:{},value(){return this.text;},set_value(v){this.text=v;},on(name,fn){this.events[name]=fn;},focus(){}})},Input:{new:()=>element('input')}});
 async function load(name){if(cache.has(name))return cache.get(name);const m=new vm.SourceTextModule(fs.readFileSync(name,'utf8'),{context:ctx,identifier:name});cache.set(name,m);await m.link((s,ref)=>load(s.startsWith('.')?path.resolve(path.dirname(ref.identifier),s):s));return m;}
 const model=await load(path.join(root,'mods/prodsovet/project-model.js'));await model.evaluate();
 const {inspectCheckout,projectGroups,pathKey}=model.namespace;
