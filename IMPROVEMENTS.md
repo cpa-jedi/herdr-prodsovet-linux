@@ -116,6 +116,23 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Project overrides apply to local folders only; `HOME` (`~`) and remote machines use defaults only (remote cards show a neutral non-editable badge).
 - Verified with unit and mocked-host UI tests (`test_roles.mjs`, `test_projects.mjs`, `verify.py`); live Herdr window clicks, live agent re-reads, remote machines, macOS, and Windows were not tested live here.
 
+## Clickable waiting indicator in the status bar
+
+**What it does**
+
+- Turns the `! WAITING N` / `! ЖДУТ N` badge in the `prodsovet` status bar into a clickable button with a localized tooltip (`Go to waiting session` / `Перейти к ждущей сессии`).
+- Counts and cycles over all blocked sessions seen by `SESSIONS`: pane-owning agents (`status === "blocked"`) and live pane-less descendant sub-agents (`status === "blocked"` or `"error"`), without duplicating kept sub-agents.
+- Orders sessions oldest-waiting first (`since` ascending, falling back to `status_ms`, with `null` at the end, then by name and address) and jumps using `agent.focus` (across spaces, settled tabs, sub-agents, and remote machines). Each click re-reads live state and advances round-robin after the currently focused waiting session (or after the last visited one, or to the first item).
+
+**How to enable / configure**
+
+- Enabled by default whenever the `prodsovet` status bar (`role: "status"`) is shown (including `PA-Advanced` and `PA-Light`); no extra settings are needed.
+
+**Limitations**
+
+- Remote agents on older cores that omit `since` sort after timed sessions by name and address; offline/unavailable remote machines cannot be focused while disconnected.
+- Verified with unit and mocked-host UI tests (`test_waiting.mjs`, `verify.py`) and `herdr-app check`; interactive clicks in a live Herdr GUI window were not tested in this run.
+
 ## Planned
 
 Future improvements will be added here.
