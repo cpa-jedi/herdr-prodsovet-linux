@@ -41,10 +41,7 @@ export function artPath(programKey, status) {
   const st = ["working", "blocked", "done", "idle"].includes(status) ? status : "idle";
   return `mods/prodsovet/art/creatures/${artKind(programKey)}-${st}.png`;
 }
-// A finished flask drains once. Loop the other strips on their usual clock.
-export function artFrame(programKey, status, tick, doneAgeMs = Infinity) {
-  if (status === "done" && artKind(programKey) === "antigravity") {
-    return Math.max(0, Math.min(ART_FRAMES - 1, Math.floor(doneAgeMs / 100)));
-  }
-  return tick % ART_FRAMES;
+// Step every sprite strip continuously across all 16 frames.
+export function artFrame(_programKey, _status, tick) {
+  return ((tick % ART_FRAMES) + ART_FRAMES) % ART_FRAMES;
 }

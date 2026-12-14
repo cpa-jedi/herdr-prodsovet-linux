@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Pixel-art mascots for Agy and Hermes (2026-12-14)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 14 Node suites passed (`53` project-tree tests in `tests/test_projects.mjs`, including `a finished Antigravity mascot loops continuously on the sprite clock`).
+- Verified `mods/prodsovet/art/creatures/antigravity-{working,blocked,done,idle}.png` and `hermes-{working,blocked,done,idle}.png` (`2048×128 RGBA`, `16` frames × `128×128`), `licenses/AgyPet-MIT.txt`, updated `NOTICE` attribution, `creatures.js` (`artFrame`), and `agents.js` removal of one-shot `flaskDoneSince`.
+- `herdr-app check` passed on `mods/prodsovet`.
+- Not checked live in this worktree step: visual appearance inside an installed Herdr GUI window (assessed in Part 3 after merge and install).
+
 ## Unreleased: Permission Yes/No quick actions (2026-12-11)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

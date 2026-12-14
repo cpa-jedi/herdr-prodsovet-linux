@@ -308,27 +308,24 @@ try {
      state.delete(key);[sp,ps,ts,ag]=saved;tree=owner.render(cx);
    }
  });
- await test('a finished Antigravity flask drains once, holds its last frame and resets next turn',()=>{
+ await test('a finished Antigravity mascot loops continuously on the sprite clock',()=>{
    const agent=ag.find(a=>a.address==='a1');
    const {program,status}=agent;
-   let now=Date.now();
+   const savedTick=owner.tick;
    const frame=()=>{
      const row=byId(owner.render(cx),'ag-a1');
      const sprite=nodes(row).find(n=>n.attrs.path?.endsWith('antigravity-done.png'));
      return Math.abs(sprite.attrs.left)/44;
    };
    try {
-     ctx.Date=class extends Date { static now(){return now;} };
      agent.program={...program,key:'agy'};
      agent.status='done';
-     assert.equal(frame(),0);
-     now+=500;assert.equal(frame(),5);
-     now+=1100;assert.equal(frame(),15);
-     now+=4800;assert.equal(frame(),15);
-     agent.status='working';owner.render(cx);
-     agent.status='done';assert.equal(frame(),0);
+     const f0=frame();
+     owner.tick=savedTick+1;assert.equal(frame(),(f0+1)%16);
+     owner.tick=savedTick+15;assert.equal(frame(),(f0+15)%16);
+     owner.tick=savedTick+16;assert.equal(frame(),f0);
    } finally {
-     ctx.Date=Date;Object.assign(agent,{program,status});tree=owner.render(cx);
+     owner.tick=savedTick;Object.assign(agent,{program,status});tree=owner.render(cx);
    }
  });
  await test('a sub-agent row offers detach, send back and a guarded stop',()=>{

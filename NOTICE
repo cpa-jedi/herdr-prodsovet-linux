@@ -25,13 +25,21 @@ No Rust runtime, gpui-kit runtime, terminal engine or fonts are redistributed.
 mods/my-files/{file,folder,chevron-down,chevron-right}.svg:
 Lucide/Feather icons distributed with Herdr. See licenses/Lucide.txt.
 
+mods/prodsovet/art/creatures/antigravity-*.png:
+Pixel-art Antigravity arch mascot derived from AgyPet ("Classic Official" skin,
+https://github.com/yvs1n/agypet), MIT License, Copyright (c) 2026 Yassin Ragab.
+See licenses/AgyPet-MIT.txt. Its palette and silhouette follow the Google
+Antigravity logo; Antigravity and Google are trademarks of Google LLC, and this
+project is not affiliated with or endorsed by Google. Animated into 16-frame
+pixel strips synchronized with the workspace mascot rhythm.
+
 mods/prodsovet/art/creatures/hermes-*.png:
-Original animated SVG adaptation of Nous Research's Nous girl character.
+Original 32x32 pixel-art bust adaptation of Nous Research's Nous Girl character.
 Reference: NousResearch/hermes-agent, commit
 372066215261fa53ea94d30cf112089155830819,
 apps/desktop/public/nous-girl.png. See licenses/NousResearch-MIT.txt.
-The proportions, full-body rig and animation are modifications for this project.
-This is an unofficial adaptation, not an official Nous Research animation.
+All pixel geometry and 16-frame animations are original work for this project,
+not an official Nous Research asset.
 
 The custom Gemini artwork, generic robot, layout preview and external-editor badges
 are licensed under Apache-2.0 to the extent of contributors' rights. Gemini
