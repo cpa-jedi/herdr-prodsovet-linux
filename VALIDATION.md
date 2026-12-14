@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Reviewer role, delegated approvals, and cleanup rule (2026-12-14)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 15 Node suites passed, including `tests/test_roles.mjs` (18 tests: `reviewer` 5-state cycle/parse/legacy compatibility, delegated approval policy, reviewer role rules, cleanup section) and `tests/test_projects.mjs` (55 tests: `SESSIONS` 5-state `РЕВ` badge cycle and `OPEN PROJECT` `Reviewer` selection).
+- `herdr-app check` passed on `mods/prodsovet`.
+- Rendered `renderRulesMarkdown()` verified free of personal names, `/home/...` paths in rule bodies, and agent product names.
+- Not checked live in this worktree step: `roles-rules.md` regeneration inside an installed Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Smooth project tab drag (2026-12-14)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

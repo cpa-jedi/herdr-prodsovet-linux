@@ -327,7 +327,7 @@ export class ProjectTree {
         const readyRoles = roles.loaded && !roles.disabled && !roles.readOnly;
         const res = (!remote && roles.loaded) ? roles.resolve(agentType, proj.projectKey) : { role: null, source: "none", projectState: undefined };
         const active = readyRoles && proj.status === "ready" && Boolean(proj.projectKey);
-        const label = remote ? "—" : res.role === "orchestrator" ? L("ORC", "ОРК") : res.role === "helper" ? L("HLP", "ПОМ") : "—";
+        const label = remote ? "—" : res.role === "orchestrator" ? L("ORC", "ОРК") : res.role === "helper" ? L("HLP", "ПОМ") : res.role === "reviewer" ? L("REV", "РЕВ") : "—";
         const roleText = remote
           ? L("Remote machine", "Удалённая машина")
           : !roles.loaded && !roles.disabled
@@ -336,7 +336,9 @@ export class ProjectTree {
               ? L("Orchestrator", "Оркестратор")
               : res.role === "helper"
                 ? L("Helper", "Помощник")
-                : L("No role assigned", "Роль не назначена");
+                : res.role === "reviewer"
+                  ? L("Reviewer", "Ревьюер")
+                  : L("No role assigned", "Роль не назначена");
         const sourceText = remote
           ? L("roles are local only", "роли только локально")
           : !roles.loaded && !roles.disabled
@@ -359,9 +361,9 @@ export class ProjectTree {
           active ? L("Click to change role for this project", "Клик — сменить роль для этого проекта") : null,
         ].filter(Boolean).join("\n");
         const badFile = roles.error === "corrupt" || roles.error === "newer";
-        const borderColor = badFile ? t.blocked : res.role === "orchestrator" ? t.accent + "90" : t.border;
-        const bgColor = res.role === "orchestrator" ? t.accent + "1a" : res.role === "helper" ? t.surface : null;
-        const textColor = badFile ? t.blocked : res.role === "orchestrator" ? t.foreground : res.role === "helper" ? t.muted : t.dim;
+        const borderColor = badFile ? t.blocked : res.role === "orchestrator" ? t.accent + "90" : res.role === "reviewer" ? (t.done ?? t.accent) + "80" : t.border;
+        const bgColor = res.role === "orchestrator" ? t.accent + "1a" : res.role === "reviewer" ? (t.done ?? t.accent) + "18" : res.role === "helper" ? t.surface : null;
+        const textColor = badFile ? t.blocked : (res.role === "orchestrator" || res.role === "reviewer") ? t.foreground : res.role === "helper" ? t.muted : t.dim;
         owner.roleBadge.set(a.address, div().id(`role-${a.address}`).h(18).px(5).flex_none().flex().items_center().justify_center()
           .rounded(radius(4)).border_1().border_color(borderColor).when(Boolean(bgColor), el => el.bg(bgColor))
           .font_family(mono()).text_size(9).text_color(textColor).tooltip(tip)

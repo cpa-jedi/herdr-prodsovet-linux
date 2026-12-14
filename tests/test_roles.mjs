@@ -24,7 +24,7 @@ const git = (cwd, ...args) => {
 try {
   // ── Pure model tests ──
 
-  await test('three project key states, defaults inheritance, and 4-step click cycle', () => {
+  await test('three project key states, defaults inheritance, and 5-step click cycle (including reviewer)', () => {
     let data = M.emptyRoles();
     data = M.applyOperations(data, [
       { scope: 'default', agentType: 'claude', value: 'helper' },
@@ -38,7 +38,7 @@ try {
     assert.equal(res.projectState, undefined);
     assert.equal(res.defaultRole, 'helper');
 
-    // Click cycle: undefined -> orchestrator -> helper -> null -> undefined
+    // Click cycle: undefined -> orchestrator -> helper -> reviewer -> null -> undefined
     let s = M.nextProjectState(res.projectState);
     assert.equal(s, 'orchestrator');
     data = M.applyOperations(data, [{ scope: 'project', projectKey: proj, agentType: 'claude', value: s }]);
@@ -55,7 +55,19 @@ try {
     assert.equal(res.source, 'project');
     assert.equal(res.projectState, 'helper');
 
-    // 3) Explicit null stops inheritance from default ("helper")
+    // 3) reviewer role parses, serializes, and resolves explicitly
+    s = M.nextProjectState(res.projectState);
+    assert.equal(s, 'reviewer');
+    data = M.applyOperations(data, [{ scope: 'project', projectKey: proj, agentType: 'claude', value: s }]);
+    res = M.resolveRole(data, 'claude', proj);
+    assert.equal(res.role, 'reviewer');
+    assert.equal(res.source, 'project');
+    assert.equal(res.projectState, 'reviewer');
+    const parsedRev = M.parseRoles(M.serializeRoles(data));
+    assert.equal(parsedRev.status, 'ok');
+    assert.equal(parsedRev.data.projects[proj].claude, 'reviewer');
+
+    // 4) Explicit null stops inheritance from default ("helper")
     s = M.nextProjectState(res.projectState);
     assert.equal(s, null);
     data = M.applyOperations(data, [{ scope: 'project', projectKey: proj, agentType: 'claude', value: s }]);
@@ -70,7 +82,7 @@ try {
     assert.equal(parsed.status, 'ok');
     assert.equal(parsed.data.projects[proj].claude, null);
 
-    // 4) Back to undefined (inherit default) removes project entry when empty
+    // 5) Back to undefined (inherit default) removes project entry when empty
     s = M.nextProjectState(res.projectState);
     assert.equal(s, undefined);
     data = M.applyOperations(data, [{ scope: 'project', projectKey: proj, agentType: 'claude', value: s }]);
@@ -79,6 +91,16 @@ try {
     assert.equal(res.role, 'helper');
     assert.equal(res.source, 'default');
     assert.equal(res.projectState, undefined);
+
+    // Legacy roles.json (only orchestrator/helper/null) still parses and resolves identically
+    const legacy = M.parseRoles(JSON.stringify({
+      version: 1,
+      defaults: { claude: 'orchestrator' },
+      projects: { '/work/old': { claude: 'helper', agy: null } },
+    }));
+    assert.equal(legacy.status, 'ok');
+    assert.equal(M.resolveRole(legacy.data, 'claude', '/work/old').role, 'helper');
+    assert.equal(M.resolveRole(legacy.data, 'agy', '/work/old').role, null);
   });
 
   await test('deleting default removes key and leaves projects unassigned unless overridden', () => {
@@ -207,7 +229,7 @@ try {
     assert.equal(M.projectKey({ cwd: 'rel/app', home: '/home/dev', meta: { kind: 'folder', cwd: 'rel/app' } }), null);
   });
 
-  await test('roles-rules.md includes required reread sentence, HOME-after-Git, Git error vs non-Git, unconditional helper, and stays compact', () => {
+  await test('roles-rules.md includes reviewer role, delegated approvals, cleanup section, and drops old approval ban', () => {
     const md = M.renderRulesMarkdown({ dataDir: '/tmp/custom-herdr/data/prodsovet' });
     assert.ok(md.includes('перечитай roles.json и этот файл перед каждой новой задачей'));
     assert.ok(md.includes('/tmp/custom-herdr/data/prodsovet/roles.json'));
@@ -221,6 +243,18 @@ try {
     assert.ok(md.includes('--is-bare-repository'));
     assert.ok(md.includes('Не делает `git push` и не запускает других агентов.'));
     assert.ok(!md.includes('без явного задания'));
+    assert.ok(!md.includes('одобряет только пользователь'));
+    assert.ok(md.includes('Одобряет рутинные запросы разрешений у помощников и ревьюеров сам'));
+    assert.ok(md.includes('Спрашивает пользователя'));
+    assert.ok(md.includes('### Ревьюер (`reviewer`)'));
+    assert.ok(md.includes('`PASS` или `FAIL`'));
+    assert.ok(md.includes('## Уборка после задачи'));
+    assert.ok(md.includes('**Удалить**'));
+    assert.ok(md.includes('**Сохранить**'));
+    assert.ok(md.includes('**Спросить пользователя**'));
+    const rulesPart = md.slice(md.indexOf('## Правила ролей'));
+    assert.ok(!rulesPart.includes('/home/'));
+    assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini|${'il' + 'ya'}|${'dan' + 'iel'})`, 'i').test(rulesPart));
     assert.ok(M.byteLength(md) < 16384);
   });
 

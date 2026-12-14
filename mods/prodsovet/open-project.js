@@ -229,11 +229,13 @@ export default class OpenProject extends View {
       ? L("Orchestrator", "Оркестратор")
       : defRole === "helper"
         ? L("Helper", "Помощник")
-        : null;
+        : defRole === "reviewer"
+          ? L("Reviewer", "Ревьюер")
+          : null;
     const roleBtn = (val, label) => {
       const on = selected === val;
-      const activeColor = val === "orchestrator" ? color : t.foreground;
-      return div().id(`open-project-role-${type}-${val}`).h(24).px(8).flex_none().flex().items_center().rounded(radius(4))
+      const activeColor = val === "orchestrator" ? color : val === "reviewer" ? (t.done ?? color) : t.foreground;
+      return div().id(`open-project-role-${type}-${val}`).h(24).px(7).flex_none().flex().items_center().rounded(radius(4))
         .border_1().border_color(on ? activeColor + "90" : t.border).bg(on ? activeColor + "1c" : t.background)
         .text_size(11).text_color(on ? t.foreground : t.muted)
         .when(on, el => el.font_weight(appearance().weights.semibold))
@@ -250,6 +252,7 @@ export default class OpenProject extends View {
       .child(h_flex().flex_none().gap(4).items_center()
         .child(roleBtn("orchestrator", L("Orchestrator", "Оркестратор")))
         .child(roleBtn("helper", L("Helper", "Помощник")))
+        .child(roleBtn("reviewer", L("Reviewer", "Ревьюер")))
         .child(roleBtn("none", L("Unassigned", "Не назначена"))))
       .child(h_flex().id(`open-project-role-${type}-default`).h(24).px(7).gap(5).flex_none().items_center().rounded(radius(4))
         .border_1().border_color(asDefault ? t.foreground + "70" : t.border).bg(asDefault ? t.foreground + "14" : t.background)
