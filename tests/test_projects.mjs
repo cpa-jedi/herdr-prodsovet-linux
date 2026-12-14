@@ -1017,5 +1017,139 @@ try {
    }
  });
 
+ await test('tab bar click, double-click rename, and argumentless release keep working alongside drag state',()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedLayout=state.get('layout');
+   try {
+     state.set('layout','PA-Advanced');
+     sp=[
+       {id:'main',active:true,folder:repo,machine:null,tabs:[{id:'t1',name:'1',active:true},{id:'t2',name:'2',active:false},{id:'t3',name:'3',active:false}]},
+       {id:'wt-dup',active:false,folder:repo,machine:null,tabs:[{id:'f1',name:'4',active:false}]},
+     ];
+     ps=[];ts=[];ag=[];pr={role:'tabs'};
+     const tabs=new tabsModule.namespace.default();tabs.init();
+     let bar=tabs.render();
+     const noOpTimers=[];
+     const dcx={...cx,timer:{every(){},after(ms,fn){const e={ms,fn,cancelled:false};noOpTimers.push(e);return{cancel(){e.cancelled=true;}};}}};
+
+     // Small <5 px jitter does not start drag and releases as normal click
+     byId(bar,'tab-t2').events.on_mouse_down_left({position:{x:120,y:12},click_count:1},dcx);
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:124,y:12},local_position:{x:124,y:12},bounds:{x:0,y:0,width:500,height:34},pressed_button:'left'},dcx);
+     bar=tabs.render();
+     assert.equal(byId(bar,'tab-drag-ghost'),undefined);
+     calls.length=0;
+     byId(bar,'tab-t2').events.on_mouse_up({button:'left'},dcx);
+     assert.deepEqual(plain(calls),[{name:'tab.select',args:{id:'t2'}}]);
+
+     // Direct call without (e, cx) matches host test contracts
+     calls.length=0;
+     byId(bar,'tab-t3').events.on_mouse_up();
+     assert.deepEqual(plain(calls),[{name:'tab.select',args:{id:'t3'}}]);
+
+     // Double-click renames without entering drag
+     calls.length=0;
+     byId(bar,'tab-t2').events.on_mouse_down_left({position:{x:120,y:12},click_count:2},dcx);
+     assert.deepEqual(plain(calls),[{name:'tab.rename',args:{id:'t2'}}]);
+     assert.equal(tabs.drag,null);
+   } finally {
+     state.set('layout',savedLayout);sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;calls.length=0;
+   }
+ });
+
+ await test('tab bar drag smoothly slides same-space neighbors, settles on release, blocks foreign spaces, and cancels cleanly',()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedLayout=state.get('layout');
+   try {
+     state.set('layout','PA-Advanced');
+     sp=[
+       {id:'main',active:true,folder:repo,machine:null,tabs:[{id:'t1',name:'1',active:true},{id:'t2',name:'2',active:false},{id:'t3',name:'3',active:false}]},
+       {id:'other',active:false,folder:repo,machine:null,tabs:[{id:'f1',name:'4',active:false}]},
+     ];
+     ps=[];ts=[];ag=[];pr={role:'tabs'};
+     const tabs=new tabsModule.namespace.default();tabs.init();
+     let bar=tabs.render();
+     const timers=[];
+     const dcx={...cx,timer:{every(){},after(ms,fn){const t={ms,fn,cancelled:false};timers.push(t);return{cancel(){t.cancelled=true;}};}}};
+     const flushTimers=()=>{while(timers.length){const t=timers.shift();if(!t.cancelled)t.fn(dcx);}};
+     const bounds={x:0,y:0,width:500,height:34};
+
+     // Seed measured widths: t1=60, t2=100, t3=80, f1=90 (starts: 0, 63, 166, 249)
+     byId(bar,'tab-t1').events.on_size_change({width:60,height:28},dcx);
+     byId(bar,'tab-t2').events.on_size_change({width:100,height:28},dcx);
+     byId(bar,'tab-t3').events.on_size_change({width:80,height:28},dcx);
+     byId(bar,'tab-f1').events.on_size_change({width:90,height:28},dcx);
+
+     // 1) Drag t1 right across both t2 and t3, even extending past foreign tab f1
+     calls.length=0;
+     byId(bar,'tab-t1').events.on_mouse_down_left({position:{x:30,y:14},click_count:1},dcx);
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:220,y:14},local_position:{x:220,y:14},bounds,pressed_button:'left'},dcx);
+     bar=tabs.render();
+     assert.equal(byId(bar,'tab-drag-ghost').attrs.left,190);
+     assert.equal(byId(bar,'tab-t1').attrs.opacity,0);
+     assert.equal(byId(bar,'tab-t2').attrs.left,-63);
+     assert.equal(byId(bar,'tab-t2').attrs.spring[0],'left');
+     assert.equal(byId(bar,'tab-t3').attrs.left,-63);
+     assert.equal(byId(bar,'tab-f1').attrs.left,undefined);
+
+     // Pointer far right over f1 never crosses into foreign space
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:340,y:14},local_position:{x:340,y:14},bounds,pressed_button:'left'},dcx);
+     bar=tabs.render();
+     assert.equal(byId(bar,'tab-f1').attrs.left,undefined);
+
+     // Release starts settling transition at target X (166 + 80 - 60 = 186) before tab.move runs
+     byId(bar,'tab-strip').events.on_window_mouse_up({button:'left'},dcx);
+     bar=tabs.render();
+     assert.equal(calls.filter(c=>c.name==='tab.move').length,0);
+     assert.equal(byId(bar,'tab-drag-ghost').attrs.left,186);
+     assert.equal(byId(bar,'tab-drag-ghost').attrs.transition[1].duration,150);
+
+     // Flush settling timer commits tab.move to index 3 and clears motion attributes (no double-bounce)
+     flushTimers();
+     assert.deepEqual(plain(calls),[{name:'tab.move',args:{id:'t1',index:3}}]);
+     sp[0].tabs=[{id:'t2',name:'2',active:false},{id:'t3',name:'3',active:false},{id:'t1',name:'1',active:true}];
+     bar=tabs.render();
+     assert.equal(byId(bar,'tab-drag-ghost'),undefined);
+     assert.equal(byId(bar,'tab-t2').attrs.left,undefined);
+     assert.equal(byId(bar,'tab-t2').attrs.spring,undefined);
+
+     // 2) Drag t1 left from index 2 back to index 0
+     calls.length=0;
+     byId(bar,'tab-t1').events.on_mouse_down_left({position:{x:210,y:14},click_count:1},dcx);
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:20,y:14},local_position:{x:20,y:14},bounds,pressed_button:'left'},dcx);
+     bar=tabs.render();
+     assert.equal(byId(bar,'tab-t2').attrs.left,63);
+     assert.equal(byId(bar,'tab-t3').attrs.left,63);
+     byId(bar,'tab-t1').events.on_mouse_up({button:'left'},dcx);
+     bar=tabs.render();
+     assert.equal(byId(bar,'tab-drag-ghost').attrs.left,0);
+     flushTimers();
+     assert.deepEqual(plain(calls),[{name:'tab.move',args:{id:'t1',index:1}}]);
+     sp[0].tabs=[{id:'t1',name:'1',active:true},{id:'t2',name:'2',active:false},{id:'t3',name:'3',active:false}];
+
+     // 3) Cancel by moving outside strip vertically -> neighbors return cleanly, ghost settles to 0, no tab.move
+     calls.length=0;
+     byId(bar,'tab-t1').events.on_mouse_down_left({position:{x:30,y:14},click_count:1},dcx);
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:130,y:14},local_position:{x:130,y:14},bounds,pressed_button:'left'},dcx);
+     assert.equal(byId(tabs.render(),'tab-t2').attrs.left,-63);
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:130,y:90},local_position:{x:130,y:90},bounds,pressed_button:'left'},dcx);
+     assert.equal(byId(tabs.render(),'tab-t2').attrs.left,0);
+     byId(bar,'tab-strip').events.on_window_mouse_up({button:'left'},dcx);
+     assert.equal(byId(tabs.render(),'tab-drag-ghost').attrs.left,0);
+     flushTimers();
+     assert.deepEqual(plain(calls),[]);
+
+     // 4) Cancel by dragging past neighbor then sliding back to own slot before release
+     byId(bar,'tab-t1').events.on_mouse_down_left({position:{x:30,y:14},click_count:1},dcx);
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:130,y:14},local_position:{x:130,y:14},bounds,pressed_button:'left'},dcx);
+     assert.equal(byId(tabs.render(),'tab-t2').attrs.left,-63);
+     byId(bar,'tab-strip').events.on_window_mouse_move({position:{x:40,y:14},local_position:{x:40,y:14},bounds,pressed_button:'left'},dcx);
+     assert.equal(byId(tabs.render(),'tab-t2').attrs.left,0);
+     byId(bar,'tab-strip').events.on_window_mouse_up({button:'left'},dcx);
+     assert.equal(byId(tabs.render(),'tab-drag-ghost').attrs.left,0);
+     flushTimers();
+     assert.deepEqual(plain(calls),[]);
+   } finally {
+     state.set('layout',savedLayout);sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;calls.length=0;
+   }
+ });
+
  console.log(`${n} project tree tests passed`);
 } finally {fs.rmSync(temp,{recursive:true,force:true});}

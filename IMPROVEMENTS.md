@@ -193,6 +193,25 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 
 - Verified with `verify.py` (including the updated looping `antigravity-done` test in `tests/test_projects.mjs`) and `herdr-app check`; live sidebar rendering in an open Herdr window is visual after update.
 
+## Smooth project tab dragging
+
+**What it does**
+
+- Adds smooth horizontal drag-and-drop reordering to the `prodsovet` project tab bar (`mods/prodsovet/file-tabs.js` and pure geometry helper `mods/prodsovet/tab-drag.js`) whenever a space has more than one tab.
+- Requires a `5 px` horizontal pointer threshold before starting drag so normal tab clicks, active close buttons, right-click menus, and double-click `tab.rename` stay unaffected.
+- Renders the dragged tab as a floating `#tab-drag-ghost` overlay above the tab strip (sidestepping GPUI lack of `z_index` while hiding the underlying flex slot with `opacity(0)`) and slides same-space neighbors smoothly aside using native GPUI `.spring("left", { response: 180, damping: 1, epsilon: 0.5 })` calculated across measured tab widths (`on_size_change`, zoom-adjusted via `settings().zoom`).
+- On release, runs a `150 ms ease-out` `.transition("left")` settling animation (`SETTLE_MS = 160` ms) to the target slot before issuing `tab.move` and clearing motion properties so there is no post-move double-bounce; smoothly returns the ghost and neighbors to the original slot if cancelled back onto its own slot or dropped outside the tab strip.
+- Enforces single-space (`owner`) boundaries in multi-space unified checkouts (`PA-Advanced`), keeping tabs belonging to other spaces unmoved and un-targetable.
+
+**How to enable / configure**
+
+- Active by default in `PA-Advanced` and `PA-Light` whenever a space contains at least two tabs; no configuration required.
+
+**Limitations**
+
+- Auto-scrolling the tab strip near horizontal edges during a drag is intentionally omitted in this step.
+- Verified with unit tests (`tests/test_tab_drag.mjs`), mocked-host UI tests (`tests/test_projects.mjs`), full `verify.py`, and `herdr-app check`; live pointer smoothness inside an open Herdr GUI window is checked after installation.
+
 ## Planned
 
 Future improvements will be added here.

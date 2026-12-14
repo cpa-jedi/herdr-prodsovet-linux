@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Tab bar (`prodsovet` `file-tabs.js`, `tab-drag.js`): added smooth project tab reordering when more than one tab is open in a space. Dragging past a `5 px` threshold detaches a floating ghost tab (`#tab-drag-ghost`) tracking the pointer while same-space siblings slide smoothly aside via native `.spring("left")`, settles onto the target slot with a `150 ms ease-out` transition before committing `tab.move` (avoiding post-move double-bounce), cancels smoothly back to the original slot when returned or dropped outside the strip, enforces single-space (`owner`) bounds, and preserves click, double-click rename, close button, context menu, and `scroll_to_item`.
+
 - Mascots (`prodsovet` sidebar & `zoo`): replaced `antigravity-*.png` and `hermes-*.png` (`2048×128`, `16` frames)
   with crisp pixel-art strips matching the Claude (`Clawd`) aesthetic and frame timing (`4 px` working hop +
   sparks, `4 ON / 4 OFF` `!` in `blocked`, looping double-bounce with cyan checkmark in `done`, `4/4` `3 px`
