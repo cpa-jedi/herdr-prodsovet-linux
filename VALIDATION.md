@@ -1,5 +1,13 @@
 # Validation record
 
+## Unreleased: Smooth project tab drag (2026-12-14)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 15 Node suites passed, including `tests/test_tab_drag.mjs` (6 tests) and `tests/test_projects.mjs` (55 project-tree tests covering sub-threshold click, double-click rename, argumentless `on_mouse_up()`, left/right tab reordering with `150 ms ease-out` settling and native `.spring("left")` neighbor shifts, post-commit motion cleanup, cross-space block, and outside-strip / return-to-origin cancellation).
+- `herdr-app check` passed on `mods/prodsovet`.
+- Not checked live in this worktree step: interactive pointer drag smoothness inside an installed Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Pixel-art mascots for Agy and Hermes (2026-12-14)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
