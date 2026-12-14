@@ -6,6 +6,12 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Mascots (`prodsovet` sidebar & `zoo`): replaced `antigravity-*.png` and `hermes-*.png` (`2048×128`, `16` frames)
+  with crisp pixel-art strips matching the Claude (`Clawd`) aesthetic and frame timing (`4 px` working hop +
+  sparks, `4 ON / 4 OFF` `!` in `blocked`, looping double-bounce with cyan checkmark in `done`, `4/4` `3 px`
+  breathing + `Zzz` in `idle`). Agy uses the Classic Official rainbow arch from AgyPet (MIT, `licenses/AgyPet-MIT.txt`)
+  and now loops in `done`; Hermes uses an original `32×32` pixel Nous Girl bust with status headband (`licenses/NousResearch-MIT.txt`).
+
 - Sidebar (`AGENTS` / `PROJECTS` / `SESSIONS`): expanded blocked main session cards show inline `Yes` / `No`
   (`Да` / `Нет`) permission buttons beside `NEEDS YOU` / `ЖДЁТ ТЕБЯ` when background classification confirms a
   clear one-time approval prompt (`Allow once` / `Yes` vs explicit `No` / `Deny`, never `always` / session-wide

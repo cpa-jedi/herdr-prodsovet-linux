@@ -177,6 +177,22 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Only standard permission prompts with clear one-time digits or `[y/N]` confirmation (Claude Code, Antigravity `agy`, Hermes) show inline buttons; unkeyed button bars or custom prompts remain reachable by focusing the terminal.
 - Verified with unit and mocked-host UI tests (`test_permission_actions.mjs`, `verify.py`) and `herdr-app check`; clicking buttons in a live Herdr GUI window against running agent terminals was not tested in this run.
 
+## Pixel-art mascots for Agy and Hermes
+
+**What it does**
+
+- Replaces the smooth SVG rigs for **Agy** (`antigravity-*.png`) and **Hermes** (`hermes-*.png`) with crisp pixel-art `2048×128` (`16`-frame) sprite strips matching the workspace pixel-art aesthetic and the exact 16-frame animation rhythm of **Claude** (`Clawd`):
+  - **Agy (Antigravity):** Classic Official rainbow arch based on AgyPet (`github.com/yvs1n/agypet`, MIT, `licenses/AgyPet-MIT.txt`) — alternating dance steps with a `4 px` hop and green sparks in `working`, startled eyes + blinking `!` in `blocked`, continuous looping double-bounce with cyan checkmark (`#00ffc3`) in `done`, and `3 px` breathing + `Zzz` in `idle`. Removes the one-shot drain clamp from `artFrame` / `Agents.track`.
+  - **Hermes:** original `32×32` pixel Nous Girl bust (black bob with `1 px` `#8a8a99` silhouette outline, `#f2dcc0` face, white/status headband) inspired by `NousResearch/hermes-agent` (MIT, `licenses/NousResearch-MIT.txt`) — subtle nod/sway, blink, running green pulse and tiny flying envelopes in `working`, red pulsing headband + `!` in `blocked`, looping double-bounce + cyan checkmark in `done`, and dimmed sleeping breathing + `Zzz` in `idle`.
+
+**How to enable / configure**
+
+- Active automatically whenever creature artwork is installed in `mods/prodsovet/art/creatures/`; preview all creatures together in the `zoo` view.
+
+**Limitations**
+
+- Verified with `verify.py` (including the updated looping `antigravity-done` test in `tests/test_projects.mjs`) and `herdr-app check`; live sidebar rendering in an open Herdr window is visual after update.
+
 ## Planned
 
 Future improvements will be added here.

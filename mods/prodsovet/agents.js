@@ -149,7 +149,6 @@ export class Agents {
     cx.timer.every(60000, probe);
     // The sprite clock: 10 fps, only while characters are on screen.
     this.tick = 0;
-    this.flaskDoneSince = new Map();
     cx.timer.every(100, (cx) => {
       if (!this.hasArt || narrow() || !this.drawn) return;
       // All asleep: a third of the rate, the breathing is slow anyway.
@@ -174,18 +173,13 @@ export class Agents {
   // Stamps agents whose state changed. Done and idle count as one: looking at a
   // finished agent turns done into idle, and looking isn't the agent doing anything.
   track(list, now) {
-    const doneSince = new Map();
     let dirty = false;
     for (const a of list) {
-      if (a.status === "done" && artKind(a.program?.key) === "antigravity") {
-        doneSince.set(a.address, this.flaskDoneSince.get(a.address) ?? now);
-      }
       const s = a.status === "done" ? "idle" : a.status;
       if (this.changed[a.address]?.s === s) continue;
       this.changed[a.address] = { s, at: now };
       dirty = true;
     }
-    this.flaskDoneSince = doneSince;
     if (!dirty) return;
     // Gone and old: the list alone is empty right after a start.
     const listed = new Set(list.map((a) => a.address));
@@ -563,7 +557,7 @@ export class Agents {
           .when(!art && Boolean(pic), el => el.child(pic))
           .when(art, el => el.child(div().size(44).flex_none().relative().overflow_hidden()
             .child(image(artPath(a.program?.key, a.status)).absolute().top(0)
-              .left(-44 * artFrame(a.program?.key, a.status, this.tick + i * 5, now - (this.flaskDoneSince.get(a.address) ?? 0))).w(44 * ART_FRAMES).h(44)))))
+              .left(-44 * artFrame(a.program?.key, a.status, this.tick + i * 5)).w(44 * ART_FRAMES).h(44)))))
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(h_flex().min_w(0).gap(5).items_center()
             .child(div().min_w(0).max_w(this.projects ? 1000 : full && more ? 100 : 180).truncate().text_size(fontSize("agents.body")).text_color(idle ? t.muted : t.foreground).when(Boolean(this.projects), el => el.tooltip(name)).child(name))
