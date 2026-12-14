@@ -643,7 +643,7 @@ try {
  const rolesSvc=rolesModule.namespace.roles;
  const rolesJsonPath=()=>path.join(temp,'app/data/prodsovet/roles.json');
 
- await test('Sessions role badge appears only in Sessions, uses two-repo initial cwd, cycles 4 states with bubbling isolation, and queues rapid clicks',async()=>{
+ await test('Sessions role badge appears only in Sessions, uses two-repo initial cwd, cycles 5 states with bubbling isolation, and queues rapid clicks',async()=>{
    rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
    const savedTs=ts,savedPs=ps,savedAg=ag,savedSp=sp,savedView=state.get('projects.view.v1');
    const repo2=path.join(temp,'second-project');fs.mkdirSync(repo2);
@@ -701,15 +701,22 @@ try {
      assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)].codex,'orchestrator');
      assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo)],undefined);
 
-     // Two rapid clicks before flush advance state sequentially: orchestrator -> helper -> null
+     // Two rapid clicks before flush advance state sequentially: orchestrator -> helper -> reviewer
      dispatch(tree,'role-a1','on_click');
      dispatch(tree,'role-a1','on_click');
      await flush();
      tree=owner.render(cx);
+     assert.equal(text(byId(tree,'role-a1')),'РЕВ');
+     assert.ok(byId(tree,'role-a1').attrs.tooltip.includes('Ревьюер'));
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)].codex,'reviewer');
+
+     // State 4 -> explicit null ("—")
+     dispatch(tree,'role-a1','on_click');await flush();
+     tree=owner.render(cx);
      assert.equal(text(byId(tree,'role-a1')),'—');
      assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(repo2)].codex,null);
 
-     // State 4 -> back to inherit default (helper)
+     // State 5 -> back to inherit default (helper)
      dispatch(tree,'role-a1','on_click');await flush();
      tree=owner.render(cx);
      assert.equal(text(byId(tree,'role-a1')),'ПОМ');
@@ -812,13 +819,14 @@ try {
      byId(dialog.render(),'open-project-role-codex-default').events.on_click({},cx);
      assert.equal(dialog.roleDraft.size,0);
 
-     // Choose orchestrator for codex in this project, verify saved BEFORE space.new
-     byId(dialog.render(),'open-project-role-codex-orchestrator').events.on_click({},cx);
+     // Choose reviewer for codex in this project, verify saved BEFORE space.new
+     assert.ok(byId(dialog.render(),'open-project-role-codex-reviewer'));
+     byId(dialog.render(),'open-project-role-codex-reviewer').events.on_click({},cx);
      dialog.path=targetDir;calls.length=0;dialog.submit(cx);await flush();
      const writeIdx=calls.findIndex(c=>c.write===rolesJsonPath());
      const openIdx=calls.findIndex(c=>c.name==='space.new');
      assert.ok(writeIdx>=0 && openIdx>writeIdx);
-     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(targetDir)].codex,'orchestrator');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(targetDir)].codex,'reviewer');
      assert.ok(calls.some(c=>'close' in c));
 
      // Write error keeps dialog open with draft preserved and never calls space.new/select
