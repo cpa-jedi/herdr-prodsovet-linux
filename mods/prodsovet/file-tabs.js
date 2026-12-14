@@ -5,6 +5,8 @@ import { agency, accentOf, activitySpinner, googleActivityColor, selected as sel
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
 import { conversationTitle } from "./antigravity-titles.js";
 import { checkoutContext, selectProjectTab, nextProjectTab, openSessionMenu } from "./project-context.js";
+import { tabLeadPane, customSessionName, manualTabName, resolveSessionDisplayName } from "./session-names.js";
+import { readSessionNames, openRenameSession } from "./session-rename.js";
 import {
   TAB_GAP,
   SETTLE_MS,
@@ -83,14 +85,24 @@ export default class Tabs extends View {
     this.commitDrag(cx);
   }
 
-  onTabPress(c, i, e, cx) {
+  onTabPress(c, i, e, cx, renameInfo = null) {
     if (this.drag?.phase === "settling") this.commitDrag(cx);
     const tabsNow = checkoutContext().tabs;
     const found = tabsNow.findIndex(tab => tab.id === c.id && tab.owner === c.owner);
     const fromIdx = found >= 0 ? found : i;
     if (e?.click_count === 2) {
       this.drag = null;
-      run("tab.rename", { id: c.id });
+      if (renameInfo?.address) {
+        openRenameSession({
+          address: renameInfo.address,
+          tabId: c.id,
+          currentName: renameInfo.currentName ?? "",
+          autoName: renameInfo.autoName ?? "",
+          programName: renameInfo.programName ?? null,
+        });
+      } else {
+        run("tab.rename", { id: c.id });
+      }
       cx?.notify?.();
       return;
     }
@@ -243,19 +255,24 @@ export default class Tabs extends View {
     const all = terminals();
     const byAddress = new Map(all.map(t => [t.address, t]));
     const allPanes = panes();
+    const namesMap = readSessionNames();
     // A tab works only while one of its agents is in a turn, not while a
     // finished agent's background shells run.
     const tabContent = (c, i, { ghost = false } = {}) => {
       const tabPanes = allPanes.filter(p => p.tab === c.id);
-      const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0];
+      const lead = tabLeadPane(allPanes, c.id);
       const program = lead?.program;
+      const leadAddr = lead?.terminal ?? null;
+      const customName = customSessionName(namesMap, leadAddr);
+      const manualName = manualTabName(c, program?.name);
       const busy = c.status === "working" ? tabPanes.filter(p => p.status === "working") : [];
       const working = busy.filter(p => settled(p.status, p.terminal, all) === "working");
       const status = busy.length && !working.length ? "idle" : c.status;
       const source = working.find(p => p.focused) ?? working[0] ?? lead;
       const automatic = !c.named && (/^\d+$/.test(c.name) || /^tb\d+$/.test(c.name));
       const conversation = (!c.named || c.name === program?.name) && conversationTitle(lead, byAddress.get(lead?.terminal));
-      const name = conversation || (unified && automatic ? (program?.agent ? program.name : L("Terminal", "Терминал")) + ` ${i + 1}` : /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name);
+      const autoName = conversation || (unified && automatic ? (program?.agent ? program.name : L("Terminal", "Терминал")) + ` ${i + 1}` : /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name);
+      const name = resolveSessionDisplayName({ customName, tab: c, programName: program?.name, autoName });
       // Agency: the active tab has the one neutral selected fill.
       const deco = agency() && c.active;
       const closeBtn = div().text_color(t.dim).child(svg(icon("close", "mods/pane/close.svg")).size(agency() ? 15 : 12));
@@ -285,7 +302,7 @@ export default class Tabs extends View {
         })
         .when(armed, node => node.relative().left(shifts ? shifts[i] : 0).spring("left", NEIGHBOR_SPRING))
         .when(hiddenSlot, node => node.opacity(0))
-        .on_mouse_down("left", (e, cx) => { cx?.stop_propagation?.(); this.onTabPress(c, i, e, cx); })
+        .on_mouse_down("left", (e, cx) => { cx?.stop_propagation?.(); this.onTabPress(c, i, e, cx, { address: leadAddr, currentName: customName ?? manualName ?? "", autoName, programName: program?.name ?? null }); })
         .on_mouse_up("left", (e, cx) => this.onTabRelease(c, e, cx, shown))
         .on_mouse_down("right", (_e, cx) => {
           cx?.stop_propagation?.();

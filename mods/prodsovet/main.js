@@ -26,6 +26,8 @@ import Tabs from "./file-tabs.js";
 import NewMenu from "./file-new-menu.js";
 import TabMenu from "./file-tab-menu.js";
 import SubAgentMenu from "./sub-menu.js";
+import { SessionMenu, RenameSession, getSessionCustomName } from "./session-rename.js";
+import { tabLeadPane, manualTabName } from "./session-names.js";
 import { Issues } from "./issues.js";
 
 
@@ -48,7 +50,7 @@ function folder(cwd) {
   return cwd ? tilde(cwd) : "";
 }
 const waitingList = (all = terminals(), list = agents().map(a => ({ ...a, status: settled(a.status, a.address, all) }))) =>
-  waitingAgents(list, all, panes(), (item, term) => conversationTitle(item, term));
+  waitingAgents(list, all, panes(), (item, term) => getSessionCustomName(item?.address) || conversationTitle(item, term));
 
 const counts = () => {
   const all = terminals();
@@ -118,8 +120,11 @@ class PaneHead {
     const t = theme();
     const p = panes().find((x) => x.pane === props()?.pane);
     if (!p) return div();
-    const all = terminals();
-    const name = conversationTitle(p, all.find(t => t.address === p.terminal)) || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
+    const all = terminals(), allPanes = panes();
+    const tab = spaces().flatMap(s => s.tabs).find(x => x.id === p.tab) ?? null;
+    const isLead = tabLeadPane(allPanes, p.tab)?.pane === p.pane;
+    const manual = isLead ? manualTabName(tab, p.program?.name) : null;
+    const name = getSessionCustomName(p.terminal) || manual || conversationTitle(p, all.find(t => t.address === p.terminal)) || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell";
     const st = settled(p.status, p.terminal, all);
     const palette = panePalette(layout(), withTerminal(p, all), settings().dark);
     const pt = palette ? { ...t, ...palette } : t;
@@ -374,7 +379,7 @@ class Zoo {
   }
 }
 
-const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, pane: PaneHead, status: Status };
+const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, pane: PaneHead, status: Status };
 
 export default class ProdSovet extends View {
   init(p, cx) {

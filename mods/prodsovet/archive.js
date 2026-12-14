@@ -12,6 +12,7 @@ import { appearance, fontSize, L, radius } from "./appearance.js";
 import { python } from "./filesystem.js";
 import { pathKey } from "./project-model.js";
 import * as A from "./archive-model.js";
+import { SESSION_NAMES_KEY, customSessionName } from "./session-names.js";
 
 const px = name => `mods/prodsovet/art/px/${name}.svg`;
 const FILE = () => `${herdr.appHome()}/data/prodsovet/archive.json`;
@@ -131,7 +132,13 @@ class ArchiveService {
     if (!fromTimer && now - this.lastObserve < OBSERVE_MS) return;
     this.lastObserve = now;
     const j = this.journal;
-    const snap = A.snapshot({ terminals: all ?? herdr.terminals(), panes: herdr.panes(), spaces: herdr.spaces(), machines: herdr.machines() });
+    const snap = A.snapshot({
+      terminals: all ?? herdr.terminals(),
+      panes: herdr.panes(),
+      spaces: herdr.spaces(),
+      machines: herdr.machines(),
+      sessionNames: herdr.shared?.(SESSION_NAMES_KEY),
+    });
     const r = A.observe(j, snap, now, this.mem);
     for (const o of snap.terms.values()) this.lastSeen.set(o.tk, now);
     if (this.enrich()) this.mark(false);
@@ -486,7 +493,7 @@ export class ArchiveView {
     const mark = archive.journal.marks[e.key];
     const launching = Boolean(archive.journal.launching?.[e.key]);
     const resumed = mark && typeof mark === "object" && mark.resumedBy;
-    const name = A.displayName(e);
+    const name = customSessionName(herdr.shared?.(SESSION_NAMES_KEY), e.address) || A.displayName(e);
     const meta = [e.project, e.branch && !["main", "master", "trunk", "develop", "dev"].includes(e.branch) ? e.branch : null, e.machine].filter(Boolean).join(" · ");
     const beh = A.resumeBehavior(e);
     const noteText = !resumed && beh.note ? RESUME_NOTE[beh.note]() : null;

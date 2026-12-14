@@ -7,6 +7,8 @@ import { v_flex } from "gpui-base";
 import { props, theme, run, closeOverlay, terminals, panes } from "herdr";
 import { fontSize, metric, radius, L } from "./appearance.js";
 import { px } from "./agency.js";
+import { conversationTitle } from "./antigravity-titles.js";
+import { getSessionCustomName, openRenameSession, setSessionName } from "./session-rename.js";
 
 export function returnToParentItem(term, all, includeChild = false) {
   const parent = term?.state === "live" && term.parent && all.find(t => t.address === term.parent && t.state === "live");
@@ -37,10 +39,19 @@ function detach(term, place) {
 export function subAgentItems(address, allowDetach) {
   const all = terminals(), term = all.find(t => t.address === address && t.state === "live");
   if (!term) return [];
+  const custom = getSessionCustomName(address);
+  const autoName = term.name || conversationTitle(term, term) || term.template || term.program?.name || address;
   const kept = panes().some(p => p.terminal === address);
   const park = kept && returnToParentItem(term, all);
   const keep = place => () => detach(term, place);
   return [
+    ["rename", L("Rename", "Переименовать"), "pencil", () => openRenameSession({
+      address,
+      currentName: custom ?? (term.name || ""),
+      autoName,
+      programName: term.program?.name ?? null,
+    })],
+    ...(custom ? [["reset-name", L("Reset name", "Сбросить имя"), "refresh", () => setSessionName({ address, name: "" })]] : []),
     ...(park ? [park] : []),
     ...(!kept && allowDetach ? [
         ["tab", L("Detach to a tab", "Открепить во вкладку"), "layers", keep("tab")],

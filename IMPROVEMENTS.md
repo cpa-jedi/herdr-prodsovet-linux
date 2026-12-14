@@ -212,6 +212,24 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Auto-scrolling the tab strip near horizontal edges during a drag is intentionally omitted in this step.
 - Verified with unit tests (`tests/test_tab_drag.mjs`), mocked-host UI tests (`tests/test_projects.mjs`), full `verify.py`, and `herdr-app check`; live pointer smoothness inside an open Herdr GUI window is checked after installation.
 
+## Unified session renaming
+
+**What it does**
+
+- Adds a single shared custom name per live terminal (`address`) persisted in `shared("prodsovet.sessionNames.v1")` via `mods/prodsovet/session-names.js` and `mods/prodsovet/session-rename.js` (normalized whitespace, trimmed, up to `60` characters; empty value resets to automatic titles and clears any stale manual `tab.name`).
+- Right-clicking session cards in `SESSIONS` / `PROJECTS` opens `SessionMenu` (`Rename` / `Переименовать`, plus `Reset name` / `Сбросить имя` when named); helper sub-agent rows (`sub-menu.js`) include the same `Rename` and `Reset name` items in their existing context menu. Both open a centered `RenameSession` dialog backed by `gpui-base` `InputState`/`Input` (`Enter` saves, `Esc` cancels, auto-focused with selection).
+- Shows the unified name identically across sidebar cards, card tooltips, project tabs (`file-tabs.js`), pane headers (`PaneHead` in `main.js`), waiting indicator (`waitingAgents`), quick switcher (`picker.js`), and closed-session `ARCHIVE` (`archive-model.js` / `archive.js`), using priority `custom > legacy manual tab.name > auto`.
+- Double-clicking a tab or picking `Rename` in `file-tab-menu.js` edits the tab's lead session (first agent/terminal pane) so cards and tabs never diverge; on split tabs, tabs display and rename their lead session while individual cards show each session's own name.
+
+**How to enable / configure**
+
+- Enabled automatically in `prodsovet`; right-click any session card/helper row or double-click a tab.
+
+**Limitations**
+
+- Stale entries for exited terminals are pruned conservatively when saving/resetting (sparing offline remote hosts and archived sessions).
+- Verified with unit and mocked-host UI tests (`test_session_names.mjs`, `test_projects.mjs`, `test_archive.mjs`, `verify.py`) and `herdr-app check`; live keyboard input in an open Herdr GUI window is visual after installation.
+
 ## Planned
 
 Future improvements will be added here.
