@@ -129,39 +129,62 @@
               }
             },
             {
-              "id": "panel",
+              "id": "right-panel",
               "type": "column",
               "children": [
                 {
-                  "id": "panel-body",
-                  "type": "stack",
+                  "id": "panel",
+                  "type": "column",
                   "children": [
                     {
-                      "id": "files",
-                      "type": "block",
-                      "content": {
-                        "mod": "my-files"
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "prodsovet",
-                        "props": {
-                          "role": "changes"
+                      "id": "panel-body",
+                      "type": "stack",
+                      "children": [
+                        {
+                          "id": "files",
+                          "type": "block",
+                          "content": {
+                            "mod": "my-files"
+                          }
+                        },
+                        {
+                          "id": "changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "prodsovet",
+                            "props": {
+                              "role": "changes"
+                            }
+                          }
                         }
-                      }
+                      ],
+                      "active": "files"
                     }
                   ],
-                  "active": "files"
+                  "min": 120
+                },
+                {
+                  "id": "limits",
+                  "type": "block",
+                  "content": {
+                    "mod": "prodsovet",
+                    "props": {
+                      "role": "limits"
+                    }
+                  },
+                  "size": {
+                    "px": 236
+                  },
+                  "min": 30,
+                  "max": 480
                 }
               ],
               "size": {
                 "px": 294
               },
               "min": 280,
-              "max": 900
+              "max": 900,
+              "gap": 8
             }
           ],
           "padding": 8,

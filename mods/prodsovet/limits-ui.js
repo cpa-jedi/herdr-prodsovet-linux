@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+// Collapsible right-side Limits & Providers block (agents + pluggable usage providers).
+import { div, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { theme, shared, setShared, layout, run } from "herdr";
+import { appearance, fontSize, metric, radius, labelFont, L, lang } from "./appearance.js";
+import { icon } from "./agency.js";
+import { AGENT_LABELS, enabledProviders } from "./limits-config.js";
+import { limitsService } from "./limits-service.js";
+
+const WINDOW_SEC = { "5h": 5 * 3600, "7d": 7 * 86400 };
+const DAYS = () => (lang() === "ru" ? ["ВС", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"] : ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]);
+const COLLAPSED_SHARED_KEY = "prodsovet.limitsCollapsed";
+const COLLAPSED_STORAGE_KEY = "limitsCollapsed";
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const hit = findNode(child, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function resetIn(sec) {
+  if (!sec) return "";
+  const left = sec * 1000 - Date.now();
+  if (left <= 0) return "";
+  if (left < 3600e3) return `↻${Math.ceil(left / 60e3)}${L("M", "М")}`;
+  if (left < 24 * 3600e3) return `↻${Math.round(left / 3600e3)}${L("H", "Ч")}`;
+  return `↻${DAYS()[new Date(sec * 1000).getDay()]}`;
+}
+
+export const usd = (v) => (typeof v !== "number" ? "-" : v > 0 && v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`);
+export const fmtTokens = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}k` : `${v ?? 0}`);
+
+function readCollapsed() {
+  const sh = typeof shared === "function" ? shared(COLLAPSED_SHARED_KEY) : undefined;
+  if (typeof sh === "boolean") return sh;
+  try {
+    const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY);
+    if (raw !== null) {
+      const val = JSON.parse(raw);
+      if (typeof val === "boolean") return val;
+    }
+  } catch { /* ignore storage errors */ }
+  return false;
+}
+
+function renderPlanFactBar(t, used, resets, key) {
+  const span = WINDOW_SEC[key];
+  const plan = resets && span ? Math.min(1, Math.max(0, 1 - (resets - Date.now() / 1000) / span)) : null;
+  const fact = Math.min(1, Math.max(0, used / 100));
+  const color = used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
+  const W = 32;
+  return div().w(W).h(5).flex_none().relative().bg(t.input + "66")
+    .child(div().absolute().top(0).left(0).h(5).w(Math.max(1, Math.round(W * fact))).bg(color))
+    .when(plan != null, (el) => el.child(div().absolute().top(-2).left(Math.min(W - 1, Math.round(W * plan))).w(1).h(9).bg(t.foreground)));
+}
+
+function providerTooltip(provider, src) {
+  if (!src) return `${provider.name}: ${L("loading", "загрузка")}`;
+  if (src.error) return `${provider.name}: ${src.error}`;
+  const periods = ["D", "7D", "30D"];
+  return [
+    provider.name,
+    ...periods.map((p) => {
+      const w = src[p];
+      if (!w) return `${p}  -`;
+      const cache = (w.cache_read_tokens ?? 0) + (w.cache_creation_tokens ?? 0);
+      return `${p}  ${usd(w.cost)}  in ${fmtTokens(w.prompt_tokens)} · out ${fmtTokens(w.completion_tokens)} · cache ${fmtTokens(cache)} · ${w.requests ?? 0} req`;
+    }),
+  ].join("\n");
+}
+
+function renderSpendingProvider(t, provider, src) {
+  const periods = ["D", "7D", "30D"];
+  const tip = providerTooltip(provider, src);
+  const ok = Boolean(src && !src.error && src.D);
+  const tokPeriod = ok && ((src.D.prompt_tokens ?? 0) + (src.D.completion_tokens ?? 0) > 0) ? "D" : "30D";
+  const tw = ok ? src[tokPeriod] : null;
+  const cacheTot = tw ? (tw.cache_read_tokens ?? 0) + (tw.cache_creation_tokens ?? 0) : 0;
+
+  return v_flex().id(`limits-provider-${provider.id}`).gap(3).py(4).tooltip(tip)
+    .child(h_flex().items_center().justify_between().gap(6).text_size(fontSize("limits.body"))
+      .child(div().min_w(0).truncate().font_weight(appearance().weights.medium).text_color(t.foreground).child(provider.name))
+      .when(typeof src?.balance === "number", (el) =>
+        el.child(h_flex().flex_none().gap(4).items_center().text_size(fontSize("limits.meta"))
+          .child(div().text_color(t.dim).child(L("BAL", "БАЛ")))
+          .child(div().text_color(src.balance < 1 ? t.blocked : t.foreground).child(usd(src.balance)))))
+      .when(Boolean(src?.error), (el) =>
+        el.child(div().flex_none().text_size(fontSize("limits.meta")).text_color(t.dim).child("-"))))
+    .when(!ok, (el) =>
+      el.child(div().text_size(fontSize("limits.meta")).text_color(t.dim)
+        .child(src?.error ? L("Unavailable", "Нет данных") : "...")))
+    .when(ok, (el) =>
+      el.child(h_flex().items_center().gap(10).text_size(fontSize("limits.meta"))
+        .children(periods.map((p) =>
+          h_flex().flex_none().gap(4).items_center()
+            .child(div().text_color(t.dim).child(p))
+            .child(div().text_color((src[p]?.cost ?? 0) > 0 ? t.foreground : t.muted).child(usd(src[p]?.cost))))))
+      .when(Boolean(tw), (row) =>
+        row.child(div().truncate().text_size(fontSize("limits.meta")).text_color(t.dim)
+          .child(`${tokPeriod}: in ${fmtTokens(tw.prompt_tokens)} · out ${fmtTokens(tw.completion_tokens)} · cache ${fmtTokens(cacheTot)}`))));
+}
+
+// Adapter-style renderer registry: adding a provider format only needs one entry here.
+export const PROVIDER_RENDERERS = {
+  closerouter: renderSpendingProvider,
+  "hermes-local": renderSpendingProvider,
+};
+
+export class LimitsView {
+  init(_p, cx) {
+    this.collapsed = readCollapsed();
+    limitsService.attach(cx);
+    this.lastSyncedTarget = null;
+  }
+
+  close() {
+    limitsService.detach(this.cx);
+  }
+
+  desiredHeight(agentCount, providerCount) {
+    if (this.collapsed) return metric("limits.header");
+    const header = metric("limits.header");
+    const row = metric("limits.row");
+    const prov = metric("limits.providerRow");
+    const tableHead = agentCount > 0 ? 22 : 0;
+    const agentsHeight = agentCount > 0 ? tableHead + agentCount * row : 26;
+    const providersHeight = providerCount > 0 ? 12 + providerCount * prov : 0;
+    return Math.min(460, Math.max(96, header + agentsHeight + providersHeight + 14));
+  }
+
+  syncHeight(agentCount, providerCount, force = false) {
+    const node = findNode(typeof layout === "function" ? layout() : null, "limits");
+    if (!node) return;
+    const want = this.desiredHeight(agentCount, providerCount);
+    const currentPx = node?.size?.px;
+    if (force || (this.collapsed && currentPx > metric("limits.header") + 2) || (!this.collapsed && typeof currentPx === "number" && currentPx <= metric("limits.header") + 2) || (this.lastSyncedTarget !== want && this.lastSyncedTarget !== null)) {
+      if (currentPx !== want) {
+        this.lastSyncedTarget = want;
+        run("layout.resize", { id: "limits", px: want });
+        return;
+      }
+    }
+    this.lastSyncedTarget = want;
+  }
+
+  toggleCollapse(cx) {
+    this.collapsed = !this.collapsed;
+    setShared(COLLAPSED_SHARED_KEY, this.collapsed);
+    try { localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(this.collapsed)); } catch {}
+    const config = limitsService.config;
+    const snapshot = limitsService.snapshot();
+    const visibleAgents = this.visibleAgents(config, snapshot);
+    const providers = enabledProviders(config);
+    this.syncHeight(visibleAgents.length, providers.length, true);
+    cx?.notify?.();
+  }
+
+  visibleAgents(config, snapshot) {
+    const configured = config?.agents ?? [];
+    if (!snapshot) return [];
+    return configured.filter((key) => Object.prototype.hasOwnProperty.call(snapshot, key) && snapshot[key] != null);
+  }
+
+  renderWindowCell(t, agentKey, windowKey, src) {
+    const label = AGENT_LABELS[agentKey] ?? agentKey;
+    const wLabel = windowKey === "5h" ? L("5H", "5Ч") : L("7D", "7Д");
+    if (!src || src.error) {
+      return div().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().min_w(0).text_size(fontSize("limits.body")).text_color(t.dim)
+        .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
+        .child("-");
+    }
+    const w = src[windowKey];
+    if (!w) {
+      return div().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().min_w(0).text_size(fontSize("limits.body")).text_color(t.dim).child("-");
+    }
+    const used = Math.round(w.used);
+    const color = used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
+    const rst = resetIn(w.resets);
+    const tip = `${label} ${wLabel}: ${used}%${rst ? ` ${rst}` : ""}`;
+    return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().min_w(0).gap(5).items_center().tooltip(tip)
+      .child(renderPlanFactBar(t, used, w.resets, windowKey))
+      .child(div().flex_none().text_size(fontSize("limits.body")).text_color(color).child(`${used}%`));
+  }
+
+  renderAgentRow(t, agentKey, src) {
+    const label = AGENT_LABELS[agentKey] ?? agentKey;
+    return h_flex().id(`limits-agent-${agentKey}`).h(metric("limits.row")).flex_none().items_center().gap(6)
+      .child(div().w(84).flex_none().truncate().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
+        .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
+        .child(label))
+      .child(this.renderWindowCell(t, agentKey, "5h", src))
+      .child(this.renderWindowCell(t, agentKey, "7d", src));
+  }
+
+  renderProvider(t, provider, snapshot) {
+    const src = snapshot?.providers?.[provider.id] ?? (provider.type === "closerouter" ? snapshot?.closerouter : null);
+    const renderer = PROVIDER_RENDERERS[provider.type];
+    return renderer ? renderer(t, provider, src) : null;
+  }
+
+  render(cx) {
+    this.cx = cx;
+    const t = theme();
+    const config = limitsService.config;
+    const snapshot = limitsService.snapshot();
+    const agentsList = this.visibleAgents(config, snapshot);
+    const providers = enabledProviders(config);
+    this.syncHeight(agentsList.length, providers.length, false);
+
+    const chevron = icon(
+      this.collapsed ? "chevron-right" : "chevron-down",
+      `mods/workspace-chrome/${this.collapsed ? "chevron-right" : "chevron-down"}.svg`,
+    );
+
+    return v_flex().id("limits-panel").size_full().min_h(0).rounded(radius(10)).overflow_hidden()
+      .bg(t.background).border_1().border_color(t.border).text_color(t.foreground)
+      .child(
+        h_flex().id("limits-toggle").h(metric("limits.header")).flex_none().px(10).gap(6).items_center().cursor_pointer()
+          .when(!this.collapsed, (el) => el.border_b(1).border_color(t.border))
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, clickCx) => this.toggleCollapse(clickCx))
+          .child(svg(chevron).size(13).flex_none().text_color(t.dim))
+          .child(div().flex_1().truncate().font_weight(appearance().weights.semibold)
+            .when(Boolean(labelFont()), (el) => el.font_family(labelFont()))
+            .text_size(fontSize("limits.title")).text_color(t.foreground)
+            .child(L("LIMITS", "ЛИМИТЫ"))),
+      )
+      .when(!this.collapsed, (root) =>
+        root.child(
+          v_flex().id("limits-body").flex_1().min_h(0).overflow_y_scroll().px(10).py(6).gap(6)
+            .when(agentsList.length > 0, (body) =>
+              body.child(
+                v_flex().id("limits-agents-table").gap(2)
+                  .child(
+                    h_flex().h(20).flex_none().items_center().gap(6).text_size(fontSize("limits.meta")).text_color(t.dim)
+                      .child(div().w(84).flex_none().truncate().child(L("Agent", "Агент")))
+                      .child(div().flex_1().min_w(0).child(L("5H", "5Ч")))
+                      .child(div().flex_1().min_w(0).child(L("7D", "7Д"))),
+                  )
+                  .children(agentsList.map((key) => this.renderAgentRow(t, key, snapshot[key]))),
+              ),
+            )
+            .when(agentsList.length === 0, (body) =>
+              body.child(
+                div().id("limits-agents-empty").py(4).text_size(fontSize("limits.meta")).text_color(t.dim)
+                  .child(snapshot ? L("No enabled agent limits", "Нет включённых лимитов") : L("Loading limits…", "Загрузка лимитов…")),
+              ),
+            )
+            .when(providers.length > 0, (body) =>
+              body.child(
+                v_flex().id("limits-providers").pt(6).gap(2).border_t(1).border_color(t.border)
+                  .children(providers.map((p) => this.renderProvider(t, p, snapshot)).filter(Boolean)),
+              ),
+            ),
+        ),
+      );
+  }
+}

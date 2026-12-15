@@ -42,21 +42,23 @@
 - Числа обновляются только пока запущена сессия Claude Code и он передаёт `rate_limits`.
 - Без настройки `statusLine` лимиты Claude на Linux и Windows не отображаются.
 
-## Траты CloseRouter (Hermes)
+## Блок лимитов и провайдеров (`closerouter`, `hermes-local`)
 
 **Что делает**
 
-- Показывает в статус-баре расходы и баланс CloseRouter для пользователей Hermes Agent: списанную сумму за сегодня (`D`), за 7 дней (`7D`) и за 30 дней (`30D`) по местному часовому поясу, а также баланс (`BAL`); при наведении видны токены и число запросов.
-- `mods/prodsovet/closerouter.py` находит первый провайдер в `~/.hermes/config.yaml` (или `$HERMES_HOME`) с `base_url` на `api.closerouter.dev`, берёт его `key_env` из окружения или `~/.hermes/.env` и раз в ~3 минуты, пока виден статус-бар, запрашивает `GET /v1/usage` и `GET /v1/credits` на `https://api.closerouter.dev/v1`.
+- Выносит лимиты агентов (`Claude`, `Codex`, `Antigravity` в таблице `Агент | 5Ч | 7Д` с мини-барами план/факт и временем сброса в тултипах) и траты/токены провайдеров из нижней строки состояния в отдельный сворачиваемый блок `#limits` справа в `PA-Advanced` и `PA-Light` (кегль `12–13 px`), который остаётся видимым даже при скрытой панели `#panel` («Файлы» / «Изменения»).
+- Единый общий поллер раз в 180 с (`mods/prodsovet/limits-service.js` + `shared("prodsovet.limits.v1")`) гарантирует, что `agy -p /usage` и провайдеры не вызываются повторно.
+- Поддерживает подключаемые адаптеры провайдеров: `closerouter` (биллинг и баланс `BAL`) и локальный `hermes-local` (read-only SQLite `?mode=ro` к таблице `sessions` в `~/.hermes/state.db` за `D` / `7D` / `30D`, только числовые счётчики токенов и `estimated_cost_usd` без ключей, сети и чтения текстов сообщений). Конфигурация хранится в `~/.config/herdr-app/data/prodsovet/limits-panel.json` (с учётом `$HERDR_APP_HOME`, создаётся с умолчаниями при отсутствии).
 
 **Как включить / настроить**
 
-- По умолчанию выключено. Укажите `"closerouter": true` в `~/.config/herdr-app/mods/prodsovet/limits.local.json` (шаблон есть в `mods/prodsovet/limits.example.json`), если в Hermes уже настроен провайдер CloseRouter и ключ.
+- Источники лимитов агентов по-прежнему включаются в `~/.config/herdr-app/mods/prodsovet/limits.local.json` (`--with-limits`).
+- Набор и порядок агентов и провайдеров, их имена (`name`), флаги `enabled` и `path` к `state.db` задаются в `~/.config/herdr-app/data/prodsovet/limits-panel.json`. Неизвестный `type` безопасно пропускается.
 
 **Ограничения**
 
-- Показываются траты по всему аккаунту CloseRouter (по всем ключам сразу), а не по отдельному агенту или сессии.
-- Данные обновляются только пока отображается статус-бар и при наличии рабочего провайдера CloseRouter с ключом в конфигурации Hermes.
+- `closerouter` показывает траты по всему аккаунту CloseRouter (по всем ключам сразу) и требует настроенный ключ в конфигурации Hermes.
+- `hermes-local` показывает локальные счётчики токенов и оценку стоимости из БД Hermes без баланса кошелька.
 
 ## Настройка размеров отдельных частей через `appearance.local.json`
 

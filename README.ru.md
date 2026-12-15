@@ -140,8 +140,27 @@ python3 install.py --uninstall --apply
 |---|---|---|
 | Боковая панель | ПРОЕКТЫ / СЕССИИ | Spaces + Мастерская |
 | Открыть проект | Cmd+N: компьютер → сессия → папка | как в Herdr |
-| Справа | Файлы, Changes, GitHub | Файлы, Changes |
+| Справа | Файлы, Changes, GitHub + блок Лимиты | Файлы, Changes + блок Лимиты |
 | Вид | чёрно-белый, квадратные рамки, пиксельные иконки | исходный тёмный, скруглённый |
+
+**Блок «Лимиты» (`#limits`).** Вынесен из нижней строки состояния в отдельную сворачиваемую
+секцию справа (остаётся видимой, даже когда скрыты Файлы / Changes / GitHub / Задачи).
+Настройки лежат в `~/.config/herdr-app/data/prodsovet/limits-panel.json` (с учётом `$HERDR_APP_HOME`;
+если файла нет, создаётся автоматически):
+
+```json
+{
+  "version": 1,
+  "agents": ["claude", "codex", "antigravity"],
+  "providers": [
+    { "id": "cr", "type": "closerouter", "name": "CloseRouter", "enabled": true },
+    { "id": "hermes", "type": "hermes-local", "name": "Hermes", "enabled": true }
+  ]
+}
+```
+
+- `agents`: порядок и набор строк агентов (`claude`, `codex`, `antigravity`; показываются только включённые в `limits.local.json`).
+- `providers`: список провайдеров трат и токенов (`closerouter`, `hermes-local`), порядок, свои `name`, флаг `enabled` и опциональный `path` к `state.db` для `hermes-local` (по умолчанию `~/.hermes/state.db`, чтение строго read-only без чтения текстов и секретов). Неизвестные `type` безопасно игнорируются.
 
 В обоих есть файлы, редактор, поиск, Changes с подсказкой текста коммита,
 анимированные агенты, статус-бар и форк разговора. У каждого есть тёмная и

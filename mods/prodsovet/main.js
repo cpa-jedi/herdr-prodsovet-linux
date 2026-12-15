@@ -3,7 +3,7 @@ import { appearance, fontSize, metric, radius, style, labelFont, brandFont, L, l
 // SPDX-License-Identifier: Apache-2.0
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
 // ПродСовет: custom workspace features with the standard Herdr styling.
-// One mod, several roles (props.role): brand, agents, pane, status.
+// One mod, several roles (props.role): brand, agents, pane, status, limits.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -21,7 +21,7 @@ import { GitHub } from "./github.js";
 import { mini, word, artFrame, artPath, ART_FRAMES, ART_KINDS } from "./creatures.js";
 import { agency, accentOf, railFrames, glitchy, icon, settled, watchBackground } from "./agency.js";
 
-import { workspace, newTerminal, python, tilde, thisComputer } from "./filesystem.js";
+import { workspace, newTerminal, tilde, thisComputer } from "./filesystem.js";
 import Tabs from "./file-tabs.js";
 import NewMenu from "./file-new-menu.js";
 import TabMenu from "./file-tab-menu.js";
@@ -29,6 +29,7 @@ import SubAgentMenu from "./sub-menu.js";
 import { SessionMenu, RenameSession, getSessionCustomName } from "./session-rename.js";
 import { tabLeadPane, manualTabName } from "./session-names.js";
 import { Issues } from "./issues.js";
+import { LimitsView } from "./limits-ui.js";
 
 
 function find(node, id) {
@@ -151,26 +152,13 @@ class PaneHead {
   }
 }
 
-// Status bar: machine, branch, crew counts, and Claude/Codex/Antigravity limits.
-const DAYS = () => (lang() === "ru" ? ["ВС", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"] : ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]);
-function resetIn(sec) {
-  if (!sec) return "";
-  const left = sec * 1000 - Date.now();
-  if (left <= 0) return "";
-  if (left < 3600e3) return `↻${Math.ceil(left / 60e3)}${L("M", "М")}`;
-  if (left < 24 * 3600e3) return `↻${Math.round(left / 3600e3)}${L("H", "Ч")}`;
-  return `↻${DAYS()[new Date(sec * 1000).getDay()]}`;
-}
+// Status bar: machine, branch, crew counts, language and command palette hint.
 // Activity: whether agents worked, per 2-minute bucket, for the last hour.
 const BUCKET = 120000, BUCKETS = 30;
-const WINDOW_SEC = { "5h": 5 * 3600, "7d": 7 * 86400 };
 class Status {
   init(_p, cx) {
     watchConversationTitles(cx);
-    this.limits = null;
     this.lastWaitingAddr = null;
-    this.refresh(cx);
-    cx.timer.every(180000, (cx) => this.refresh(cx));
     this.activity = stored("activity", {});
     this.sample(cx);
     cx.timer.every(20000, (cx) => this.sample(cx));
@@ -195,66 +183,6 @@ class Status {
     let busy = 0;
     for (let i = 0; i < BUCKETS; i++) if ((this.activity?.[now - i] ?? 0) > 0) busy++;
     return Math.min(60, busy * (BUCKET / 60000));
-  }
-  // Plan/fact bar: the fill is what's used, the tick is where an even pace would be.
-  bar(t, used, resets, key) {
-    const span = WINDOW_SEC[key];
-    const plan = resets && span ? Math.min(1, Math.max(0, 1 - (resets - Date.now() / 1000) / span)) : null;
-    const fact = Math.min(1, Math.max(0, used / 100));
-    const color = used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
-    const W = 34;
-    return div().w(W).h(5).flex_none().relative().bg(t.input + "66")
-      .child(div().absolute().top(0).left(0).h(5).w(Math.max(1, Math.round(W * fact))).bg(color))
-      .when(plan != null, (el) => el.child(div().absolute().top(-2).left(Math.min(W - 1, Math.round(W * plan))).w(1).h(9).bg(t.foreground)));
-  }
-  refresh(cx) {
-    cx.spawn(async (cx) => {
-      try {
-        const r = await python([`${appHome()}/mods/prodsovet/limits.py`], { timeout: 40000 });
-        if (r.code === 0) { this.limits = JSON.parse(r.stdout); cx.notify(); }
-      } catch (_e) { /* keep the last numbers */ }
-    });
-  }
-  limit(t, label, src, tip = null) {
-    const parts = [];
-    if (!src || src.error) return div().flex_none().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(`${label} -`);
-    for (const key of ["5h", "7d"]) {
-      const w = src[key];
-      if (!w) continue;
-      const used = Math.round(w.used);
-      const color = used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
-      if (agency()) {
-        parts.push(h_flex().flex_none().gap(4).items_center()
-          .child(div().text_color(t.dim).child(key === "5h" ? L("5H", "5Ч") : L("7D", "7Д")))
-          .child(this.bar(t, used, w.resets, key))
-          .child(div().text_color(color).child(`${used}% ${resetIn(w.resets)}`.trim())));
-        continue;
-      }
-      parts.push(div().flex_none().text_color(color).child(`${key === "5h" ? L("5H", "5Ч") : L("7D", "7Д")} ${used}% ${resetIn(w.resets)}`.trim()));
-    }
-    if (!parts.length) return div().flex_none().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(`${label} -`);
-    return h_flex().flex_none().gap(5).items_center().child(div().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(label)).children(parts);
-  }
-  // CloseRouter spending for the whole account (closerouter.py): D / 7D / 30D
-  // cost, the tokens behind it on hover, then the balance.
-  spending(t, src) {
-    const usd = (v) => typeof v !== "number" ? "-" : v > 0 && v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`;
-    const count = (v) => v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}k` : `${v ?? 0}`;
-    if (!src || src.error || !src.D) return div().flex_none().text_color(t.dim).tooltip(`CloseRouter: ${src?.error ?? "-"}`).child("CR -");
-    const periods = ["D", "7D", "30D"];
-    const tip = ["CloseRouter", ...periods.map((p) => {
-      const w = src[p];
-      return `${p}  ${usd(w.cost)}  in ${count(w.prompt_tokens)} · out ${count(w.completion_tokens)} · cache ${count(w.cache_read_tokens)} · ${w.requests} req`;
-    })].join("\n");
-    return h_flex().flex_none().gap(5).items_center()
-      .child(h_flex().flex_none().gap(5).items_center().tooltip(tip)
-        .child(div().text_color(t.dim).child("CR"))
-        .children(periods.map((p) => h_flex().flex_none().gap(3)
-          .child(div().text_color(t.dim).child(p))
-          .child(div().text_color(src[p].cost > 0 ? t.foreground : t.muted).child(usd(src[p].cost))))))
-      .when(typeof src.balance === "number", (el) => el.child(h_flex().flex_none().gap(3).tooltip(L("CloseRouter balance", "Баланс CloseRouter"))
-        .child(div().text_color(t.dim).child("BAL"))
-        .child(div().text_color(src.balance < 1 ? t.blocked : t.foreground).child(usd(src.balance)))));
   }
   // EN / RU: the whole ProdAdvice interface follows shared("ui.lang").
   language(t) {
@@ -323,10 +251,6 @@ class Status {
           .loop("opacity", { from: 0.35, to: 1, period: 800 }),
       ))
       .when(c.done > 0, (el) => el.child(cell(`✓ ${L("DONE", "ГОТОВО")} ${c.done}`, t.done)))
-      .when(Boolean(this.limits?.claude), el => el.child(this.limit(t, "CLAUDE", this.limits.claude)))
-      .when(Boolean(this.limits?.codex), el => el.child(this.limit(t, "CODEX", this.limits.codex)))
-      .when(Boolean(this.limits?.antigravity), el => el.child(this.limit(t, "AGY", this.limits.antigravity, "Antigravity")))
-      .when(Boolean(this.limits?.closerouter), el => el.child(this.spending(t, this.limits.closerouter)))
       .child(div().flex_1().min_w(0))
       .child(this.language(t))
       .child(div().id("palette").flex_none().text_color(t.dim).hover((s) => s.text_color(t.foreground))
@@ -379,7 +303,7 @@ class Zoo {
   }
 }
 
-const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, pane: PaneHead, status: Status };
+const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, pane: PaneHead, status: Status, limits: LimitsView };
 
 export default class ProdSovet extends View {
   init(p, cx) {

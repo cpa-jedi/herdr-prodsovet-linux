@@ -1,5 +1,16 @@
 # Validation record
 
+## Unreleased: Standalone limits & providers block (`hermes-local`) (2026-12-15)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 94 Python unit tests (88 passed, 6 skipped Windows/macOS-only) and all 17 Node suites passed, including:
+  - `tests/test_limits_panel.py` (4 tests): `hermes_local` read-only SQLite aggregation over `D` / `7D` / `30D` on synthetic temp `state.db`, SQLite authorizer proving zero reads of `messages` or text columns (`title`, `content`), symlinked DB rejection, and `--panel-config` agent gating, provider ordering/disabling, and unknown-type skipping.
+  - `tests/test_limits_ui.mjs` (5 tests): standalone `#limits` node outside `#panel` in `PA-Advanced.json` and `PA-Light.json`, `12–13 px` `text.limits` sizes in `appearance_profiles.json`, `limits-config.js` parsing/defaults/ordering/disable/corrupt recovery, `limits-panel.json` auto-creation and 180 s single-poller deduplication, `LimitsView` table/provider rendering + collapse persistence (`shared("prodsovet.limitsCollapsed")`, `localStorage`, `layout.resize`), and unloaded `Status` bar verification.
+- `herdr-app check` passed on `mods/prodsovet`.
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: visual layout sizing and interactive collapse inside an installed Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Unified session rename (2026-12-14)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
