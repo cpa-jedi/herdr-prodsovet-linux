@@ -2,7 +2,7 @@
 // Collapsible right-side Limits & Providers block (agents + pluggable usage providers).
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, shared, setShared, layout, run } from "herdr";
+import { theme, shared, setShared, layout, run, settings } from "herdr";
 import { appearance, fontSize, metric, radius, labelFont, L, lang } from "./appearance.js";
 import { icon } from "./agency.js";
 import { AGENT_LABELS, enabledProviders } from "./limits-config.js";
@@ -47,15 +47,25 @@ function readCollapsed() {
   return false;
 }
 
-function renderPlanFactBar(t, used, resets, key) {
+function renderPlanFactBar(t, barKey, used, resets, key, barWidths, notifyCx) {
   const span = WINDOW_SEC[key];
   const plan = resets && span ? Math.min(1, Math.max(0, 1 - (resets - Date.now() / 1000) / span)) : null;
   const fact = Math.min(1, Math.max(0, used / 100));
   const color = used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
-  const W = 32;
-  return div().w(W).h(5).flex_none().relative().bg(t.input + "66")
-    .child(div().absolute().top(0).left(0).h(5).w(Math.max(1, Math.round(W * fact))).bg(color))
-    .when(plan != null, (el) => el.child(div().absolute().top(-2).left(Math.min(W - 1, Math.round(W * plan))).w(1).h(9).bg(t.foreground)));
+  const W = barWidths.get(barKey) ?? 16;
+  return div().id(`limits-bar-${barKey}`).flex_1().min_w(16).h(5).relative().bg(t.input + "66")
+    .on_size_change((size, barCx) => {
+      const zoom = settings()?.zoom || 1;
+      const nextW = size?.width > 0 ? Math.max(16, Math.round(size.width / zoom)) : 0;
+      if (nextW > 0 && nextW !== barWidths.get(barKey)) {
+        barWidths.set(barKey, nextW);
+        (barCx ?? notifyCx)?.notify?.();
+      }
+    })
+    .child(div().absolute().top(0).left(0).h(5).w(Math.min(W, Math.max(1, Math.round(W * fact)))).bg(color))
+    .when(plan != null, (el) =>
+      el.child(div().absolute().top(-2).left(Math.min(W - 1, Math.max(0, Math.round(W * plan)))).w(1).h(9).bg(t.foreground)),
+    );
 }
 
 function providerTooltip(provider, src) {
@@ -115,6 +125,7 @@ export class LimitsView {
     this.collapsed = readCollapsed();
     limitsService.attach(cx);
     this.lastSyncedTarget = null;
+    this.barWidths = new Map();
   }
 
   close() {
@@ -181,15 +192,22 @@ export class LimitsView {
     const color = used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
     const rst = resetIn(w.resets);
     const tip = `${label} ${wLabel}: ${used}%${rst ? ` ${rst}` : ""}`;
-    return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().min_w(0).gap(5).items_center().tooltip(tip)
-      .child(renderPlanFactBar(t, used, w.resets, windowKey))
-      .child(div().flex_none().text_size(fontSize("limits.body")).text_color(color).child(`${used}%`));
+    const barWidths = (this.barWidths ??= new Map());
+    return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().min_w(0).gap(4).items_center().tooltip(tip)
+      .child(renderPlanFactBar(t, `${agentKey}-${windowKey}`, used, w.resets, windowKey, barWidths, this.cx))
+      .child(
+        h_flex().flex_none().gap(3).items_center()
+          .child(div().flex_none().text_size(fontSize("limits.body")).text_color(color).child(`${used}%`))
+          .when(Boolean(rst), (el) =>
+            el.child(div().flex_none().text_size(fontSize("limits.body")).text_color(t.dim).child(rst)),
+          ),
+      );
   }
 
   renderAgentRow(t, agentKey, src) {
     const label = AGENT_LABELS[agentKey] ?? agentKey;
     return h_flex().id(`limits-agent-${agentKey}`).h(metric("limits.row")).flex_none().items_center().gap(6)
-      .child(div().w(84).flex_none().truncate().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
+      .child(div().w(48).flex_none().truncate().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
         .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
         .child(label))
       .child(this.renderWindowCell(t, agentKey, "5h", src))
@@ -237,7 +255,7 @@ export class LimitsView {
                 v_flex().id("limits-agents-table").gap(2)
                   .child(
                     h_flex().h(20).flex_none().items_center().gap(6).text_size(fontSize("limits.meta")).text_color(t.dim)
-                      .child(div().w(84).flex_none().truncate().child(L("Agent", "Агент")))
+                      .child(div().w(48).flex_none().truncate().child(L("Agent", "Агент")))
                       .child(div().flex_1().min_w(0).child(L("5H", "5Ч")))
                       .child(div().flex_1().min_w(0).child(L("7D", "7Д"))),
                   )

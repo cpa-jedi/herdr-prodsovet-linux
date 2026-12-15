@@ -229,6 +229,7 @@ const dummyCx = {
 };
 
 await test('limits-config parses defaults, custom order/names, disabled providers, and skips unknown types safely', () => {
+  assert.equal(cfg.AGENT_LABELS.antigravity, 'Agy');
   const def = cfg.parseLimitsPanelConfig(null);
   assert.equal(def.status, 'missing');
   assert.deepEqual(plain(def.config.agents), ['claude', 'codex', 'antigravity']);
@@ -309,7 +310,12 @@ await test('LimitsView renders agent table, configured providers, reset tooltip,
 
   const claude5h = findById(tree, 'limits-cell-claude-5h');
   assert.ok(claude5h.attrs.tooltip.includes('↻'));
-  assert.ok(collectText(claude5h).includes('22%'));
+  const claude5hText = collectText(claude5h);
+  assert.equal(claude5hText[0], '22%');
+  assert.ok(claude5hText.some((s) => s.startsWith('↻')), 'reset time is shown in cell');
+  const rstNode = claude5h._children[1]._children.at(-1);
+  assert.equal(rstNode.attrs.text_color, host.theme().dim);
+  assert.equal(rstNode.attrs.text_size, 13);
 
   const cr = findById(tree, 'limits-provider-cr');
   const crText = collectText(cr).join(' ');
@@ -338,6 +344,67 @@ await test('LimitsView renders agent table, configured providers, reset tooltip,
   findById(collapsedTree, 'limits-toggle').events.on_click({}, dummyCx);
   assert.equal(sharedState.get('prodsovet.limitsCollapsed'), false);
   assert.ok(findById(view.render(dummyCx), 'limits-agents-table'));
+});
+
+await test('LimitsView renders Agy label, flexible bar via on_size_change, reset time after percent, and omits it without resets', () => {
+  propsNow = { role: 'limits' };
+  const prevData = limitsService.data;
+  const prevShared = sharedState.get('prodsovet.limits.v1');
+  try {
+    const nextSnapshot = {
+      at: Math.floor(Date.now() / 1000),
+      claude: {
+        '5h': { used: 85, resets: Math.floor(Date.now() / 1000) + 3 * 3600 + 60 },
+        '7d': { used: 40 },
+      },
+      antigravity: {
+        '5h': { used: 20, resets: Math.floor(Date.now() / 1000) + 2 * 3600 + 60 },
+      },
+    };
+    limitsService.data = nextSnapshot;
+    sharedState.set('prodsovet.limits.v1', nextSnapshot);
+    const view = new ProdSovet();
+    view.init({}, dummyCx);
+    const tree = view.render(dummyCx);
+
+    const agyRow = findById(tree, 'limits-agent-antigravity');
+    assert.deepEqual(collectText(agyRow._children[0]), ['Agy']);
+    assert.ok(findById(tree, 'limits-cell-antigravity-5h').attrs.tooltip.startsWith('Agy 5Ч: 20%'));
+
+    const withReset = findById(tree, 'limits-cell-claude-5h');
+    assert.deepEqual(collectText(withReset), ['85%', '↻3Ч']);
+    assert.equal(withReset._children.length, 2);
+    const rightGroup = withReset._children[1];
+    assert.equal(rightGroup._children.length, 2);
+    assert.equal(rightGroup._children[1].attrs.text_color, host.theme().dim);
+    assert.equal(rightGroup._children[1].attrs.text_size, 13);
+    assert.ok(withReset.attrs.tooltip.includes('85% ↻3Ч'));
+
+    const bar = findById(tree, 'limits-bar-claude-5h');
+    assert.equal(bar.attrs.flex_1, true);
+    assert.equal(bar.attrs.min_w, 16);
+    assert.equal(bar.attrs.w, undefined, 'bar must flex instead of using fixed width');
+    assert.equal(bar._children[0].attrs.w, Math.round(16 * 0.85));
+
+    let notifyCount = 0;
+    const notifyCx = { ...dummyCx, notify: () => { notifyCount++; } };
+    bar.events.on_size_change({ width: 100, height: 5 }, notifyCx);
+    bar.events.on_size_change({ width: 100, height: 5 }, notifyCx);
+    assert.equal(notifyCount, 1, 'notify fires only when measured bar width changes');
+
+    const resizedTree = view.render(dummyCx);
+    const resizedBar = findById(resizedTree, 'limits-bar-claude-5h');
+    assert.equal(resizedBar._children[0].attrs.w, 85, 'fill scales proportionally to measured width');
+    assert.ok(resizedBar._children[1].attrs.left > 16, 'plan tick scales proportionally to measured width');
+
+    const withoutReset = findById(resizedTree, 'limits-cell-claude-7d');
+    assert.deepEqual(collectText(withoutReset), ['40%']);
+    assert.equal(withoutReset._children[1]._children.length, 1, 'no empty reset node or trailing gap when resets is missing');
+    assert.equal(withoutReset.attrs.tooltip, 'Claude 7Д: 40%');
+  } finally {
+    limitsService.data = prevData;
+    sharedState.set('prodsovet.limits.v1', prevShared);
+  }
 });
 
 await test('Status bar is unloaded: keeps counts/lang/palette and omits limits/spending and limits.py poll', async () => {
