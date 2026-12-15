@@ -309,7 +309,12 @@ await test('LimitsView renders agent table, configured providers, reset tooltip,
 
   const claude5h = findById(tree, 'limits-cell-claude-5h');
   assert.ok(claude5h.attrs.tooltip.includes('↻'));
-  assert.ok(collectText(claude5h).includes('22%'));
+  const claude5hText = collectText(claude5h);
+  assert.equal(claude5hText[0], '22%');
+  assert.ok(claude5hText.some((s) => s.startsWith('↻')), 'reset time is shown in cell');
+  const rstNode = claude5h._children.at(-1);
+  assert.equal(rstNode.attrs.text_color, host.theme().dim);
+  assert.equal(rstNode.attrs.text_size, 13);
 
   const cr = findById(tree, 'limits-provider-cr');
   const crText = collectText(cr).join(' ');
@@ -338,6 +343,41 @@ await test('LimitsView renders agent table, configured providers, reset tooltip,
   findById(collapsedTree, 'limits-toggle').events.on_click({}, dummyCx);
   assert.equal(sharedState.get('prodsovet.limitsCollapsed'), false);
   assert.ok(findById(view.render(dummyCx), 'limits-agents-table'));
+});
+
+await test('LimitsView renders reset time after percent and omits it cleanly without resets', () => {
+  propsNow = { role: 'limits' };
+  const prevData = limitsService.data;
+  const prevShared = sharedState.get('prodsovet.limits.v1');
+  try {
+    const nextSnapshot = {
+      at: Math.floor(Date.now() / 1000),
+      claude: {
+        '5h': { used: 85, resets: Math.floor(Date.now() / 1000) + 3 * 3600 + 60 },
+        '7d': { used: 40 },
+      },
+    };
+    limitsService.data = nextSnapshot;
+    sharedState.set('prodsovet.limits.v1', nextSnapshot);
+    const view = new ProdSovet();
+    view.init({}, dummyCx);
+    const tree = view.render(dummyCx);
+
+    const withReset = findById(tree, 'limits-cell-claude-5h');
+    assert.deepEqual(collectText(withReset), ['85%', '↻3Ч']);
+    assert.equal(withReset._children.length, 2);
+    assert.equal(withReset._children[1].attrs.text_color, host.theme().dim);
+    assert.equal(withReset._children[1].attrs.text_size, 13);
+    assert.ok(withReset.attrs.tooltip.includes('85% ↻3Ч'));
+
+    const withoutReset = findById(tree, 'limits-cell-claude-7d');
+    assert.deepEqual(collectText(withoutReset), ['40%']);
+    assert.equal(withoutReset._children.length, 1, 'no empty reset node or trailing gap when resets is missing');
+    assert.equal(withoutReset.attrs.tooltip, 'Claude 7Д: 40%');
+  } finally {
+    limitsService.data = prevData;
+    sharedState.set('prodsovet.limits.v1', prevShared);
+  }
 });
 
 await test('Status bar is unloaded: keeps counts/lang/palette and omits limits/spending and limits.py poll', async () => {

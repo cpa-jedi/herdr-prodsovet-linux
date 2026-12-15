@@ -52,7 +52,7 @@ function renderPlanFactBar(t, used, resets, key) {
   const plan = resets && span ? Math.min(1, Math.max(0, 1 - (resets - Date.now() / 1000) / span)) : null;
   const fact = Math.min(1, Math.max(0, used / 100));
   const color = used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
-  const W = 32;
+  const W = 16;
   return div().w(W).h(5).flex_none().relative().bg(t.input + "66")
     .child(div().absolute().top(0).left(0).h(5).w(Math.max(1, Math.round(W * fact))).bg(color))
     .when(plan != null, (el) => el.child(div().absolute().top(-2).left(Math.min(W - 1, Math.round(W * plan))).w(1).h(9).bg(t.foreground)));
@@ -181,15 +181,21 @@ export class LimitsView {
     const color = used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
     const rst = resetIn(w.resets);
     const tip = `${label} ${wLabel}: ${used}%${rst ? ` ${rst}` : ""}`;
-    return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().min_w(0).gap(5).items_center().tooltip(tip)
-      .child(renderPlanFactBar(t, used, w.resets, windowKey))
-      .child(div().flex_none().text_size(fontSize("limits.body")).text_color(color).child(`${used}%`));
+    return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().min_w(0).flex_wrap().gap(3).items_center().tooltip(tip)
+      .child(
+        h_flex().flex_none().gap(3).items_center()
+          .child(renderPlanFactBar(t, used, w.resets, windowKey))
+          .child(div().flex_none().text_size(fontSize("limits.body")).text_color(color).child(`${used}%`)),
+      )
+      .when(Boolean(rst), (el) =>
+        el.child(div().flex_none().text_size(fontSize("limits.body")).text_color(t.dim).child(rst)),
+      );
   }
 
   renderAgentRow(t, agentKey, src) {
     const label = AGENT_LABELS[agentKey] ?? agentKey;
-    return h_flex().id(`limits-agent-${agentKey}`).h(metric("limits.row")).flex_none().items_center().gap(6)
-      .child(div().w(84).flex_none().truncate().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
+    return h_flex().id(`limits-agent-${agentKey}`).min_h(metric("limits.row")).flex_none().items_center().gap(4)
+      .child(div().w(70).flex_none().truncate().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
         .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
         .child(label))
       .child(this.renderWindowCell(t, agentKey, "5h", src))
@@ -219,7 +225,7 @@ export class LimitsView {
     return v_flex().id("limits-panel").size_full().min_h(0).rounded(radius(10)).overflow_hidden()
       .bg(t.background).border_1().border_color(t.border).text_color(t.foreground)
       .child(
-        h_flex().id("limits-toggle").h(metric("limits.header")).flex_none().px(10).gap(6).items_center().cursor_pointer()
+        h_flex().id("limits-toggle").h(metric("limits.header")).flex_none().px(8).gap(6).items_center().cursor_pointer()
           .when(!this.collapsed, (el) => el.border_b(1).border_color(t.border))
           .hover((s) => s.bg(t.hover))
           .on_click((_e, clickCx) => this.toggleCollapse(clickCx))
@@ -231,13 +237,13 @@ export class LimitsView {
       )
       .when(!this.collapsed, (root) =>
         root.child(
-          v_flex().id("limits-body").flex_1().min_h(0).overflow_y_scroll().px(10).py(6).gap(6)
+          v_flex().id("limits-body").flex_1().min_h(0).overflow_y_scroll().px(8).py(6).gap(6)
             .when(agentsList.length > 0, (body) =>
               body.child(
                 v_flex().id("limits-agents-table").gap(2)
                   .child(
-                    h_flex().h(20).flex_none().items_center().gap(6).text_size(fontSize("limits.meta")).text_color(t.dim)
-                      .child(div().w(84).flex_none().truncate().child(L("Agent", "Агент")))
+                    h_flex().h(20).flex_none().items_center().gap(4).text_size(fontSize("limits.meta")).text_color(t.dim)
+                      .child(div().w(70).flex_none().truncate().child(L("Agent", "Агент")))
                       .child(div().flex_1().min_w(0).child(L("5H", "5Ч")))
                       .child(div().flex_1().min_w(0).child(L("7D", "7Д"))),
                   )
