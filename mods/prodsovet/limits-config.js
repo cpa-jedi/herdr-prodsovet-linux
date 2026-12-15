@@ -6,7 +6,7 @@ export const LIMITS_AGENTS = ["claude", "codex", "antigravity"];
 export const AGENT_LABELS = {
   claude: "Claude",
   codex: "Codex",
-  antigravity: "Antigravity",
+  antigravity: "Agy",
 };
 
 export const PROVIDER_DEFAULTS = {
