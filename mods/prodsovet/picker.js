@@ -15,6 +15,8 @@ import { div, svg } from "gpui-kit";
 import { activitySpinner, googleActivityColor, px } from "./agency.js";
 import { spaceLabel } from "./filesystem.js";
 import { spaceColor } from "./space-colors.js";
+import { tabLeadPane, customSessionName } from "./session-names.js";
+import { readSessionNames } from "./session-rename.js";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
 
@@ -51,6 +53,8 @@ export class Picker {
   rows() {
     const f = this.filter.toLowerCase();
     const all = agents();
+    const allPanes = panes();
+    const namesMap = readSessionNames();
     const live = terminals().filter((x) => x.state === "live");
     const byAddress = new Map(live.map(t => [t.address, t]));
     const teamOf = (addrs) => {
@@ -63,10 +67,12 @@ export class Picker {
       const ctxs = w.tabs
         .map((ctx) => {
           const mine = all.filter((a) => a.tab === ctx.id);
+          const lead = tabLeadPane(allPanes, ctx.id);
+          const displayName = customSessionName(namesMap, lead?.terminal) || ctx.name;
           const working = mine.find(a => a.status === "working" && a.focused) ?? mine.find(a => a.status === "working");
-          return { w, ctx, mine, google: googleActivityColor(working ?? mine[0], byAddress), team: teamOf(mine.map((a) => a.address)) };
+          return { w, ctx, displayName, mine, google: googleActivityColor(working ?? mine[0], byAddress), team: teamOf(mine.map((a) => a.address)) };
         })
-        .filter((c) => !f || [spaceLabel(w), c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
+        .filter((c) => !f || [spaceLabel(w), c.displayName, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
       return { w, ctxs };
     });
     const busy = groups.filter((p) => p.w.status && p.ctxs.length);
@@ -204,7 +210,7 @@ export class Picker {
         .when(!on, (el) => el.hover((s) => s.bg(t.foreground + "0b")))
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status, r.google))
-        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
+        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.displayName ?? r.ctx.name))
         .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child(L("needs you", "ждёт тебя"))))
         .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child(L("finished", "готово"))))
         .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));

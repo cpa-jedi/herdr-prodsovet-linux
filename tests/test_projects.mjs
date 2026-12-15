@@ -82,6 +82,7 @@ const tabsModule=await load(path.join(root,'mods/prodsovet/file-tabs.js'));await
 const openerModule=await load(path.join(root,'mods/prodsovet/open-project.js'));await openerModule.evaluate();
 const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));await subMenuModule.evaluate();
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
+const renameModule=await load(path.join(root,'mods/prodsovet/session-rename.js'));await renameModule.evaluate();
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
 const allViewTasks=[];
 const spawnWithCancel=(fn,opts,viewTasks=null)=>{
@@ -1156,6 +1157,116 @@ try {
      assert.deepEqual(plain(calls),[]);
    } finally {
      state.set('layout',savedLayout);sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;calls.length=0;
+   }
+ });
+
+ await test('session rename unifies PROJECTS/SESSIONS cards, Tabs, tooltips, TabMenu, SubAgentMenu, and split tabs cleanly',()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedView=state.get('projects.view.v1'),savedLayout=state.get('layout'),savedNames=state.get('prodsovet.sessionNames.v1');
+   try {
+     state.set('layout','PA-Advanced');
+     state.delete('prodsovet.sessionNames.v1');
+     sp=plain(sp);ps=plain(ps);ts=plain(ts);ag=plain(ag);
+     const tabsView=new tabsModule.namespace.default();tabsView.init();
+
+     // 1) Right-click main card ag-a1 opens session-menu without focusing pane or starting drag
+     calls.length=0;
+     state.set('projects.view.v1','projects');
+     let tree=owner.render(cx);
+     const dRight=dispatch(tree,'ag-a1','on_mouse_down_right');
+     assert.equal(dRight.stopped,true);
+     assert.equal(calls.some(c=>c.name==='pane.focus'),false);
+     const menuOverlay=calls.find(c=>c.overlay)?.overlay;
+     assert.equal(menuOverlay.props.role,'session-menu');
+     assert.equal(menuOverlay.props.address,'a1');
+
+     // Render SessionMenu (no custom name yet -> only item-rename, no item-reset-name)
+     pr=menuOverlay.props;
+     const sessMenu=new renameModule.namespace.SessionMenu();sessMenu.init({},cx);
+     let smTree=sessMenu.render();
+     assert.ok(byId(smTree,'item-rename'));
+     assert.equal(byId(smTree,'item-reset-name'),undefined);
+
+     // Click Rename -> opens rename-session dialog pre-focused; submit saves unified name
+     calls.length=0;
+     byId(smTree,'item-rename').events.on_click({},cx);
+     const dlgOverlay=calls.find(c=>c.overlay)?.overlay;
+     assert.equal(dlgOverlay.props.role,'rename-session');
+     pr=dlgOverlay.props;
+     const dlg=new renameModule.namespace.RenameSession();dlg.init({},cx);
+     dlg.input.set_value('  Lead Architect  ');
+     dlg.input.events.change({},cx);
+     calls.length=0;
+     dlg.input.events.submit({},cx);
+     assert.equal(state.get('prodsovet.sessionNames.v1').a1,'Lead Architect');
+     assert.ok(calls.some(c=>'close' in c));
+
+     // Card (PROJECTS + SESSIONS), tooltip, and Tab all display "Lead Architect" identically
+     pr={role:'projects'};
+     tree=owner.render(cx);
+     assert.ok(text(byId(tree,'ag-a1')).includes('Lead Architect'));
+     state.set('projects.view.v1','sessions');
+     tree=owner.render(cx);
+     assert.ok(text(byId(tree,'ag-a1')).includes('Lead Architect'));
+     let tabBar=tabsView.render();
+     assert.ok(text(byId(tabBar,'tab-agent')).includes('Lead Architect'));
+
+     // Re-opening SessionMenu now offers Reset name, which reverts to automatic name cleanly
+     calls.length=0;
+     dispatch(tree,'ag-a1','on_mouse_down_right');
+     pr=calls.find(c=>c.overlay).overlay.props;
+     smTree=sessMenu.render();
+     assert.ok(byId(smTree,'item-reset-name'));
+     byId(smTree,'item-reset-name').events.on_click({},cx);
+     assert.equal(state.get('prodsovet.sessionNames.v1').a1,undefined);
+     pr={role:'projects'};
+     assert.ok(!text(byId(owner.render(cx),'ag-a1')).includes('Lead Architect'));
+     assert.ok(!text(byId(tabsView.render(),'tab-agent')).includes('Lead Architect'));
+
+     // 2) Tab double-click & TabMenu "Rename" edit the tab's lead session (not tab.rename)
+     calls.length=0;
+     byId(tabsView.render(),'tab-agent').events.on_mouse_down_left({position:{x:120,y:12},click_count:2},cx);
+     const tabDlgProps=calls.find(c=>c.overlay)?.overlay.props;
+     assert.equal(tabDlgProps.role,'rename-session');
+     assert.equal(tabDlgProps.address,'a1');
+     assert.equal(tabDlgProps.tabId,'agent');
+     assert.equal(calls.some(c=>c.name==='tab.rename'),false);
+
+     pr={role:'tab-menu',target:{id:'agent',space:'main'},overlay:'menu'};
+     const tMenu=new tabMenuModule.namespace.default();tMenu.init({},cx);
+     calls.length=0;
+     byId(tMenu.render(),'item-rename').events.on_click({},cx);
+     assert.equal(calls.find(c=>c.overlay)?.overlay.props.role,'rename-session');
+     assert.equal(calls.find(c=>c.overlay)?.overlay.props.address,'a1');
+
+     // 3) Split tab: renaming second agent updates its card without overriding lead tab name
+     ps.push({pane:'p1b',terminal:'a1b',tab:'agent',cwd:repo,focused:false,program:{key:'claude',name:'Claude Code',agent:true},status:'idle',title:'Claude'});
+     ts.push({address:'a1b',state:'live',cwd:repo,created_ms:2000,program:{key:'claude',name:'Claude Code',agent:true}});
+     ag.push({address:'a1b',pane:'p1b',space:'main',tab:'agent',status:'idle',title:'Claude',program:{key:'claude',name:'Claude Code',agent:true},focused:false});
+     state.set('prodsovet.sessionNames.v1',{a1:'Main Lead',a1b:'Side Helper'});
+     pr={role:'projects'};
+     tree=owner.render(cx);
+     assert.ok(text(byId(tree,'ag-a1')).includes('Main Lead'));
+     assert.ok(text(byId(tree,'ag-a1b')).includes('Side Helper'));
+     assert.ok(text(byId(tabsView.render(),'tab-agent')).includes('Main Lead'));
+     assert.ok(!text(byId(tabsView.render(),'tab-agent')).includes('Side Helper'));
+
+     // 4) Sub-agent (child) row menu exposes Rename and Reset name and updates subRow title
+     calls.length=0;
+     dispatch(owner.render(cx),'sub-a3','on_mouse_down_right');
+     const subProps=calls.find(c=>c.overlay)?.overlay.props;
+     assert.equal(subProps.role,'sub-menu');
+     pr=subProps;
+     const subMenu=new subMenuModule.namespace.default();subMenu.init({},cx);
+     assert.ok(byId(subMenu.render(),'sub-menu-rename'));
+     state.set('prodsovet.sessionNames.v1',{...state.get('prodsovet.sessionNames.v1'),a3:'API Worker'});
+     assert.ok(byId(subMenu.render(),'sub-menu-reset-name'));
+     pr={role:'projects'};
+     assert.ok(text(byId(owner.render(cx),'sub-a3')).includes('API Worker'));
+   } finally {
+     state.set('layout',savedLayout);
+     state.set('projects.view.v1',savedView??'projects');
+     if(savedNames===undefined)state.delete('prodsovet.sessionNames.v1');else state.set('prodsovet.sessionNames.v1',savedNames);
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;calls.length=0;
    }
  });
 

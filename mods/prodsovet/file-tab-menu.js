@@ -4,16 +4,39 @@ import { agency, px } from "./agency.js";
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
 import { View, div, svg } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { props, theme, run, closeOverlay, terminals, panes } from "herdr";
+import { props, theme, run, closeOverlay, terminals, panes, spaces } from "herdr";
 import { newTerminal } from "./filesystem.js";
 import { returnToParentItem } from "./sub-menu.js";
+import { tabLeadPane, manualTabName } from "./session-names.js";
+import { getSessionCustomName, openRenameSession, setSessionName } from "./session-rename.js";
 export default class TabMenu extends View {
   init(_p, cx) { this.h = cx.focus_handle(); this.h.focus(); }
   render() {
     const p = props(), t = theme();
-    const all = terminals(), tabPanes = panes().filter(pane => pane.tab === p.target.id);
+    const all = terminals(), allPanes = panes(), tabPanes = allPanes.filter(pane => pane.tab === p.target.id);
+    const tab = (spaces?.() ?? []).flatMap(s => s.tabs).find(x => x.id === p.target.id) ?? null;
+    const lead = tabLeadPane(allPanes, p.target.id);
+    const leadTerm = lead?.terminal ?? null;
+    const progName = lead?.program?.name ?? null;
+    const custom = getSessionCustomName(leadTerm);
+    const manual = manualTabName(tab, progName);
     const list = [
-      ["rename", L("Rename", "Переименовать"), "pencil", () => run("tab.rename", { id: p.target.id })],
+      ["rename", L("Rename", "Переименовать"), "pencil", () => {
+        if (leadTerm) {
+          openRenameSession({
+            address: leadTerm,
+            tabId: p.target.id,
+            currentName: custom ?? manual ?? "",
+            autoName: progName || tab?.name || "",
+            programName: progName,
+          });
+        } else {
+          run("tab.rename", { id: p.target.id });
+        }
+      }],
+      ...((custom || manual) ? [["reset-name", L("Reset name", "Сбросить имя"), "refresh", () => {
+        setSessionName({ address: leadTerm, tabId: p.target.id, name: "", programName: progName });
+      }]] : []),
       ["new", L("New terminal", "Новый терминал"), "terminal", () => newTerminal("tab", p.target.space)],
     ];
     for (const pane of tabPanes) {

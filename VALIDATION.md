@@ -1,5 +1,13 @@
 # Validation record
 
+## Unreleased: Unified session rename (2026-12-14)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: 90 Python unit tests (84 passed, 6 skipped Windows/macOS-only) and all 16 Node suites passed, including `tests/test_session_names.mjs` (6 unit tests: normalization/60-char cap, prototype-safe lookup, set/reset, `custom > manual tab.name > auto` priority, `tabLeadPane`, safe pruning), `tests/test_archive.mjs` (41 tests, including custom session name in snapshot & `displayName`), and `tests/test_projects.mjs` (56 tests covering right-click card menu without focus/drag interference, `Input` dialog submit & reset, unified display across `PROJECTS`/`SESSIONS`/`Tabs`, tab double-click & `TabMenu` editing lead session, split-tab behavior, and helper `SubAgentMenu` rename/reset).
+- `herdr-app check` passed on `mods/prodsovet`.
+- Not checked live in this worktree step: interactive typing in the `RenameSession` dialog inside an installed Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Reviewer role, delegated approvals, and cleanup rule (2026-12-14)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

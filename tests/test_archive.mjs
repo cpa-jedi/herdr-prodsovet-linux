@@ -853,4 +853,17 @@ await test('H2-7: UTF-8 byte trim drops unmarked, old indexes, then marked; reco
   assert.deepEqual(M.resumeBehavior(null),{note:null,action:'open-terminal'});
  });
 
+ await test('custom session name from sessionNames overrides tabName in snapshot and archive displayName', ()=>{
+  const s=M.snapshot({
+   terminals:[T({address:'t40',created:5000,key:'claude',agent:true,shell:false,pid:900,fg:fgClaude(900),title:'Ignored title'})],
+   panes:[{pane:'p40',terminal:'t40',tab:'tb40',cwd:'/tmp/p',program:{key:'codex',agent:true}}],
+   spaces:[{id:'sp1',tabs:[{id:'tb40',space:'sp1',name:'2',named:false}]}],
+   machines:[{name:null,layout:'ready'}],
+   sessionNames:{t40:'Renamed Review'},
+  });
+  const snapEntry=s.terms.get('t40');
+  assert.equal(snapEntry.tabName,'Renamed Review');
+  assert.equal(M.displayName({tabName:snapEntry.tabName,title:'Ignored title',lastCwd:'/tmp/p'}),'Renamed Review');
+ });
+
 console.log(`1..${n}`);

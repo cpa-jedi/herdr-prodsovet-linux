@@ -7,6 +7,8 @@ import { appearance, fontSize, metric, radius, style, labelFont, L } from "./app
 import { div, image, svg } from "gpui-kit";
 import { word, artFrame, artPath, artKind, ART_FRAMES } from "./creatures.js";
 import { conversationTitle } from "./antigravity-titles.js";
+import { customSessionName, manualTabName } from "./session-names.js";
+import { readSessionNames, openSessionMenu } from "./session-rename.js";
 import { spaceLabel } from "./filesystem.js";
 import { ProjectTree } from "./projects.js";
 import { archive } from "./archive.js";
@@ -73,7 +75,10 @@ function sameId(live, l) {
   return live === id || live === bare;
 }
 
-function title(tab, l, terminal) {
+function title(tab, l, terminal, customName = null) {
+  if (customName) return customName;
+  const manual = manualTabName(tab, l?.program?.name);
+  if (manual) return manual;
   const conversation = conversationTitle(l, terminal);
   if (conversation && (!tab.named || tab.name === l.program.name)) return conversation;
   const prog = l?.program?.name;
@@ -292,7 +297,7 @@ export class Agents {
       .when(agency(), el => el.child(div().flex_none().mr(5).font_family(appearance().fonts.mono)
         .text_color(st === "working" ? google ?? accentOf(k.program, t) : t.input)
         .child(s.lines.map((l, i) => (i === s.lines.length - 1 ? `${l}─` : l ? `${l} ` : "  ")).join(""))))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.name || conversationTitle(k, k) || k.template || k.program?.name || k.address))
+      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(customSessionName(readSessionNames(), k.address) || k.name || conversationTitle(k, k) || k.template || k.program?.name || k.address))
       .when(this.hoveredSub === k.address, el => el.child(this.subMenuButton(t, k)))
       .when(showChildStatus(st), el => el.child(this.status(t, {
         ...k,
@@ -458,11 +463,17 @@ export class Agents {
       const live = clean(codexName(a.title));
       return (live && !sameId(live, a) ? live : "") || a.program?.name || "";
     };
+    const namesMap = readSessionNames();
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
       const lead = many ? a : leads.get(a.tab);
-      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, lead, live.get(lead?.terminal ?? a.address)) : conversationTitle(a, live.get(a.address)) || fallback(a)];
+      const custom = customSessionName(namesMap, a.address);
+      const autoOnlyTab = many && leads.get(a.tab)?.terminal !== a.address ? { ...tab, named: false } : tab;
+      const resolved = tab
+        ? title(autoOnlyTab, lead, live.get(lead?.terminal ?? a.address), custom)
+        : custom || conversationTitle(a, live.get(a.address)) || fallback(a);
+      return [a.address, resolved];
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
@@ -544,7 +555,25 @@ export class Agents {
           cx.notify();
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
-        .when(isChild, childMenu)
+        .on_mouse_down("right", (_e, cx) => {
+          cx?.stop_propagation?.();
+          this.dragEnd?.();
+          if (isChild) {
+            this.subMenu(a.address);
+            return;
+          }
+          const tab = tabs.get(a.tab);
+          const isLeadOfTab = !tab || leads.get(a.tab)?.terminal === a.address;
+          const manual = isLeadOfTab ? manualTabName(tab, a.program?.name) : null;
+          openSessionMenu({
+            address: a.address,
+            tabId: isLeadOfTab ? a.tab : null,
+            autoName: name,
+            manualName: manual ?? "",
+            hasManualTab: Boolean(manual),
+            programName: a.program?.name ?? null,
+          });
+        })
         // PA-Advanced: the project tree makes cards draggable (reorder).
         .when(Boolean(this.dragCard), el => this.dragCard(el, a))
         .child(div().id(`agent-fold-${a.address}`).flex_none().w(52).flex().items_center().justify_center()

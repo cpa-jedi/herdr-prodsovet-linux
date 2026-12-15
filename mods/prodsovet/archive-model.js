@@ -10,6 +10,8 @@
 //   created_ms stay the same. Card key = `${termKey}/${gen}`.
 // - conversation: (machine, kind, profile, sessionId).
 
+import { customSessionName } from "./session-names.js";
+
 export const VERSION = 1;
 export const DAY = 86400000;
 export const RETENTION_MS = 90 * DAY;
@@ -222,7 +224,7 @@ export function resumeHints(e) {
 // ---------------------------------------------------------------- snapshot
 // One read of terminals()/panes()/spaces()/machines() per render.
 
-export function snapshot({ terminals = [], panes = [], spaces = [], machines = [] }) {
+export function snapshot({ terminals = [], panes = [], spaces = [], machines = [], sessionNames = null } = {}) {
   const ready = new Map(machines.map(m => [m?.name ?? null, m?.layout === "ready"]));
   const tabs = new Map();
   for (const s of spaces) for (const t of s?.tabs ?? []) tabs.set(t.id, { space: s.id, named: Boolean(t.named), name: t.name, machine: s.machine ?? null });
@@ -244,12 +246,13 @@ export function snapshot({ terminals = [], panes = [], spaces = [], machines = [
     const kind = kindOfProgram(t.program?.key ?? null) ?? fgKind;
     // Up while it shows, until the foreground is a shell again.
     const agent = Boolean(kind) && !fgShell && !(t.program?.shell && !t.program?.agent);
+    const custom = customSessionName(sessionNames, t.address);
     return {
       address: t.address, machine, createdMs: t.created_ms, pid: isInt(t.pid) ? t.pid : null, tk: termKey(machine, t.address, t.created_ms),
       kind: agent ? kind : null, programAgent: Boolean(t.program?.agent), wrapperShell: !agent && isWrapperShell(fgArgv), fgKind: agent && fgKind === kind ? fgKind : null, fgPid, fgArgv, fgCwd: str(fg?.cwd) ? fg.cwd : null,
       argv: Array.isArray(t.argv) ? t.argv : [], cwd: str(t.cwd) ? t.cwd : null, parent: str(t.parent) ? t.parent : null,
       pane: p ? p.pane : null, lastCwd: p?.cwd ?? (str(fg?.cwd) ? fg.cwd : null),
-      space: tab?.space ?? null, tab: p?.tab ?? t.labels?.["herdr.tab"] ?? null, tabName: tab?.named ? tab.name : null,
+      space: tab?.space ?? null, tab: p?.tab ?? t.labels?.["herdr.tab"] ?? null, tabName: custom || (tab?.named ? tab.name : null),
       title: str(t.title) ? t.title : "", template: t.template ?? null,
     };
   };
