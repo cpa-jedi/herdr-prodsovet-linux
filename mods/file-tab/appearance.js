@@ -80,6 +80,11 @@ export const allProfiles = {
         "title": 16,
         "body": 13,
         "hint": 12
+      },
+      "limits": {
+        "title": 12,
+        "body": 13,
+        "meta": 12
       }
     },
     "metrics": {
@@ -123,6 +128,11 @@ export const allProfiles = {
       },
       "tabMenu": {
         "row": 32
+      },
+      "limits": {
+        "header": 30,
+        "row": 26,
+        "providerRow": 46
       }
     },
     "brandColors": {
@@ -335,6 +345,11 @@ export const allProfiles = {
         "title": 16,
         "body": 13,
         "hint": 12
+      },
+      "limits": {
+        "title": 12,
+        "body": 13,
+        "meta": 12
       }
     },
     "metrics": {
@@ -378,6 +393,11 @@ export const allProfiles = {
       },
       "tabMenu": {
         "row": 32
+      },
+      "limits": {
+        "header": 30,
+        "row": 26,
+        "providerRow": 46
       }
     },
     "brandColors": {

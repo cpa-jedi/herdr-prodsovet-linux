@@ -144,11 +144,31 @@ Linux has no `Ctrl+T`, which shells and fzf use in the terminal: a new terminal 
 ## Privacy
 
 Mods run programs and work with your files. [ACCESS.md](ACCESS.md) lists what each one
-reads, runs and sends. There is no telemetry. The status bar's usage limits are off by
-default. They cover Claude, Codex and Antigravity. Claude's numbers can come from Claude Code's
-own status line, with no token, on every system; without it, on macOS only, the Claude
-source reads Claude Code's token from your Keychain. The Antigravity source runs your
-`agy`. Read ACCESS.md before turning them on.
+reads, runs and sends. There is no telemetry. Agent usage limits (`claude`, `codex`,
+`antigravity`) are off by default in `limits.local.json` and appear in the collapsible
+right-side Limits block (`#limits`, visible even when `Files` is hidden). Claude's numbers
+can come from Claude Code's own status line, with no token, on every system; without it,
+on macOS only, the Claude source reads Claude Code's token from your Keychain. The
+Antigravity source runs your `agy`. Read ACCESS.md before turning them on.
+
+## Limits block configuration
+
+The Limits block reads `~/.config/herdr-app/data/prodsovet/limits-panel.json` (honoring
+`$HERDR_APP_HOME`) and auto-creates it with defaults if missing:
+
+```json
+{
+  "version": 1,
+  "agents": ["claude", "codex", "antigravity"],
+  "providers": [
+    { "id": "cr", "type": "closerouter", "name": "CloseRouter", "enabled": true },
+    { "id": "hermes", "type": "hermes-local", "name": "Hermes", "enabled": true }
+  ]
+}
+```
+
+- `agents`: ordered list of agent limit rows (`claude`, `codex`, `antigravity`), still gated by enabled sources in `limits.local.json`.
+- `providers`: ordered list of token/spending providers (`closerouter`, `hermes-local`). Set `"enabled": false` to hide one, rename via `"name"`, or pass `"path"` for `hermes-local` (defaults to `~/.hermes/state.db`). Unknown provider `type` values are safely skipped.
 
 ## PA-Light
 

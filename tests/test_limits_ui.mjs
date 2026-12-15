@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const plain = (x) => JSON.parse(JSON.stringify(x));
+const root = fileURLToPath(new URL('..', import.meta.url));
+let passed = 0;
+
+async function test(name, fn) {
+  await fn();
+  console.log(`ok ${++passed} - ${name}`);
+}
+
+// Create proxy properly so self-returns work across chaining.
+function makeEl(tag = 'div') {
+  const target = { tag, attrs: {}, _children: [], events: {} };
+  const proxy = new Proxy(target, {
+    get(t, prop) {
+      if (prop in t) return t[prop];
+      if (prop === 'child') return (c) => { if (c != null) t._children.push(c); return proxy; };
+      if (prop === 'children') return (cs) => { for (const c of cs ?? []) if (c != null) t._children.push(c); return proxy; };
+      if (prop === 'when') return (cond, fn) => (cond ? fn(proxy) : proxy);
+      if (prop.startsWith('on_')) {
+        return (...args) => {
+          const fn = args.find((a) => typeof a === 'function');
+          const key = args.length > 1 && typeof args[0] === 'string' ? `${prop}_${args[0]}` : prop;
+          if (fn) t.events[key] = fn;
+          return proxy;
+        };
+      }
+      return (...args) => {
+        t.attrs[prop] = args.length <= 1 ? (args[0] ?? true) : args;
+        return proxy;
+      };
+    },
+  });
+  return proxy;
+}
+
+function findById(node, id) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.attrs?.id === id) return node;
+  for (const ch of node._children ?? []) {
+    const hit = findById(ch, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function collectText(node, out = []) {
+  if (typeof node === 'string') { out.push(node); return out; }
+  if (!node || typeof node !== 'object') return out;
+  for (const ch of node._children ?? []) collectText(ch, out);
+  return out;
+}
+
+function findLayoutNode(node, id) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.id === id) return node;
+  for (const ch of node.children ?? []) {
+    const hit = findLayoutNode(ch, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// 1. Verify layout JSONs & appearance_profiles sizes directly
+await test('PA-Advanced and PA-Light keep standalone #limits visible when #panel is hidden and use 12-13px fonts', () => {
+  for (const name of ['PA-Advanced.json', 'PA-Light.json']) {
+    const tree = JSON.parse(fs.readFileSync(path.join(root, 'layouts', name), 'utf8'));
+    const panel = findLayoutNode(tree, 'panel');
+    const limits = findLayoutNode(tree, 'limits');
+    assert.ok(panel, `${name}: panel exists`);
+    assert.ok(limits, `${name}: limits exists`);
+    assert.equal(limits.content?.props?.role, 'limits');
+    assert.equal(findLayoutNode(panel, 'limits'), null, `${name}: limits must not live inside #panel`);
+  }
+  const profiles = JSON.parse(fs.readFileSync(path.join(root, 'appearance_profiles.json'), 'utf8')).profiles;
+  for (const pName of ['PA-Light', 'PA-Advanced']) {
+    const t = profiles[pName].text.limits;
+    assert.ok(t.title >= 12 && t.title <= 13, `${pName}: title ${t.title}`);
+    assert.ok(t.body >= 12 && t.body <= 13, `${pName}: body ${t.body}`);
+    assert.ok(t.meta >= 12 && t.meta <= 13, `${pName}: meta ${t.meta}`);
+  }
+});
+
+// 2. Host VM harness for limits-config, limits-service, LimitsView, and Status
+const files = new Map();
+const execCalls = [];
+const runCalls = [];
+const sharedState = new Map([['layout', 'PA-Advanced'], ['ui.lang', 'ru']]);
+const storage = new Map();
+let checkingMode = false;
+let propsNow = { role: 'limits' };
+let pythonHandler = async () => ({ code: 0, stdout: '{}', stderr: '' });
+let layoutTree = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanced.json'), 'utf8'));
+const timerCallbacks = [];
+
+const host = {
+  agents: () => [{ address: 't1', pane: 'p1', space: 's1', status: 'working', since: 100 }],
+  panes: () => [{ pane: 'p1', terminal: 't1', tab: 'tab1', focused: true }],
+  props: () => propsNow,
+  run: (name, args) => {
+    runCalls.push({ name, args });
+    if (name === 'layout.resize') {
+      const n = findLayoutNode(layoutTree, args.id);
+      if (n && n.size) n.size.px = args.px;
+    }
+    if (name === 'layout.hide') {
+      const n = findLayoutNode(layoutTree, args.id);
+      if (n) n.hidden = true;
+    }
+    if (name === 'layout.show') {
+      const n = findLayoutNode(layoutTree, args.id);
+      if (n) n.hidden = false;
+    }
+    return null;
+  },
+  theme: () => ({
+    foreground: '#fff', muted: '#aaa', dim: '#666', background: '#050705', chrome: '#030403',
+    border: '#222', input: '#333', hover: '#111', selected: '#141414', popover: '#0a0a0a',
+    raised: '#141414', accent: '#39ff14', working: '#39ff14', blocked: '#ff3b2f', done: '#00ffc3',
+  }),
+  home: () => '/home/tester',
+  layout: () => layoutTree,
+  window: () => ({ platform: 'linux', zoom: 1, titlebar: 'none', fullscreen: false }),
+  shared: (k) => sharedState.get(k),
+  setShared: (k, v) => sharedState.set(k, v),
+  spaces: () => [{ id: 's1', active: true, machine: null, branch: 'main', folder: '/tmp/repo', tabs: [{ id: 'tab1', active: true }] }],
+  keys: () => [],
+  focused: () => ({ space: 's1', tab: 'tab1', pane: 'p1', terminal: 't1' }),
+  exec: async (cmd, args) => {
+    execCalls.push({ cmd, args });
+    if (['py', 'python', 'python3'].includes(cmd)) return await pythonHandler(args);
+    return { code: 0, stdout: '', stderr: '' };
+  },
+  readTextFile: async (p) => (files.has(p) ? files.get(p) : null),
+  writeTextFile: async (p, text) => { files.set(p, text); },
+  hc: async () => ({ code: 1, stdout: '', stderr: '' }),
+  machines: () => [{ name: null, layout: 'ready' }],
+  knownAgents: async () => [],
+  pickFolder: async () => null,
+  watchFolder: () => Object.assign(new Promise(() => {}), { cancel() {} }),
+  setAgentOrder: () => {},
+  notify: () => {},
+  playSound: () => {},
+  appHome: () => '/tmp/fake-herdr-home',
+  checking: () => checkingMode,
+  closeOverlay: () => {},
+  settings: () => ({ dark: true }),
+  terminals: () => [{ address: 't1', state: 'live', status: 'working' }],
+  nextCommand: () => new Promise(() => {}),
+  openOverlay: () => {},
+};
+
+const ctx = vm.createContext({
+  console, Date, JSON, Object, String, Number, Array, Set, Map, Error, Boolean, Math, Infinity, Promise, RegExp,
+  setTimeout, clearTimeout,
+  localStorage: {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, v),
+    removeItem: (k) => storage.delete(k),
+  },
+});
+const cache = new Map();
+function synth(name, exports) {
+  const m = new vm.SyntheticModule(Object.keys(exports), function () {
+    for (const [k, v] of Object.entries(exports)) this.setExport(k, v);
+  }, { context: ctx, identifier: name });
+  cache.set(name, m);
+}
+synth('herdr', host);
+synth('gpui-kit', {
+  View: class {},
+  div: () => makeEl('div'),
+  svg: (p) => makeEl('svg').path(p),
+  image: (p) => makeEl('image').path(p),
+});
+synth('gpui-base', {
+  v_flex: () => makeEl('v'),
+  h_flex: () => makeEl('h'),
+  Popup: { new: (id, tr) => makeEl('popup').id(id).child(tr) },
+  ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+  Scrollbar: { new: () => makeEl('scrollbar') },
+  v_virtual_list: () => makeEl('vlist'),
+  InputState: { new: () => ({ on() {}, focus() {}, value: () => '' }) },
+  Input: { new: () => makeEl('input') },
+  TextareaState: { new: () => ({ on() {}, focus() {}, value: () => '' }) },
+  Textarea: { new: () => makeEl('textarea') },
+});
+
+const loading = new Map();
+async function load(name) {
+  if (cache.has(name)) return cache.get(name);
+  if (loading.has(name)) return loading.get(name);
+  const p = (async () => {
+    const m = new vm.SourceTextModule(fs.readFileSync(name, 'utf8'), { context: ctx, identifier: name });
+    await m.link((s, ref) => load(s.startsWith('.') ? path.resolve(path.dirname(ref.identifier), s) : s));
+    cache.set(name, m);
+    return m;
+  })();
+  loading.set(name, p);
+  return p;
+}
+
+const cfgMod = await load(path.join(root, 'mods/prodsovet/limits-config.js'));
+await cfgMod.evaluate();
+const cfg = cfgMod.namespace;
+
+const svcMod = await load(path.join(root, 'mods/prodsovet/limits-service.js'));
+await svcMod.evaluate();
+const { limitsService } = svcMod.namespace;
+
+const mainMod = await load(path.join(root, 'mods/prodsovet/main.js'));
+await mainMod.evaluate();
+const ProdSovet = mainMod.namespace.default;
+
+const dummyCx = {
+  notify() {},
+  stop_propagation() {},
+  timer: {
+    every(ms, fn) { timerCallbacks.push({ ms, fn }); },
+    after() {},
+  },
+  focus_handle: () => ({ focus() {} }),
+  spawn(fn) { return Promise.resolve().then(() => fn(dummyCx)); },
+};
+
+await test('limits-config parses defaults, custom order/names, disabled providers, and skips unknown types safely', () => {
+  const def = cfg.parseLimitsPanelConfig(null);
+  assert.equal(def.status, 'missing');
+  assert.deepEqual(plain(def.config.agents), ['claude', 'codex', 'antigravity']);
+  assert.deepEqual(plain(def.config.providers.map((p) => p.type)), ['closerouter', 'hermes-local']);
+
+  const corrupt = cfg.parseLimitsPanelConfig('{broken');
+  assert.equal(corrupt.status, 'corrupt');
+  assert.equal(corrupt.config.providers.length, 2);
+
+  const custom = cfg.parseLimitsPanelConfig(JSON.stringify({
+    version: 1,
+    agents: ['codex', 'claude'],
+    providers: [
+      { id: 'future', type: 'future-provider', name: 'Future', enabled: true },
+      { id: 'hermes', type: 'hermes-local', name: 'Hermes Local', enabled: true, path: '~/.hermes/state.db' },
+      { id: 'cr', type: 'closerouter', name: 'CR Disabled', enabled: false },
+    ],
+  }));
+  assert.equal(custom.status, 'ok');
+  assert.deepEqual(plain(custom.config.agents), ['codex', 'claude']);
+  assert.deepEqual(plain(custom.config.providers.map((p) => p.id)), ['hermes', 'cr']);
+  assert.deepEqual(plain(cfg.enabledProviders(custom.config).map((p) => [p.id, p.name])), [['hermes', 'Hermes Local']]);
+});
+
+await test('LimitsService auto-creates limits-panel.json if missing and deduplicates polling within 180s', async () => {
+  files.clear();
+  execCalls.length = 0;
+  let pyCount = 0;
+  pythonHandler = async () => {
+    pyCount++;
+    return {
+      code: 0,
+      stdout: JSON.stringify({
+        at: Math.floor(Date.now() / 1000),
+        claude: { '5h': { used: 22, resets: Math.floor(Date.now() / 1000) + 3600 }, '7d': { used: 41, resets: Math.floor(Date.now() / 1000) + 86400 } },
+        codex: { '5h': { used: 10, resets: Math.floor(Date.now() / 1000) + 1800 } },
+        providers: {
+          cr: { balance: 14.5, D: { cost: 0.42, prompt_tokens: 12000, completion_tokens: 1800, cache_read_tokens: 4000, cache_creation_tokens: 0, requests: 5 }, '7D': { cost: 2.1, prompt_tokens: 0, completion_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, requests: 20 }, '30D': { cost: 9.8, prompt_tokens: 0, completion_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, requests: 90 } },
+          hermes: { source: 'local', D: { cost: 0.12, prompt_tokens: 5400, completion_tokens: 900, cache_read_tokens: 300, cache_creation_tokens: 100, requests: 4 }, '7D': { cost: 1.5, prompt_tokens: 0, completion_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, requests: 12 }, '30D': { cost: 6.4, prompt_tokens: 0, completion_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, requests: 40 } },
+        },
+      }),
+      stderr: '',
+    };
+  };
+
+  const view1 = new ProdSovet();
+  view1.init({}, dummyCx);
+  await new Promise((r) => setTimeout(r, 20));
+  // Mount a second instance immediately: must reuse cache & NOT spawn limits.py twice!
+  const view2 = new ProdSovet();
+  view2.init({}, dummyCx);
+  await limitsService.refresh(dummyCx);
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(pyCount, 1, 'limits.py must run only once per 180s interval');
+  const createdCfg = files.get('/tmp/fake-herdr-home/data/prodsovet/limits-panel.json');
+  assert.ok(createdCfg, 'limits-panel.json must be auto-created under appHome');
+  assert.deepEqual(plain(JSON.parse(createdCfg).providers.map((p) => p.type)), ['closerouter', 'hermes-local']);
+  assert.ok(sharedState.get('prodsovet.limits.v1')?.claude);
+});
+
+await test('LimitsView renders agent table, configured providers, reset tooltip, and collapses cleanly', () => {
+  propsNow = { role: 'limits' };
+  const view = new ProdSovet();
+  view.init({}, dummyCx);
+
+  // Hiding #panel leaves #limits visible in layout
+  host.run('layout.hide', { id: 'panel' });
+  assert.equal(findLayoutNode(layoutTree, 'panel').hidden, true);
+  assert.notEqual(findLayoutNode(layoutTree, 'limits').hidden, true);
+
+  const tree = view.render(dummyCx);
+  assert.ok(findById(tree, 'limits-panel'));
+  assert.ok(findById(tree, 'limits-agents-table'));
+  assert.ok(findById(tree, 'limits-agent-claude'));
+  assert.ok(findById(tree, 'limits-agent-codex'));
+  assert.equal(findById(tree, 'limits-agent-antigravity'), null, 'disabled/absent agent is not shown');
+
+  const claude5h = findById(tree, 'limits-cell-claude-5h');
+  assert.ok(claude5h.attrs.tooltip.includes('↻'));
+  assert.ok(collectText(claude5h).includes('22%'));
+
+  const cr = findById(tree, 'limits-provider-cr');
+  const crText = collectText(cr).join(' ');
+  assert.ok(crText.includes('CloseRouter'));
+  assert.ok(crText.includes('$14.50'));
+  assert.ok(crText.includes('$0.42'));
+
+  const hermes = findById(tree, 'limits-provider-hermes');
+  const hermesText = collectText(hermes).join(' ');
+  assert.ok(hermesText.includes('Hermes'));
+  assert.ok(hermesText.includes('in 5k'));
+
+  // Collapse toggle
+  runCalls.length = 0;
+  findById(tree, 'limits-toggle').events.on_click({}, dummyCx);
+  assert.equal(sharedState.get('prodsovet.limitsCollapsed'), true);
+  assert.equal(storage.get('limitsCollapsed'), 'true');
+  assert.equal(runCalls.at(-1).name, 'layout.resize');
+  assert.equal(runCalls.at(-1).args.px, 30);
+
+  const collapsedTree = view.render(dummyCx);
+  assert.equal(findById(collapsedTree, 'limits-agents-table'), null);
+  assert.equal(findById(collapsedTree, 'limits-providers'), null);
+
+  // Expand back
+  findById(collapsedTree, 'limits-toggle').events.on_click({}, dummyCx);
+  assert.equal(sharedState.get('prodsovet.limitsCollapsed'), false);
+  assert.ok(findById(view.render(dummyCx), 'limits-agents-table'));
+});
+
+await test('Status bar is unloaded: keeps counts/lang/palette and omits limits/spending and limits.py poll', async () => {
+  execCalls.length = 0;
+  propsNow = { role: 'status' };
+  const statusView = new ProdSovet();
+  statusView.init({}, dummyCx);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(execCalls.filter((c) => c.args?.some?.((a) => String(a).includes('limits.py'))).length, 0);
+  const statusText = collectText(statusView.render(dummyCx)).join(' ');
+  assert.ok(statusText.includes('АГЕНТЫ 1'));
+  assert.ok(statusText.includes('КОМАНДЫ'));
+  for (const removed of ['CLAUDE', 'CODEX', 'AGY', 'BAL', 'CloseRouter']) {
+    assert.equal(statusText.includes(removed), false, `Status must not render ${removed}`);
+  }
+});

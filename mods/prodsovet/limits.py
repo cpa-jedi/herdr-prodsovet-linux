@@ -16,13 +16,18 @@ Anthropic's Claude Code terms do not allow for other tools. The status line
 source needs no token. Codex reads local logs only,
 and Antigravity invokes its own CLI directly.
 """
+import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+import contextlib
+from datetime import datetime, timedelta
 import glob
 import json
+import math
 import os
 from pathlib import Path
 import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -233,34 +238,189 @@ def closerouter():
     return module.usage()
 
 
-def main():
-    config_path = Path(__file__).with_name("limits.local.json")
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        if not isinstance(config, dict):
-            config = {}
-    except (OSError, ValueError):
-        config = {}
-    sources = (("claude", claude), ("codex", codex), ("antigravity", antigravity), ("closerouter", closerouter))
-    enabled = [(name, fn) for name, fn in sources if config.get(name) is True]
-    result = {"at": time.time()}
-    if len(enabled) == 1:
-        name, fn = enabled[0]
-        try:
-            result[name] = fn()
-        except Exception as error:
-            result[name] = {"error": type(error).__name__}
-    elif len(enabled) > 1:
-        def run_one(fn):
-            try:
-                return fn()
-            except Exception as error:
-                return {"error": type(error).__name__}
+_HERMES_NUMERIC_COLS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "estimated_cost_usd",
+    "actual_cost_usd",
+    "api_call_count",
+)
 
-        with ThreadPoolExecutor(max_workers=len(enabled)) as pool:
-            futures = [(name, pool.submit(run_one, fn)) for name, fn in enabled]
-            for name, future in futures:
-                result[name] = future.result()
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    return val if math.isfinite(val) and val >= 0 else None
+
+
+def hermes_local(db_path=None, now=None):
+    """Read-only token and estimated cost totals from Hermes SQLite state.db.
+
+    Reads ONLY numeric timestamp, token count, call count and cost columns from
+    `sessions`. Never reads message text, titles, prompts, secrets or network.
+    """
+    raw_path = (
+        Path(os.path.expanduser(str(db_path)))
+        if db_path
+        else Path(os.environ.get("HERMES_HOME") or (Path(HOME) / ".hermes")) / "state.db"
+    )
+    st = raw_path.lstat()
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError("Refusing symlinked Hermes state database")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("Hermes state path is not a regular file")
+    db_real = raw_path.resolve(strict=True)
+    uri = db_real.as_uri() + "?mode=ro"
+
+    ref = datetime.now() if now is None else datetime.fromtimestamp(now)
+    today = ref.date()
+    day_end = datetime.combine(today + timedelta(days=1), datetime.min.time()).timestamp()
+    bounds = (
+        ("D", datetime.combine(today, datetime.min.time()).timestamp()),
+        ("7D", datetime.combine(today - timedelta(days=6), datetime.min.time()).timestamp()),
+        ("30D", datetime.combine(today - timedelta(days=29), datetime.min.time()).timestamp()),
+    )
+    periods = {
+        name: {
+            "cost": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_creation_tokens": 0,
+            "requests": 0,
+            "sessions": 0,
+        }
+        for name, _ in bounds
+    }
+
+    with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall() if len(row) > 1}
+        if "started_at" not in cols:
+            raise ValueError("Missing Hermes sessions table")
+        selected = ["started_at"] + [col for col in _HERMES_NUMERIC_COLS if col in cols]
+        sql = f"SELECT {', '.join(selected)} FROM sessions WHERE started_at >= ? AND started_at < ?"
+        rows = conn.execute(sql, (bounds[-1][1], day_end)).fetchall()
+
+    idx = {name: i for i, name in enumerate(selected)}
+    for row in rows:
+        ts = _finite_number(row[idx["started_at"]])
+        if ts is None:
+            continue
+        in_tok = int(_finite_number(row[idx["input_tokens"]]) or 0) if "input_tokens" in idx else 0
+        out_tok = int(_finite_number(row[idx["output_tokens"]]) or 0) if "output_tokens" in idx else 0
+        cache_r = int(_finite_number(row[idx["cache_read_tokens"]]) or 0) if "cache_read_tokens" in idx else 0
+        cache_w = int(_finite_number(row[idx["cache_write_tokens"]]) or 0) if "cache_write_tokens" in idx else 0
+        calls = int(_finite_number(row[idx["api_call_count"]]) or 0) if "api_call_count" in idx else 0
+        est = _finite_number(row[idx["estimated_cost_usd"]]) if "estimated_cost_usd" in idx else None
+        act = _finite_number(row[idx["actual_cost_usd"]]) if "actual_cost_usd" in idx else None
+        cost = est if est is not None else (act if act is not None else 0.0)
+        for name, start in bounds:
+            if ts >= start:
+                bucket = periods[name]
+                bucket["cost"] += cost
+                bucket["prompt_tokens"] += in_tok
+                bucket["completion_tokens"] += out_tok
+                bucket["cache_read_tokens"] += cache_r
+                bucket["cache_creation_tokens"] += cache_w
+                bucket["requests"] += calls
+                bucket["sessions"] += 1
+
+    for bucket in periods.values():
+        bucket["cost"] = round(bucket["cost"], 6)
+    return {"source": "local", **periods}
+
+
+def adapter_closerouter(_provider_cfg):
+    return closerouter()
+
+
+def adapter_hermes_local(provider_cfg):
+    return hermes_local(db_path=provider_cfg.get("path"))
+
+
+PROVIDER_ADAPTERS = {
+    "closerouter": adapter_closerouter,
+    "hermes-local": adapter_hermes_local,
+}
+
+
+def _read_json_dict(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--panel-config", default=None)
+    args, _unknown = parser.parse_known_args(argv)
+
+    config = _read_json_dict(Path(__file__).with_name("limits.local.json"))
+    agent_sources = (("claude", claude), ("codex", codex), ("antigravity", antigravity))
+    tasks = []  # (section_or_None, key, fn)
+
+    if args.panel_config:
+        panel_cfg = _read_json_dict(args.panel_config)
+        allowed_agents = panel_cfg.get("agents")
+        for name, fn in agent_sources:
+            if config.get(name) is True and (not isinstance(allowed_agents, list) or name in allowed_agents):
+                tasks.append((None, name, fn))
+
+        raw_providers = panel_cfg.get("providers")
+        if not isinstance(raw_providers, list):
+            raw_providers = [
+                {"id": "cr", "type": "closerouter", "enabled": True},
+                {"id": "hermes", "type": "hermes-local", "enabled": True},
+            ]
+        seen_ids = set()
+        for item in raw_providers:
+            if not isinstance(item, dict) or item.get("enabled", True) is False:
+                continue
+            pid = item.get("id")
+            ptype = item.get("type")
+            adapter = PROVIDER_ADAPTERS.get(ptype) if isinstance(pid, str) and pid and pid not in seen_ids else None
+            if adapter is None:
+                continue
+            seen_ids.add(pid)
+            cfg_copy = dict(item)
+            tasks.append(("providers", pid, lambda fn=adapter, c=cfg_copy: fn(c)))
+    else:
+        sources = agent_sources + (("closerouter", closerouter),)
+        for name, fn in sources:
+            if config.get(name) is True:
+                tasks.append((None, name, fn))
+
+    result = {"at": time.time()}
+    if args.panel_config:
+        result["providers"] = {}
+
+    def run_one(fn):
+        try:
+            return fn()
+        except Exception as error:
+            return {"error": type(error).__name__}
+
+    if len(tasks) == 1:
+        section, key, fn = tasks[0]
+        value = run_one(fn)
+        if section:
+            result[section][key] = value
+        else:
+            result[key] = value
+    elif len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+            futures = [(section, key, pool.submit(run_one, fn)) for section, key, fn in tasks]
+            for section, key, future in futures:
+                value = future.result()
+                if section:
+                    result[section][key] = value
+                else:
+                    result[key] = value
     print(json.dumps(result))
 
 

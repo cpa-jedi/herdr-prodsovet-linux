@@ -42,21 +42,23 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Numbers update only while a Claude Code session is running and reports `rate_limits`.
 - Without this `statusLine` entry, Claude limits do not appear on Linux or Windows.
 
-## CloseRouter spending (Hermes)
+## CloseRouter spending & standalone Limits block (Hermes, `hermes-local`)
 
 **What it does**
 
-- Displays CloseRouter spending and balance in the status bar for Hermes Agent users: charged cost for today (`D`), 7 days (`7D`), and 30 days (`30D`) in the local time zone, plus account balance (`BAL`), with token and request counts on hover.
-- `mods/prodsovet/closerouter.py` finds the first custom provider in `~/.hermes/config.yaml` (or `$HERMES_HOME`) whose `base_url` uses `api.closerouter.dev`, reads its `key_env` from the environment or `~/.hermes/.env`, and queries `GET /v1/usage` and `GET /v1/credits` on `https://api.closerouter.dev/v1` roughly every three minutes while the status bar is visible.
+- Separates agent limits (`Claude`, `Codex`, `Antigravity` in an `Agent | 5H | 7D` table with plan/fact mini-bars and reset times in tooltips) and provider token/spending blocks into a dedicated collapsible right-side block (`#limits`) in `PA-Advanced` and `PA-Light` (`12–13 px` typography), unloading the bottom status bar and staying visible even when `#panel` (`Files`/`Changes`) is hidden.
+- Uses a single shared 180 s poller (`mods/prodsovet/limits-service.js` + `shared("prodsovet.limits.v1")`) so `agy -p /usage` and provider queries never run twice per cycle.
+- Supports pluggable provider adapters (`closerouter` billing + `hermes-local` read-only SQLite numeric aggregation over `~/.hermes/state.db` `sessions` for `D`/`7D`/`30D` without keys, network, or message text), configured via `~/.config/herdr-app/data/prodsovet/limits-panel.json` (`$HERDR_APP_HOME`, auto-created on first run with sensible defaults).
 
 **How to enable / configure**
 
-- Off by default. Set `"closerouter": true` in `~/.config/herdr-app/mods/prodsovet/limits.local.json` (see `mods/prodsovet/limits.example.json`), with a CloseRouter provider and key configured for Hermes.
+- Agent limits still respect `~/.config/herdr-app/mods/prodsovet/limits.local.json` (`--with-limits`).
+- Customize agent order/visibility, provider order, names, `enabled` flags, or `hermes-local` DB `path` in `~/.config/herdr-app/data/prodsovet/limits-panel.json`. Unknown provider `type` entries are skipped safely.
 
 **Limitations**
 
-- Shows total spending across the entire CloseRouter account (all keys), not per-session or per-agent cost.
-- Refreshes only while the status bar is shown and requires a Hermes provider with `closerouter.dev` in `base_url` and an available API key.
+- `closerouter` shows spending across the entire CloseRouter account (all keys) and requires a Hermes CloseRouter provider and key.
+- `hermes-local` shows local SQLite token counts and Hermes's recorded `estimated_cost_usd` (`actual_cost_usd` fallback), not live provider wallet balance.
 
 ## Per-element sizing via `appearance.local.json`
 
