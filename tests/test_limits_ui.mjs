@@ -213,6 +213,10 @@ const svcMod = await load(path.join(root, 'mods/prodsovet/limits-service.js'));
 await svcMod.evaluate();
 const { limitsService } = svcMod.namespace;
 
+const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
+await uiMod.evaluate();
+const { resetIn, toResetSec } = uiMod.namespace;
+
 const mainMod = await load(path.join(root, 'mods/prodsovet/main.js'));
 await mainMod.evaluate();
 const ProdSovet = mainMod.namespace.default;
@@ -371,17 +375,43 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, reset
     assert.deepEqual(collectText(agyRow._children[0]), ['Agy']);
     assert.ok(findById(tree, 'limits-cell-antigravity-5h').attrs.tooltip.startsWith('Agy 5Ч: 20%'));
 
+    // Equal 5H and 7D column layout and header alignment
+    const table = findById(tree, 'limits-agents-table');
+    assert.equal(table.attrs.w_full, true);
+    const headerRow = table._children[0];
+    assert.equal(headerRow.attrs.w_full, true);
+    assert.equal(headerRow._children[0].attrs.w, 48);
+    const headerCols = headerRow._children[1];
+    assert.equal(headerCols.attrs.flex_1, true);
+    assert.equal(headerCols.attrs.min_w, 0);
+    assert.equal(headerCols._children[0].attrs.flex_1, true);
+    assert.equal(headerCols._children[0].attrs.flex_shrink, 1);
+    assert.equal(headerCols._children[1].attrs.flex_1, true);
+    assert.equal(headerCols._children[1].attrs.flex_shrink, 1);
+    assert.equal(agyRow.attrs.w_full, true);
+    assert.equal(agyRow._children[0].attrs.w, 48);
+    const rowCols = agyRow._children[1];
+    assert.equal(rowCols.attrs.flex_1, true);
+    assert.equal(rowCols._children[0].attrs.flex_1, true);
+    assert.equal(rowCols._children[0].attrs.flex_shrink, 1);
+    assert.equal(rowCols._children[1].attrs.flex_1, true);
+    assert.equal(rowCols._children[1].attrs.flex_shrink, 1);
+
     const withReset = findById(tree, 'limits-cell-claude-5h');
     assert.deepEqual(collectText(withReset), ['85%', '↻3Ч']);
     assert.equal(withReset._children.length, 2);
     const rightGroup = withReset._children[1];
+    assert.equal(rightGroup.attrs.flex_none, true);
     assert.equal(rightGroup._children.length, 2);
+    assert.equal(rightGroup._children[0].attrs.flex_none, true);
+    assert.equal(rightGroup._children[1].attrs.flex_none, true);
     assert.equal(rightGroup._children[1].attrs.text_color, host.theme().dim);
     assert.equal(rightGroup._children[1].attrs.text_size, 13);
     assert.ok(withReset.attrs.tooltip.includes('85% ↻3Ч'));
 
     const bar = findById(tree, 'limits-bar-claude-5h');
     assert.equal(bar.attrs.flex_1, true);
+    assert.equal(bar.attrs.flex_shrink, 1);
     assert.equal(bar.attrs.min_w, 16);
     assert.equal(bar.attrs.w, undefined, 'bar must flex instead of using fixed width');
     assert.equal(bar._children[0].attrs.w, Math.round(16 * 0.85));
@@ -404,6 +434,70 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, reset
   } finally {
     limitsService.data = prevData;
     sharedState.set('prodsovet.limits.v1', prevShared);
+  }
+});
+
+await test('LimitsView handles expired resets (0% without plan tick or time), missing window (-), ms timestamps, and ru/en weekdays', () => {
+  propsNow = { role: 'limits' };
+  const prevData = limitsService.data;
+  const prevShared = sharedState.get('prodsovet.limits.v1');
+  const prevLang = sharedState.get('ui.lang');
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const futureMs = (nowSec + 3 * 3600 + 60) * 1000;
+    const pastMs = (nowSec - 600) * 1000;
+    assert.equal(toResetSec(futureMs), nowSec + 3 * 3600 + 60);
+    assert.equal(toResetSec(nowSec), nowSec);
+
+    sharedState.set('ui.lang', 'ru');
+    assert.equal(resetIn(futureMs), '↻3Ч');
+    const twoDaysLater = nowSec + 2 * 86400 + 3600;
+    const ruDays = ['ВС', 'ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ'];
+    assert.equal(resetIn(twoDaysLater), `↻${ruDays[new Date(twoDaysLater * 1000).getDay()]}`);
+
+    sharedState.set('ui.lang', 'en');
+    assert.equal(resetIn(futureMs), '↻3H');
+    const enDays = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+    assert.equal(resetIn(twoDaysLater), `↻${enDays[new Date(twoDaysLater * 1000).getDay()]}`);
+    assert.equal(resetIn(pastMs), '');
+
+    const snapshot = {
+      at: nowSec,
+      claude: {
+        '7d': { used: 12, resets: futureMs },
+      },
+      codex: {
+        '5h': { used: 56, resets: nowSec - 120 },
+        '7d': { used: 10, resets: pastMs },
+      },
+    };
+    limitsService.data = snapshot;
+    sharedState.set('prodsovet.limits.v1', snapshot);
+    const view = new ProdSovet();
+    view.init({}, dummyCx);
+    const tree = view.render(dummyCx);
+
+    // Missing 5h window renders '-'
+    const claude5h = findById(tree, 'limits-cell-claude-5h');
+    assert.deepEqual(collectText(claude5h), ['-']);
+
+    // Future ms timestamp renders normal percentage & reset countdown
+    const claude7d = findById(tree, 'limits-cell-claude-7d');
+    assert.deepEqual(collectText(claude7d), ['12%', '↻3H']);
+
+    // Expired resets (both sec and ms) clear stale % -> 0%, omit reset text, and omit plan tick & fill bar
+    for (const id of ['limits-cell-codex-5h', 'limits-cell-codex-7d']) {
+      const cell = findById(tree, id);
+      assert.deepEqual(collectText(cell), ['0%']);
+      assert.equal(cell._children[1]._children.length, 1);
+      assert.equal(cell.attrs.tooltip.includes('↻'), false);
+      const bar = cell._children[0];
+      assert.equal(bar._children.length, 0, `${id}: expired window has no fill sliver and no plan tick at the end`);
+    }
+  } finally {
+    limitsService.data = prevData;
+    sharedState.set('prodsovet.limits.v1', prevShared);
+    sharedState.set('ui.lang', prevLang);
   }
 });
 

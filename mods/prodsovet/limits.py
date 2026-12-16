@@ -38,10 +38,13 @@ HOME = os.path.expanduser("~")
 
 
 def parse_iso_timestamp(value):
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        val = float(value)
+        if not math.isfinite(val):
+            return None
+        return val / 1000.0 if val > 1e11 else val
     text = str(value).strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
@@ -64,7 +67,7 @@ def claude_status_line(path=None, now=None):
         w = data.get(key) if isinstance(data, dict) else None
         if not isinstance(w, dict) or not isinstance(w.get("used_percentage"), (int, float)):
             continue
-        resets = w.get("resets_at") if isinstance(w.get("resets_at"), (int, float)) else None
+        resets = parse_iso_timestamp(w.get("resets_at")) if isinstance(w.get("resets_at"), (int, float)) else None
         used = 0.0 if resets is not None and resets < current else float(w["used_percentage"])
         out[name] = {"used": used, "minutes": minutes, "resets": resets}
     return out or None
@@ -82,13 +85,14 @@ def claude():
     req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
         "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
     data = json.load(urllib.request.urlopen(req, timeout=15))
+    current = time.time()
     out = {}
     for key, name, minutes in (("five_hour", "5h", 300), ("seven_day", "7d", 10080)):
         w = data.get(key)
         if w and w.get("utilization") is not None:
-            resets = w.get("resets_at")
-            out[name] = {"used": w["utilization"], "minutes": minutes,
-                         "resets": parse_iso_timestamp(resets)}
+            resets = parse_iso_timestamp(w.get("resets_at"))
+            used = 0.0 if resets is not None and resets < current else float(w["utilization"])
+            out[name] = {"used": used, "minutes": minutes, "resets": resets}
     return out
 
 
@@ -110,10 +114,11 @@ def codex():
                 continue
             minutes = w.get("window_minutes") or 0
             name = "5h" if minutes <= 300 else "7d" if minutes >= 10000 else f"{minutes // 60}h"
+            resets = parse_iso_timestamp(w.get("resets_at"))
             used = w.get("used_percent", 0)
-            if w.get("resets_at") and w["resets_at"] < time.time():
+            if resets is not None and resets < time.time():
                 used = 0  # the window has rolled over since Codex last reported
-            out[name] = {"used": used, "minutes": minutes, "resets": w.get("resets_at")}
+            out[name] = {"used": used, "minutes": minutes, "resets": resets}
         if out:
             return out
     return {}
