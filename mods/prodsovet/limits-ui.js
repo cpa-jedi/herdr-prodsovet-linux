@@ -54,9 +54,10 @@ function readCollapsed() {
   return false;
 }
 
-const BAR_MIN_W = 2;
+const BAR_MIN_W = 4;
 const CELL_BAR_GAP = 3;
 const CELL_TEXT_GAP = 2;
+const ROW_COL_GAP = 6;
 
 function trackWidth(el, map, key, notifyCx, { min = 0, round = Math.ceil } = {}) {
   return el.on_size_change((size, elCx) => {
@@ -160,8 +161,12 @@ export class LimitsView {
     limitsService.attach(cx);
     this.lastSyncedTarget = null;
     this.barWidths = new Map();
+    this.nameWidths = new Map();
     this.pctWidths = new Map();
     this.rstWidths = new Map();
+    this.tableWidth = null;
+    this.lastRstFontSize = null;
+    this.lastRstZoom = null;
   }
 
   close() {
@@ -238,13 +243,14 @@ export class LimitsView {
 
     const maxPctW = colWidths.percent ?? 0;
     const maxRstW = colWidths.reset ?? 0;
+    const showReset = colWidths.showReset !== false;
 
-    return h_flex().id(`limits-cell-${cellKey}`).flex_1().flex_shrink(1).min_w(0).overflow_hidden().gap(CELL_BAR_GAP).items_center().tooltip(tip)
+    return h_flex().id(`limits-cell-${cellKey}`).flex_1().flex_shrink(1).min_w(0).gap(CELL_BAR_GAP).items_center().tooltip(tip)
       .child(renderPlanFactBar(t, cellKey, used, activeResets, windowKey, barWidths, this.cx))
       .child(
         h_flex().flex_none().gap(CELL_TEXT_GAP).items_center()
           .child(
-            h_flex().flex_none().justify_end()
+            h_flex().flex_none().justify_end().items_center()
               .when(maxPctW > 0, (el) => el.min_w(maxPctW))
               .child(
                 trackWidth(
@@ -255,29 +261,44 @@ export class LimitsView {
                 ),
               ),
           )
-          .child(
-            h_flex().flex_none().justify_start()
-              .when(maxRstW > 0, (el) => el.min_w(maxRstW))
-              .child(
-                trackWidth(
-                  div().id(`limits-rst-${cellKey}`).flex_none().whitespace_nowrap().text_size(bodySize).text_color(t.dim).child(rstText),
-                  rstWidths,
-                  cellKey,
-                  this.cx,
+          .when(showReset, (group) =>
+            group.child(
+              h_flex().flex_none().justify_start().items_center()
+                .when(maxRstW > 0, (el) => el.min_w(maxRstW))
+                .child(
+                  trackWidth(
+                    div().id(`limits-rst-${cellKey}`).flex_none().whitespace_nowrap().text_size(bodySize).text_color(t.dim).child(rstText),
+                    rstWidths,
+                    cellKey,
+                    this.cx,
+                  ),
                 ),
-              ),
+            ),
           ),
       );
   }
 
   renderAgentRow(t, agentKey, src, colWidths = {}) {
     const label = AGENT_LABELS[agentKey] ?? agentKey;
-    return h_flex().id(`limits-agent-${agentKey}`).w_full().min_w(0).overflow_hidden().h(metric("limits.row")).flex_none().items_center().gap(6)
-      .child(div().w(48).flex_none().truncate().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
-        .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
-        .child(label))
+    const nameWidths = (this.nameWidths ??= new Map());
+    const maxNameW = colWidths.name ?? 0;
+    return h_flex().id(`limits-agent-${agentKey}`).w_full().min_w(0).h(metric("limits.row")).flex_none().items_center().gap(ROW_COL_GAP)
       .child(
-        h_flex().flex_1().min_w(0).gap(6).items_center()
+        h_flex().flex_none().justify_start().items_center()
+          .when(maxNameW > 0, (el) => el.min_w(maxNameW))
+          .child(
+            trackWidth(
+              div().id(`limits-name-${agentKey}`).flex_none().whitespace_nowrap().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
+                .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
+                .child(label),
+              nameWidths,
+              agentKey,
+              this.cx,
+            ),
+          ),
+      )
+      .child(
+        h_flex().flex_1().min_w(0).gap(ROW_COL_GAP).items_center()
           .child(this.renderWindowCell(t, agentKey, "5h", src, colWidths))
           .child(this.renderWindowCell(t, agentKey, "7d", src, colWidths)),
       );
@@ -299,9 +320,18 @@ export class LimitsView {
     this.syncHeight(agentsList.length, providers.length, false);
 
     const activeKeys = new Set();
+    const activeNames = new Set(["__header__"]);
     for (const key of agentsList) {
       activeKeys.add(`${key}-5h`);
       activeKeys.add(`${key}-7d`);
+      activeNames.add(key);
+    }
+    const bodySize = fontSize("limits.body");
+    const zoom = settings()?.zoom || 1;
+    if (this.lastRstFontSize !== bodySize || this.lastRstZoom !== zoom) {
+      this.rstWidths?.clear();
+      this.lastRstFontSize = bodySize;
+      this.lastRstZoom = zoom;
     }
     for (const map of [this.barWidths, this.pctWidths, this.rstWidths]) {
       if (!map) continue;
@@ -309,9 +339,22 @@ export class LimitsView {
         if (!activeKeys.has(k)) map.delete(k);
       }
     }
+    if (this.nameWidths) {
+      for (const k of this.nameWidths.keys()) {
+        if (!activeNames.has(k)) this.nameWidths.delete(k);
+      }
+    }
+    const nameColW = this.nameWidths?.size ? Math.max(0, ...this.nameWidths.values()) : 0;
+    const pctColW = this.pctWidths?.size ? Math.max(0, ...this.pctWidths.values()) : 0;
+    const rstColW = this.rstWidths?.size ? Math.max(0, ...this.rstWidths.values()) : 0;
+    const cellFixedWithReset = BAR_MIN_W + CELL_BAR_GAP + pctColW + (rstColW > 0 ? CELL_TEXT_GAP + rstColW : 0);
+    const requiredWithReset = nameColW + ROW_COL_GAP * 2 + cellFixedWithReset * 2;
+    const showReset = this.tableWidth == null || rstColW === 0 || this.tableWidth >= requiredWithReset;
     const colWidths = {
-      percent: this.pctWidths?.size ? Math.max(0, ...this.pctWidths.values()) : 0,
-      reset: this.rstWidths?.size ? Math.max(0, ...this.rstWidths.values()) : 0,
+      name: nameColW,
+      percent: pctColW,
+      reset: rstColW,
+      showReset,
     };
 
     const chevron = icon(
@@ -338,11 +381,30 @@ export class LimitsView {
             .when(agentsList.length > 0, (body) =>
               body.child(
                 v_flex().id("limits-agents-table").w_full().min_w(0).gap(2)
+                  .on_size_change((size, tableCx) => {
+                    const curZoom = settings()?.zoom || 1;
+                    const nextW = size?.width > 0 ? Math.floor(size.width / curZoom) : 0;
+                    if (nextW > 0 && nextW !== this.tableWidth) {
+                      this.tableWidth = nextW;
+                      (tableCx ?? this.cx)?.notify?.();
+                    }
+                  })
                   .child(
-                    h_flex().w_full().min_w(0).h(20).flex_none().items_center().gap(6).text_size(fontSize("limits.meta")).text_color(t.dim)
-                      .child(div().w(48).flex_none().truncate().child(L("Agent", "Агент")))
+                    h_flex().w_full().min_w(0).h(20).flex_none().items_center().gap(ROW_COL_GAP).text_size(fontSize("limits.meta")).text_color(t.dim)
                       .child(
-                        h_flex().flex_1().min_w(0).gap(6).items_center()
+                        h_flex().flex_none().justify_start().items_center()
+                          .when(colWidths.name > 0, (el) => el.min_w(colWidths.name))
+                          .child(
+                            trackWidth(
+                              div().id("limits-name-header").flex_none().whitespace_nowrap().child(L("Agent", "Агент")),
+                              (this.nameWidths ??= new Map()),
+                              "__header__",
+                              this.cx,
+                            ),
+                          ),
+                      )
+                      .child(
+                        h_flex().flex_1().min_w(0).gap(ROW_COL_GAP).items_center()
                           .child(div().flex_1().flex_shrink(1).min_w(0).child(L("5H", "5Ч")))
                           .child(div().flex_1().flex_shrink(1).min_w(0).child(L("7D", "7Д"))),
                       ),

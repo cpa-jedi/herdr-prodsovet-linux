@@ -382,12 +382,16 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, conte
     assert.deepEqual(collectText(agyRow._children[0]), ['Agy']);
     assert.ok(findById(tree, 'limits-cell-antigravity-5h').attrs.tooltip.startsWith('Agy 5Ч: 20%'));
 
-    // Equal 5H and 7D column layout and header alignment
+    // Equal 5H and 7D column layout and content-measured name/header alignment (no hardcoded 48px)
     const table = findById(tree, 'limits-agents-table');
     assert.equal(table.attrs.w_full, true);
     const headerRow = table._children[0];
     assert.equal(headerRow.attrs.w_full, true);
-    assert.equal(headerRow._children[0].attrs.w, 48);
+    assert.equal(headerRow._children[0].attrs.min_w, undefined, 'header name slot has no hardcoded width before measurement');
+    assert.equal(agyRow._children[0].attrs.min_w, undefined, 'row name slot has no hardcoded width before measurement');
+    assert.equal(findById(tree, 'limits-name-header').attrs.truncate, undefined);
+    assert.equal(findById(tree, 'limits-name-antigravity').attrs.truncate, undefined);
+    assert.equal(findById(tree, 'limits-name-antigravity').attrs.whitespace_nowrap, true);
     const headerCols = headerRow._children[1];
     assert.equal(headerCols.attrs.flex_1, true);
     assert.equal(headerCols.attrs.min_w, 0);
@@ -396,13 +400,21 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, conte
     assert.equal(headerCols._children[1].attrs.flex_1, true);
     assert.equal(headerCols._children[1].attrs.flex_shrink, 1);
     assert.equal(agyRow.attrs.w_full, true);
-    assert.equal(agyRow._children[0].attrs.w, 48);
     const rowCols = agyRow._children[1];
     assert.equal(rowCols.attrs.flex_1, true);
     assert.equal(rowCols._children[0].attrs.flex_1, true);
     assert.equal(rowCols._children[0].attrs.flex_shrink, 1);
     assert.equal(rowCols._children[1].attrs.flex_1, true);
     assert.equal(rowCols._children[1].attrs.flex_shrink, 1);
+
+    // Measure header & agent names: header and all rows adopt the global max min_w
+    findById(tree, 'limits-name-header').events.on_size_change({ width: 49, height: 18 }, dummyCx);
+    findById(tree, 'limits-name-claude').events.on_size_change({ width: 55.6, height: 18 }, dummyCx);
+    findById(tree, 'limits-name-antigravity').events.on_size_change({ width: 28, height: 18 }, dummyCx);
+    const nameAlignedTree = view.render(dummyCx);
+    assert.equal(findById(nameAlignedTree, 'limits-agents-table')._children[0]._children[0].attrs.min_w, 56);
+    assert.equal(findById(nameAlignedTree, 'limits-agent-claude')._children[0].attrs.min_w, 56);
+    assert.equal(findById(nameAlignedTree, 'limits-agent-antigravity')._children[0].attrs.min_w, 56);
 
     const withReset = findById(tree, 'limits-cell-claude-5h');
     assert.deepEqual(collectText(withReset), ['85%', '↻3Ч']);
@@ -433,9 +445,9 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, conte
     const bar = findById(tree, 'limits-bar-claude-5h');
     assert.equal(bar.attrs.flex_1, true);
     assert.equal(bar.attrs.flex_shrink, 1);
-    assert.equal(bar.attrs.min_w, 2);
+    assert.equal(bar.attrs.min_w, 4);
     assert.equal(bar.attrs.w, undefined, 'bar must flex instead of using fixed width');
-    assert.equal(bar._children[0].attrs.w, 2);
+    assert.equal(bar._children[0].attrs.w, Math.round(4 * 0.85));
 
     let notifyCount = 0;
     const notifyCx = { ...dummyCx, notify: () => { notifyCount++; } };
@@ -530,7 +542,7 @@ await test('LimitsView handles expired resets (0% without plan tick or time), mi
   }
 });
 
-await test('LimitsView measures label widths via on_size_change, takes global max across all rows and 5H/7D, grows only bars on stretch, and shrinks when text/zoom changes', () => {
+await test('LimitsView measures name/percent/reset columns via on_size_change, hides reset on narrow panels instead of clipping text, and grows only bars on stretch', () => {
   propsNow = { role: 'limits' };
   const prevData = limitsService.data;
   const prevShared = sharedState.get('prodsovet.limits.v1');
@@ -574,59 +586,93 @@ await test('LimitsView measures label widths via on_size_change, takes global ma
     assert.equal(findById(initialTree, 'limits-pct-antigravity-5h').attrs.text_color, host.theme().dim);
     assert.equal(findById(initialTree, 'limits-rst-antigravity-5h').attrs.text_color, host.theme().dim);
 
-    // Simulate GPUI on_size_change measuring actual rendered text widths across all rows and both 5H/7D columns
+    // Measure header + agent names + pct + rst across all rows and both 5H/7D columns (e.g. 16px DejaVu Sans dimensions)
+    const measuredNames = { header: 49.0, claude: 55.6, codex: 51.0, antigravity: 31.0 };
     const measuredPct = {
-      'claude-5h': 37.2, // '100%' -> ceil = 38
-      'claude-7d': 20.1, // '0%'
-      'codex-5h': 7.0,   // '–'
-      'codex-7d': 7.0,
-      'antigravity-5h': 7.0,
-      'antigravity-7d': 7.0,
+      'claude-5h': 45.8, // '100%' -> ceil = 46
+      'claude-7d': 25.0, // '0%'
+      'codex-5h': 8.0,   // '–'
+      'codex-7d': 8.0,
+      'antigravity-5h': 8.0,
+      'antigravity-7d': 8.0,
     };
     const measuredRst = {
-      'claude-5h': 38.6, // '↻59M' -> ceil = 39
-      'claude-7d': 7.0,  // '–'
-      'codex-5h': 34.4,  // '↻2H'
-      'codex-7d': 7.0,
-      'antigravity-5h': 7.0,
-      'antigravity-7d': 7.0,
+      'claude-5h': 47.6, // '↻59M' -> ceil = 48
+      'claude-7d': 8.0,  // '–'
+      'codex-5h': 43.0,  // '↻2H'
+      'codex-7d': 8.0,
+      'antigravity-5h': 8.0,
+      'antigravity-7d': 8.0,
     };
     let notifyCalls = 0;
     const notifyCx = { ...dummyCx, notify: () => { notifyCalls++; } };
-    for (const key of cellKeys) {
-      findById(initialTree, `limits-pct-${key}`).events.on_size_change({ width: measuredPct[key], height: 16 }, notifyCx);
-      findById(initialTree, `limits-rst-${key}`).events.on_size_change({ width: measuredRst[key], height: 16 }, notifyCx);
+    findById(initialTree, 'limits-name-header').events.on_size_change({ width: measuredNames.header, height: 18 }, notifyCx);
+    for (const agent of ['claude', 'codex', 'antigravity']) {
+      findById(initialTree, `limits-name-${agent}`).events.on_size_change({ width: measuredNames[agent], height: 20 }, notifyCx);
     }
-    assert.equal(notifyCalls, cellKeys.length * 2);
-
+    for (const key of cellKeys) {
+      findById(initialTree, `limits-pct-${key}`).events.on_size_change({ width: measuredPct[key], height: 20 }, notifyCx);
+      findById(initialTree, `limits-rst-${key}`).events.on_size_change({ width: measuredRst[key], height: 20 }, notifyCx);
+    }
     // Re-firing identical measurements must NOT notify again
     const prevCalls = notifyCalls;
+    findById(initialTree, 'limits-name-header').events.on_size_change({ width: measuredNames.header, height: 18 }, notifyCx);
     for (const key of cellKeys) {
-      findById(initialTree, `limits-pct-${key}`).events.on_size_change({ width: measuredPct[key], height: 16 }, notifyCx);
-      findById(initialTree, `limits-rst-${key}`).events.on_size_change({ width: measuredRst[key], height: 16 }, notifyCx);
+      findById(initialTree, `limits-pct-${key}`).events.on_size_change({ width: measuredPct[key], height: 20 }, notifyCx);
+      findById(initialTree, `limits-rst-${key}`).events.on_size_change({ width: measuredRst[key], height: 20 }, notifyCx);
     }
     assert.equal(notifyCalls, prevCalls, 'identical measured label widths must not trigger redundant notify');
 
-    // Every row and both 5H/7D columns now share global max min_w (38 for percent, 39 for reset), leaving equal bar space
+    // Every row and header share global name max (56); every cell shares global pct/rst max (46, 48)
     const alignedTree = view.render(dummyCx);
+    assert.equal(findById(alignedTree, 'limits-agents-table')._children[0]._children[0].attrs.min_w, 56);
+    for (const agent of ['claude', 'codex', 'antigravity']) {
+      assert.equal(findById(alignedTree, `limits-agent-${agent}`)._children[0].attrs.min_w, 56);
+      assert.equal(findById(alignedTree, `limits-name-${agent}`).attrs.truncate, undefined);
+    }
     for (const key of cellKeys) {
       const cell = findById(alignedTree, `limits-cell-${key}`);
       const right = cell._children[1];
-      assert.equal(right._children[0].attrs.min_w, 38, `${key}: percent slot shares global max min_w`);
+      assert.equal(cell.attrs.overflow_hidden, undefined, `${key}: cell must not clip text`);
+      assert.equal(right._children[0].attrs.min_w, 46, `${key}: percent slot shares global max min_w`);
       assert.equal(right._children[0].attrs.justify_end, true, `${key}: percent slot is right-aligned`);
-      assert.equal(right._children[1].attrs.min_w, 39, `${key}: reset slot shares global max min_w`);
-      assert.equal(findById(alignedTree, `limits-pct-${key}`).attrs.min_w, undefined, `${key}: inner pct label stays content-sized`);
-      assert.equal(findById(alignedTree, `limits-rst-${key}`).attrs.min_w, undefined, `${key}: inner rst label stays content-sized`);
+      assert.equal(right._children[1].attrs.min_w, 48, `${key}: reset slot shares global max min_w`);
+      assert.equal(findById(alignedTree, `limits-pct-${key}`).attrs.min_w, undefined);
+      assert.equal(findById(alignedTree, `limits-rst-${key}`).attrs.min_w, undefined);
     }
 
-    // Stretching the block widens only the bars; column min_w stays unchanged
+    // Narrow panel (280px outer -> 258px tableWidth < required 274px): reset column hides in ALL rows, name & pct remain whole, tooltip keeps reset, bars get equal space
+    findById(alignedTree, 'limits-agents-table').events.on_size_change({ width: 258, height: 100 }, notifyCx);
+    const narrowTree = view.render(dummyCx);
     for (const key of cellKeys) {
-      findById(alignedTree, `limits-bar-${key}`).events.on_size_change({ width: 140, height: 5 }, notifyCx);
+      assert.equal(findById(narrowTree, `limits-rst-${key}`), null, `${key}: reset column hidden when panel is too narrow`);
+      const cell = findById(narrowTree, `limits-cell-${key}`);
+      assert.equal(cell._children[1]._children.length, 1, `${key}: only percent column remains`);
+      assert.equal(cell._children[1]._children[0].attrs.min_w, 46);
     }
-    const stretchedTree = view.render(dummyCx);
-    assert.equal(findById(stretchedTree, 'limits-bar-claude-5h')._children[0].attrs.w, 140);
-    assert.equal(findById(stretchedTree, 'limits-cell-codex-7d')._children[1]._children[0].attrs.min_w, 38);
-    assert.equal(findById(stretchedTree, 'limits-cell-codex-7d')._children[1]._children[1].attrs.min_w, 39);
+    assert.deepEqual(collectText(findById(narrowTree, 'limits-cell-claude-5h')), ['100%']);
+    assert.ok(findById(narrowTree, 'limits-cell-claude-5h').attrs.tooltip.includes('100% ↻59M'), 'tooltip retains reset time when reset column hidden');
+    assert.deepEqual(collectText(findById(narrowTree, 'limits-cell-codex-5h')), ['–']);
+    assert.ok(findById(narrowTree, 'limits-cell-codex-5h').attrs.tooltip.includes('– ↻2H'));
+    const narrowRow = findById(narrowTree, 'limits-agent-claude');
+    const narrowBarW = (258 - narrowRow._children[0].attrs.min_w - 6 - 6 - 2 * (3 + 46)) / 2;
+    assert.equal(narrowBarW, 46, 'narrow row without reset gives equal 46px bars without clipping name or pct');
+
+    // Stretching panel to 300px (>= 274px) restores reset column and keeps all bars equal (17px); 340px grows only bars (37px)
+    findById(narrowTree, 'limits-agents-table').events.on_size_change({ width: 300, height: 100 }, notifyCx);
+    const restoredTree = view.render(dummyCx);
+    for (const key of cellKeys) {
+      assert.ok(findById(restoredTree, `limits-rst-${key}`), `${key}: reset column restored when table widens`);
+    }
+    const barW300 = (300 - 56 - 12 - 2 * (3 + 46 + 2 + 48)) / 2;
+    assert.equal(barW300, 17);
+    findById(restoredTree, 'limits-agents-table').events.on_size_change({ width: 340, height: 100 }, notifyCx);
+    const wideTree = view.render(dummyCx);
+    assert.equal(findById(wideTree, 'limits-agents-table')._children[0]._children[0].attrs.min_w, 56);
+    assert.equal(findById(wideTree, 'limits-cell-codex-7d')._children[1]._children[0].attrs.min_w, 46);
+    assert.equal(findById(wideTree, 'limits-cell-codex-7d')._children[1]._children[1].attrs.min_w, 48);
+    const barW340 = (340 - 56 - 12 - 2 * (3 + 46 + 2 + 48)) / 2;
+    assert.equal(barW340, 37, 'stretching table grows only bars equally across all rows and columns');
 
     // When '100%' drops to '5%' (narrower) and zoom is 1.5x, column min_w shrinks cleanly and scales by 1/zoom
     settingsOverride = { zoom: 1.5 };
@@ -637,9 +683,10 @@ await test('LimitsView measures label widths via on_size_change, takes global ma
     limitsService.data = shrunkSnapshot;
     sharedState.set('prodsovet.limits.v1', shrunkSnapshot);
     const beforeShrinkTree = view.render(dummyCx);
-    // Zoom 1.5x: logical 21px -> physical 31.5px; logical 35px -> physical 52.5px
     findById(beforeShrinkTree, 'limits-pct-claude-5h').events.on_size_change({ width: 31.5, height: 24 }, notifyCx);
     findById(beforeShrinkTree, 'limits-rst-claude-5h').events.on_size_change({ width: 52.5, height: 24 }, notifyCx);
+    findById(beforeShrinkTree, 'limits-pct-claude-7d').events.on_size_change({ width: 12, height: 24 }, notifyCx);
+    findById(beforeShrinkTree, 'limits-rst-claude-7d').events.on_size_change({ width: 12, height: 24 }, notifyCx);
     const shrunkTree = view.render(dummyCx);
     assert.equal(findById(shrunkTree, 'limits-cell-claude-5h')._children[1]._children[0].attrs.min_w, 21);
     assert.equal(findById(shrunkTree, 'limits-cell-claude-5h')._children[1]._children[1].attrs.min_w, 35);
@@ -708,14 +755,13 @@ await test('LimitsView keeps expired missing used as –/–, caps long percenta
     assert.equal(collectText(negCell)[0], '<0%');
     assert.ok(negCell.attrs.tooltip.includes('-50%'), 'tooltip keeps negative percentage');
 
-    // Header and row columns stay aligned; overflow_hidden guards prevent bleed; shrunk bar clamps fill and plan tick
+    // Header and row columns stay aligned without hardcoded 48px or overflow clipping; shrunk bar clamps fill and plan tick
     const row = findById(tree, 'limits-agent-claude');
-    assert.equal(row.attrs.overflow_hidden, true);
+    assert.equal(row.attrs.overflow_hidden, undefined);
     const table = findById(tree, 'limits-agents-table');
     const head = table._children[0];
-    assert.equal(head._children[0].attrs.w, 48);
-    assert.equal(row._children[0].attrs.w, 48);
-    assert.equal(longCell.attrs.overflow_hidden, true);
+    assert.equal(head._children[0].attrs.min_w, row._children[0].attrs.min_w);
+    assert.equal(longCell.attrs.overflow_hidden, undefined);
 
     const bar5h = findById(tree, 'limits-bar-claude-5h');
     const bar7d = findById(tree, 'limits-bar-claude-7d');
