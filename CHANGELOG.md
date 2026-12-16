@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Preserve user-selected layout theme on update (`install.py`, `sync_appearance.py`, `APPEARANCE.md`, `tests/test_install.py`): `sync_appearance.py` (`plan()`) and `install.py` (`update()`) now keep valid user-selected themes in `layouts/PA-*.json` (built-in presets `graphite`/`ink`/`moss`/`paper` and existing `themes/*.json` files) across updates and `appearance.local.json` synchronization so Herdr does not reset the layout or `.state` theme choice back to ProdAdvice (`PA-*-Night`/`PA-*-Day`), falling back to ProdAdvice only on fresh install, when a layout has no `theme`, or when the selected theme no longer exists.
+
 - Limits panel alignment (`prodsovet` `limits-ui.js`): content-measured agent name (`Agent`/agent labels), percentage (`justify_end`, capped at `999+`/`<0%` with full tooltip), and reset-countdown columns unified via `on_size_change` max width across all rows and `5H`/`7D` columns so `flex_1` bars stay equal and grow on stretch, automatically hiding the reset column on narrow panels (keeping reset in tooltip) and showing dim `–` placeholders when percentage or reset time is absent.
 
 ## 0.7.0-linux.2 (2026-12-16)
