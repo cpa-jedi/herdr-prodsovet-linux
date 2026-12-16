@@ -60,6 +60,11 @@ class InstallTests(unittest.TestCase):
         self.assertTrue((self.home / 'layouts/PA-Advanced.json').is_file())
         self.assertTrue((self.home / 'themes/PA-Advanced-Night.json').is_file())
         self.assertTrue((self.home / 'themes/PA-Advanced-Day.json').is_file())
+        for theme_name in (
+            'Catppuccin-Latte', 'Catppuccin-Frappe', 'Catppuccin-Macchiato', 'Catppuccin-Mocha',
+            'Tokyo-Night', 'Tokyo-Night-Storm', 'Tokyo-Night-Moon', 'Tokyo-Night-Day',
+        ):
+            self.assertTrue((self.home / f'themes/{theme_name}.json').is_file())
         self.assertIn('layout:PA-Advanced', json.loads((self.home / 'keys.json').read_text()))
         self.assertTrue((self.home / 'appearance_profiles.json').is_file())
         self.assertTrue((self.home / 'sync_appearance.py').is_file())

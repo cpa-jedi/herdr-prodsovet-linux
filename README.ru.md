@@ -166,6 +166,14 @@ python3 install.py --uninstall --apply
 анимированные агенты, статус-бар и форк разговора. У каждого есть тёмная и
 дневная тема (`…-Night`, `…-Day`). Новое появляется в PA-Advanced.
 
+## Темы
+
+`install.py` устанавливает в папку `themes/` Herdr 12 тем (доступны в **Settings → Look**, выбранная вами тема не меняется):
+
+- **Темы оформлений PA:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
+- **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (светлая), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (тёмные)
+- **Tokyo Night** (Apache-2.0, `licenses/TokyoNight-Apache-2.0.txt`): `Tokyo Night`, `Tokyo Night Storm`, `Tokyo Night Moon` (тёмные), `Tokyo Night Day` (светлая)
+
 Подсказку текста коммита пишет ваш Codex CLI, если он установлен, а без него —
 ваш Claude Code (`claude -p` с Haiku, без инструментов). Фрагменты диффа уходят
 через ваш аккаунт, и только пока панель Changes на экране.
