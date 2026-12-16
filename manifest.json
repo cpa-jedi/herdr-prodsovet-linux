@@ -49,7 +49,13 @@
     "themes/Tokyo-Night.json",
     "themes/Tokyo-Night-Storm.json",
     "themes/Tokyo-Night-Moon.json",
-    "themes/Tokyo-Night-Day.json"
+    "themes/Tokyo-Night-Day.json",
+    "themes/Everforest-Dark.json",
+    "themes/Everforest-Light.json",
+    "themes/Rose-Pine-Moon.json",
+    "themes/Rose-Pine-Dawn.json",
+    "themes/Gruvbox-Material-Dark.json",
+    "themes/Gruvbox-Material-Light.json"
   ],
   "former_layouts": {
     "ProdAdvice": "PA-Light",

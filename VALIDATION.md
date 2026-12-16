@@ -1,5 +1,15 @@
 # Validation record
 
+## Unreleased: Everforest, Rosé Pine & Gruvbox Material soft themes (2026-12-16)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 98 Python unit tests (92 passed, 6 skipped Windows/macOS-only, including `tests/test_install.py` verifying install/uninstall of all 6 new `themes/*.json`), and all 18 Node suites passed, including:
+  - `tests/test_theme_matrix.mjs` (39 themes across both `PA-Advanced` and `PA-Light` profiles, 1722 rendered color attributes validated per theme): 7 built-in/edge-case presets, all 18 repo `themes/*.json` (`4` `PA-*`, `4` `Catppuccin-*`, `4` `Tokyo-Night*`, `2` `Everforest-*`, `2` `Rose-Pine-*`, `2` `Gruvbox-Material-*`), and 14 user `~/.config/herdr-app/themes/*.json` files. Verified WCAG >= 4.5:1 contrast for terminal `foreground`/`background`, UI `colors.foreground` across all 8 UI surface tokens (`canvas`, `chrome`, `background`, `surface`, `popover`, `raised`, `hover`, `selected`), `muted`/`background`, `accent_foreground`/`accent`, and `solid_foreground`/`solid` on all 18 repo themes without using pure `#000000` or `#ffffff` in any of the 6 new soft-contrast themes (`Everforest-Dark`, `Rose-Pine-Moon`, `Gruvbox-Material-Dark` use 100% upstream palette colors; `Everforest-Light` keeps authentic terminal colors at 5.18:1 while minimally deepening UI `colors.foreground` `#5c6a72 -> #526068`, `muted` `#829181 -> #657366`, `dim` `#939f91 -> #768577`, and `accent`/`done` `#8da101 -> #5b6c10` because upstream light UI surfaces/accents fell below 4.5:1; `Rose-Pine-Dawn` keeps upstream terminal/foreground/pine accent and deepens UI `muted` `#797593 -> #6c6885`; `Gruvbox-Material-Light` keeps upstream terminal/foreground/blue accent and deepens UI `muted` `#7c6f64 -> #74675c` and `dim` `#928374 -> #85776a`).
+- `herdr-app check` passed on all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: interactive rendering inside an installed Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Preserve selected theme on update (2026-12-16)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

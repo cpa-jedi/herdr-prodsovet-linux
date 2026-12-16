@@ -63,6 +63,9 @@ class InstallTests(unittest.TestCase):
         for theme_name in (
             'Catppuccin-Latte', 'Catppuccin-Frappe', 'Catppuccin-Macchiato', 'Catppuccin-Mocha',
             'Tokyo-Night', 'Tokyo-Night-Storm', 'Tokyo-Night-Moon', 'Tokyo-Night-Day',
+            'Everforest-Dark', 'Everforest-Light',
+            'Rose-Pine-Moon', 'Rose-Pine-Dawn',
+            'Gruvbox-Material-Dark', 'Gruvbox-Material-Light',
         ):
             self.assertTrue((self.home / f'themes/{theme_name}.json').is_file())
         self.assertIn('layout:PA-Advanced', json.loads((self.home / 'keys.json').read_text()))

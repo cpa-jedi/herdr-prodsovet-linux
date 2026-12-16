@@ -177,11 +177,14 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 
 ## Themes
 
-`install.py` installs all 12 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
+`install.py` installs all 18 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
 
 - **PA layouts:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
 - **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (light), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (dark)
 - **Tokyo Night** (Apache-2.0, `licenses/TokyoNight-Apache-2.0.txt`): `Tokyo Night`, `Tokyo Night Storm`, `Tokyo Night Moon` (dark), `Tokyo Night Day` (light)
+- **Everforest** (MIT, `licenses/Everforest-MIT.txt`): `Everforest Dark` (medium), `Everforest Light` (medium)
+- **Rosé Pine** (MIT, `licenses/RosePine-MIT.txt`): `Rose Pine Moon` (dark), `Rose Pine Dawn` (light)
+- **Gruvbox Material** (MIT, `licenses/GruvboxMaterial-MIT.txt`): `Gruvbox Material Dark` (medium), `Gruvbox Material Light` (medium)
 
 ## Update and remove
 

@@ -168,11 +168,14 @@ python3 install.py --uninstall --apply
 
 ## Темы
 
-`install.py` устанавливает в папку `themes/` Herdr 12 тем (доступны в **Settings → Look**, выбранная вами тема не меняется):
+`install.py` устанавливает в папку `themes/` Herdr 18 тем (доступны в **Settings → Look**, выбранная вами тема не меняется):
 
 - **Темы оформлений PA:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
 - **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (светлая), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (тёмные)
 - **Tokyo Night** (Apache-2.0, `licenses/TokyoNight-Apache-2.0.txt`): `Tokyo Night`, `Tokyo Night Storm`, `Tokyo Night Moon` (тёмные), `Tokyo Night Day` (светлая)
+- **Everforest** (MIT, `licenses/Everforest-MIT.txt`): `Everforest Dark` (medium, тёмная), `Everforest Light` (medium, светлая)
+- **Rosé Pine** (MIT, `licenses/RosePine-MIT.txt`): `Rose Pine Moon` (тёмная), `Rose Pine Dawn` (светлая)
+- **Gruvbox Material** (MIT, `licenses/GruvboxMaterial-MIT.txt`): `Gruvbox Material Dark` (medium, тёмная), `Gruvbox Material Light` (medium, светлая)
 
 Подсказку текста коммита пишет ваш Codex CLI, если он установлен, а без него —
 ваш Claude Code (`claude -p` с Haiku, без инструментов). Фрагменты диффа уходят
