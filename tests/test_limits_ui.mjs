@@ -658,8 +658,45 @@ await test('LimitsView measures name/percent/reset columns via on_size_change, h
     const narrowBarW = (258 - narrowRow._children[0].attrs.min_w - 6 - 6 - 2 * (3 + 46)) / 2;
     assert.equal(narrowBarW, 46, 'narrow row without reset gives equal 46px bars without clipping name or pct');
 
+    // While staying at fixed narrow width 258px, hidden reset labels are still measured via off-flow probes: '↻59М' -> '↻9М' (38px -> 254px <= 258px) restores reset column
+    const probes = findById(narrowTree, 'limits-rst-probes');
+    assert.ok(probes, 'hidden reset probes render off-flow while reset column is collapsed');
+    assert.equal(probes.attrs.absolute, true);
+    assert.equal(probes.attrs.invisible, true);
+    assert.equal(probes.attrs.opacity, 0);
+    sharedState.set('ui.lang', 'ru');
+    const shortResetSnapshot = {
+      ...snapshot,
+      claude: { '5h': { used: 100, resets: nowSec + 9 * 60 - 10 }, '7d': { used: 0 } },
+      codex: { '5h': { resets: nowSec + 2 * 3600 + 60 } },
+    };
+    limitsService.data = shortResetSnapshot;
+    sharedState.set('prodsovet.limits.v1', shortResetSnapshot);
+    const narrowShortPending = view.render(dummyCx);
+    assert.equal(findById(narrowShortPending, 'limits-rst-probe-claude-5h')._children[0], '↻9М');
+    assert.equal(findById(narrowShortPending, 'limits-rst-claude-5h'), null);
+    // Probe measures shorter '↻9М' (38px) and '↻2Ч' (38px) at the same 258px width
+    findById(narrowShortPending, 'limits-rst-probe-claude-5h').events.on_size_change({ width: 38, height: 20 }, notifyCx);
+    findById(narrowShortPending, 'limits-rst-probe-codex-5h').events.on_size_change({ width: 38, height: 20 }, notifyCx);
+    const narrowRestoredTree = view.render(dummyCx);
+    assert.equal(findById(narrowRestoredTree, 'limits-rst-probes'), null, 'probes disappear once reset column returns');
+    for (const key of cellKeys) {
+      const rstEl = findById(narrowRestoredTree, `limits-rst-${key}`);
+      assert.ok(rstEl, `${key}: reset column returns at same 258px width once text fits`);
+    }
+    assert.deepEqual(collectText(findById(narrowRestoredTree, 'limits-cell-claude-5h')), ['100%', '↻9М']);
+    assert.equal(findById(narrowRestoredTree, 'limits-cell-claude-5h')._children[1]._children[1].attrs.min_w, 38);
+    sharedState.set('ui.lang', 'en');
+    limitsService.data = snapshot;
+    sharedState.set('prodsovet.limits.v1', snapshot);
+    const restoreLongTree = view.render(dummyCx);
+    findById(restoreLongTree, 'limits-rst-claude-5h').events.on_size_change({ width: 47.6, height: 20 }, notifyCx);
+    findById(restoreLongTree, 'limits-rst-codex-5h').events.on_size_change({ width: 43.0, height: 20 }, notifyCx);
+    const rehiddenTree = view.render(dummyCx);
+    assert.equal(findById(rehiddenTree, 'limits-rst-claude-5h'), null);
+
     // Stretching panel to 300px (>= 274px) restores reset column and keeps all bars equal (17px); 340px grows only bars (37px)
-    findById(narrowTree, 'limits-agents-table').events.on_size_change({ width: 300, height: 100 }, notifyCx);
+    findById(rehiddenTree, 'limits-agents-table').events.on_size_change({ width: 300, height: 100 }, notifyCx);
     const restoredTree = view.render(dummyCx);
     for (const key of cellKeys) {
       assert.ok(findById(restoredTree, `limits-rst-${key}`), `${key}: reset column restored when table widens`);

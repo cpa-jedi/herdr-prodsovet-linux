@@ -155,6 +155,17 @@ export const PROVIDER_RENDERERS = {
   "hermes-local": renderSpendingProvider,
 };
 
+function resolveWindowState(src, windowKey) {
+  const w = src && !src.error ? src[windowKey] : null;
+  const resetsSec = w ? toResetSec(w.resets) : null;
+  const expired = resetsSec !== null && resetsSec <= Date.now() / 1000;
+  const hasUsed = w != null && typeof w.used === "number" && Number.isFinite(w.used);
+  const used = hasUsed ? (expired ? 0 : Math.round(w.used)) : null;
+  const activeResets = expired ? null : resetsSec;
+  const rst = activeResets ? resetIn(activeResets) : "";
+  return { used, activeResets, rst, rstText: rst || "–" };
+}
+
 export class LimitsView {
   init(_p, cx) {
     this.collapsed = readCollapsed();
@@ -226,17 +237,10 @@ export class LimitsView {
     const rstWidths = (this.rstWidths ??= new Map());
     const cellKey = `${agentKey}-${windowKey}`;
 
-    const w = src && !src.error ? src[windowKey] : null;
-    const resetsSec = w ? toResetSec(w.resets) : null;
-    const expired = resetsSec !== null && resetsSec <= Date.now() / 1000;
-    const hasUsed = w != null && typeof w.used === "number" && Number.isFinite(w.used);
-    const used = hasUsed ? (expired ? 0 : Math.round(w.used)) : null;
-    const activeResets = expired ? null : resetsSec;
-    const rst = activeResets ? resetIn(activeResets) : "";
+    const { used, activeResets, rst, rstText } = resolveWindowState(src, windowKey);
     const pctText = formatLimitPercent(used);
     const rawPctText = used !== null ? `${used}%` : "–";
     const pctColor = used === null ? t.dim : used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
-    const rstText = rst || "–";
     const tip = src?.error
       ? `${label}: ${src.error}`
       : `${label} ${wLabel}: ${rawPctText}${rst ? ` ${rst}` : ""}`;
@@ -380,7 +384,7 @@ export class LimitsView {
           v_flex().id("limits-body").flex_1().min_h(0).w_full().overflow_y_scrollbar().px(10).py(6).gap(6)
             .when(agentsList.length > 0, (body) =>
               body.child(
-                v_flex().id("limits-agents-table").w_full().min_w(0).gap(2)
+                v_flex().id("limits-agents-table").relative().w_full().min_w(0).gap(2)
                   .on_size_change((size, tableCx) => {
                     const curZoom = settings()?.zoom || 1;
                     const nextW = size?.width > 0 ? Math.floor(size.width / curZoom) : 0;
@@ -409,7 +413,26 @@ export class LimitsView {
                           .child(div().flex_1().flex_shrink(1).min_w(0).child(L("7D", "7Д"))),
                       ),
                   )
-                  .children(agentsList.map((key) => this.renderAgentRow(t, key, snapshot[key], colWidths))),
+                  .children(agentsList.map((key) => this.renderAgentRow(t, key, snapshot[key], colWidths)))
+                  .when(!showReset, (table) =>
+                    table.child(
+                      v_flex().id("limits-rst-probes").absolute().top(0).left(0).items_start().invisible().opacity(0)
+                        .children(
+                          agentsList.flatMap((key) =>
+                            ["5h", "7d"].map((wKey) => {
+                              const cellKey = `${key}-${wKey}`;
+                              const { rstText } = resolveWindowState(snapshot[key], wKey);
+                              return trackWidth(
+                                div().id(`limits-rst-probe-${cellKey}`).flex_none().whitespace_nowrap().text_size(bodySize).child(rstText),
+                                (this.rstWidths ??= new Map()),
+                                cellKey,
+                                this.cx,
+                              );
+                            }),
+                          ),
+                        ),
+                    ),
+                  ),
               ),
             )
             .when(agentsList.length === 0, (body) =>
