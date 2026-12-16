@@ -94,6 +94,7 @@ const sharedState = new Map([['layout', 'PA-Advanced'], ['ui.lang', 'ru']]);
 const storage = new Map();
 let checkingMode = false;
 let themeOverride = null;
+let settingsOverride = null;
 let propsNow = { role: 'limits' };
 let pythonHandler = async () => ({ code: 0, stdout: '{}', stderr: '' });
 let layoutTree = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanced.json'), 'utf8'));
@@ -151,7 +152,7 @@ const host = {
   appHome: () => '/tmp/fake-herdr-home',
   checking: () => checkingMode,
   closeOverlay: () => {},
-  settings: () => ({ dark: true }),
+  settings: () => ({ dark: true, ...settingsOverride }),
   terminals: () => [{ address: 't1', state: 'live', status: 'working' }],
   nextCommand: () => new Promise(() => {}),
   openOverlay: () => {},
@@ -217,7 +218,7 @@ const { limitsService } = svcMod.namespace;
 
 const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
 await uiMod.evaluate();
-const { resetIn, toResetSec, limitCellColWidths, formatLimitPercent } = uiMod.namespace;
+const { resetIn, toResetSec, formatLimitPercent } = uiMod.namespace;
 
 const fsMod = await load(path.join(root, 'mods/prodsovet/filesystem.js'));
 await fsMod.evaluate();
@@ -323,7 +324,7 @@ await test('LimitsView renders agent table, configured providers, reset tooltip,
   const claude5hText = collectText(claude5h);
   assert.equal(claude5hText[0], '22%');
   assert.ok(claude5hText.some((s) => s.startsWith('↻')), 'reset time is shown in cell');
-  const rstNode = claude5h._children[1]._children.at(-1);
+  const rstNode = findById(tree, 'limits-rst-claude-5h');
   assert.equal(rstNode.attrs.text_color, host.theme().dim);
   assert.equal(rstNode.attrs.text_size, 13);
 
@@ -356,7 +357,7 @@ await test('LimitsView renders agent table, configured providers, reset tooltip,
   assert.ok(findById(view.render(dummyCx), 'limits-agents-table'));
 });
 
-await test('LimitsView renders Agy label, flexible bar via on_size_change, fixed-width percent/reset columns, and dim – without resets', () => {
+await test('LimitsView renders Agy label, flexible bar via on_size_change, content-sized percent/reset columns, and dim – without resets', () => {
   propsNow = { role: 'limits' };
   const prevData = limitsService.data;
   const prevShared = sharedState.get('prodsovet.limits.v1');
@@ -403,30 +404,38 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, fixed
     assert.equal(rowCols._children[1].attrs.flex_1, true);
     assert.equal(rowCols._children[1].attrs.flex_shrink, 1);
 
-    const colW = limitCellColWidths(13);
     const withReset = findById(tree, 'limits-cell-claude-5h');
     assert.deepEqual(collectText(withReset), ['85%', '↻3Ч']);
     assert.equal(withReset._children.length, 2);
     const rightGroup = withReset._children[1];
     assert.equal(rightGroup.attrs.flex_none, true);
     assert.equal(rightGroup._children.length, 2);
-    assert.equal(rightGroup._children[0].attrs.flex_none, true);
-    assert.equal(rightGroup._children[0].attrs.w, colW.percent);
-    assert.equal(rightGroup._children[0].attrs.text_right, true);
-    assert.equal(rightGroup._children[0].attrs.whitespace_nowrap, true);
-    assert.equal(rightGroup._children[1].attrs.flex_none, true);
-    assert.equal(rightGroup._children[1].attrs.w, colW.reset);
-    assert.equal(rightGroup._children[1].attrs.whitespace_nowrap, true);
-    assert.equal(rightGroup._children[1].attrs.text_color, host.theme().dim);
-    assert.equal(rightGroup._children[1].attrs.text_size, 13);
+    const pctSlot = rightGroup._children[0];
+    const rstSlot = rightGroup._children[1];
+    assert.equal(pctSlot.attrs.flex_none, true);
+    assert.equal(pctSlot.attrs.justify_end, true);
+    assert.equal(pctSlot.attrs.min_w, undefined, 'no hardcoded min_w before on_size_change measurement');
+    assert.equal(rstSlot.attrs.flex_none, true);
+    assert.equal(rstSlot.attrs.justify_start, true);
+    assert.equal(rstSlot.attrs.min_w, undefined, 'no hardcoded min_w before on_size_change measurement');
+    const pctLabel = findById(tree, 'limits-pct-claude-5h');
+    const rstLabel = findById(tree, 'limits-rst-claude-5h');
+    assert.equal(pctLabel.attrs.w, undefined);
+    assert.equal(pctLabel.attrs.min_w, undefined);
+    assert.equal(pctLabel.attrs.whitespace_nowrap, true);
+    assert.equal(rstLabel.attrs.w, undefined);
+    assert.equal(rstLabel.attrs.min_w, undefined);
+    assert.equal(rstLabel.attrs.whitespace_nowrap, true);
+    assert.equal(rstLabel.attrs.text_color, host.theme().dim);
+    assert.equal(rstLabel.attrs.text_size, 13);
     assert.ok(withReset.attrs.tooltip.includes('85% ↻3Ч'));
 
     const bar = findById(tree, 'limits-bar-claude-5h');
     assert.equal(bar.attrs.flex_1, true);
     assert.equal(bar.attrs.flex_shrink, 1);
-    assert.equal(bar.attrs.min_w, 1);
+    assert.equal(bar.attrs.min_w, 2);
     assert.equal(bar.attrs.w, undefined, 'bar must flex instead of using fixed width');
-    assert.equal(bar._children[0].attrs.w, 1);
+    assert.equal(bar._children[0].attrs.w, 2);
 
     let notifyCount = 0;
     const notifyCx = { ...dummyCx, notify: () => { notifyCount++; } };
@@ -441,10 +450,8 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, fixed
 
     const withoutReset = findById(resizedTree, 'limits-cell-claude-7d');
     assert.deepEqual(collectText(withoutReset), ['40%', '–']);
-    assert.equal(withoutReset._children[1]._children.length, 2, 'reset column reserves fixed width with dim – when resets is missing');
-    assert.equal(withoutReset._children[1]._children[0].attrs.w, colW.percent);
-    assert.equal(withoutReset._children[1]._children[1].attrs.w, colW.reset);
-    assert.equal(withoutReset._children[1]._children[1].attrs.text_color, host.theme().dim);
+    assert.equal(withoutReset._children[1]._children.length, 2, 'reset column reserves space with dim – when resets is missing');
+    assert.equal(findById(resizedTree, 'limits-rst-claude-7d').attrs.text_color, host.theme().dim);
     assert.equal(withoutReset.attrs.tooltip, 'Claude 7Д: 40%');
   } finally {
     limitsService.data = prevData;
@@ -498,8 +505,8 @@ await test('LimitsView handles expired resets (0% without plan tick or time), mi
     assert.equal(claude5h._children[0].attrs.id, 'limits-bar-claude-5h');
     assert.equal(claude5h._children[0].attrs.flex_1, true);
     assert.equal(claude5h._children[0]._children.length, 0);
-    assert.equal(claude5h._children[1]._children[0].attrs.text_color, host.theme().dim);
-    assert.equal(claude5h._children[1]._children[1].attrs.text_color, host.theme().dim);
+    assert.equal(findById(tree, 'limits-pct-claude-5h').attrs.text_color, host.theme().dim);
+    assert.equal(findById(tree, 'limits-rst-claude-5h').attrs.text_color, host.theme().dim);
 
     // Future ms timestamp renders normal percentage & reset countdown
     const claude7d = findById(tree, 'limits-cell-claude-7d');
@@ -508,9 +515,10 @@ await test('LimitsView handles expired resets (0% without plan tick or time), mi
     // Expired resets (both sec and ms) clear stale % -> 0%, show dim '–' in reset column, and omit plan tick & fill bar
     for (const id of ['limits-cell-codex-5h', 'limits-cell-codex-7d']) {
       const cell = findById(tree, id);
+      const suffix = id.replace('limits-cell-', '');
       assert.deepEqual(collectText(cell), ['0%', '–']);
       assert.equal(cell._children[1]._children.length, 2);
-      assert.equal(cell._children[1]._children[1].attrs.text_color, host.theme().dim);
+      assert.equal(findById(tree, `limits-rst-${suffix}`).attrs.text_color, host.theme().dim);
       assert.equal(cell.attrs.tooltip.includes('↻'), false);
       const bar = cell._children[0];
       assert.equal(bar._children.length, 0, `${id}: expired window has no fill sliver and no plan tick at the end`);
@@ -522,7 +530,7 @@ await test('LimitsView handles expired resets (0% without plan tick or time), mi
   }
 });
 
-await test('LimitsView uses identical fixed text column widths across 100%/0%/missing resets/missing data and scales with limits.body', () => {
+await test('LimitsView measures label widths via on_size_change, takes global max across all rows and 5H/7D, grows only bars on stretch, and shrinks when text/zoom changes', () => {
   propsNow = { role: 'limits' };
   const prevData = limitsService.data;
   const prevShared = sharedState.get('prodsovet.limits.v1');
@@ -545,12 +553,9 @@ await test('LimitsView uses identical fixed text column widths across 100%/0%/mi
     sharedState.set('prodsovet.limits.v1', snapshot);
     const view = new ProdSovet();
     view.init({}, dummyCx);
-    const tree = view.render(dummyCx);
+    const initialTree = view.render(dummyCx);
 
-    const expected = limitCellColWidths(13);
-    assert.ok(expected.percent > 0 && expected.reset > 0);
-    assert.notDeepEqual(limitCellColWidths(16), expected, 'column widths must derive from limits.body font size');
-
+    const cellKeys = ['claude-5h', 'claude-7d', 'codex-5h', 'codex-7d', 'antigravity-5h', 'antigravity-7d'];
     const cells = [
       ['limits-cell-claude-5h', ['100%', '↻59M']],
       ['limits-cell-claude-7d', ['0%', '–']],
@@ -560,38 +565,104 @@ await test('LimitsView uses identical fixed text column widths across 100%/0%/mi
       ['limits-cell-antigravity-7d', ['–', '–']],
     ];
     for (const [id, text] of cells) {
-      const cell = findById(tree, id);
+      const cell = findById(initialTree, id);
       assert.deepEqual(collectText(cell), text);
       assert.equal(cell._children[0].attrs.flex_1, true, `${id}: bar occupies remaining flex_1 width`);
-      const right = cell._children[1];
-      assert.equal(right._children[0].attrs.w, expected.percent, `${id}: percent column width matches`);
-      assert.equal(right._children[0].attrs.text_right, true, `${id}: percent column is right-aligned`);
-      assert.equal(right._children[1].attrs.w, expected.reset, `${id}: reset column width matches`);
     }
-    const agy5h = findById(tree, 'limits-cell-antigravity-5h');
+    const agy5h = findById(initialTree, 'limits-cell-antigravity-5h');
     assert.equal(agy5h.attrs.tooltip, 'Agy: unavailable');
-    assert.equal(agy5h._children[1]._children[0].attrs.text_color, host.theme().dim);
-    assert.equal(agy5h._children[1]._children[1].attrs.text_color, host.theme().dim);
+    assert.equal(findById(initialTree, 'limits-pct-antigravity-5h').attrs.text_color, host.theme().dim);
+    assert.equal(findById(initialTree, 'limits-rst-antigravity-5h').attrs.text_color, host.theme().dim);
+
+    // Simulate GPUI on_size_change measuring actual rendered text widths across all rows and both 5H/7D columns
+    const measuredPct = {
+      'claude-5h': 37.2, // '100%' -> ceil = 38
+      'claude-7d': 20.1, // '0%'
+      'codex-5h': 7.0,   // '–'
+      'codex-7d': 7.0,
+      'antigravity-5h': 7.0,
+      'antigravity-7d': 7.0,
+    };
+    const measuredRst = {
+      'claude-5h': 38.6, // '↻59M' -> ceil = 39
+      'claude-7d': 7.0,  // '–'
+      'codex-5h': 34.4,  // '↻2H'
+      'codex-7d': 7.0,
+      'antigravity-5h': 7.0,
+      'antigravity-7d': 7.0,
+    };
+    let notifyCalls = 0;
+    const notifyCx = { ...dummyCx, notify: () => { notifyCalls++; } };
+    for (const key of cellKeys) {
+      findById(initialTree, `limits-pct-${key}`).events.on_size_change({ width: measuredPct[key], height: 16 }, notifyCx);
+      findById(initialTree, `limits-rst-${key}`).events.on_size_change({ width: measuredRst[key], height: 16 }, notifyCx);
+    }
+    assert.equal(notifyCalls, cellKeys.length * 2);
+
+    // Re-firing identical measurements must NOT notify again
+    const prevCalls = notifyCalls;
+    for (const key of cellKeys) {
+      findById(initialTree, `limits-pct-${key}`).events.on_size_change({ width: measuredPct[key], height: 16 }, notifyCx);
+      findById(initialTree, `limits-rst-${key}`).events.on_size_change({ width: measuredRst[key], height: 16 }, notifyCx);
+    }
+    assert.equal(notifyCalls, prevCalls, 'identical measured label widths must not trigger redundant notify');
+
+    // Every row and both 5H/7D columns now share global max min_w (38 for percent, 39 for reset), leaving equal bar space
+    const alignedTree = view.render(dummyCx);
+    for (const key of cellKeys) {
+      const cell = findById(alignedTree, `limits-cell-${key}`);
+      const right = cell._children[1];
+      assert.equal(right._children[0].attrs.min_w, 38, `${key}: percent slot shares global max min_w`);
+      assert.equal(right._children[0].attrs.justify_end, true, `${key}: percent slot is right-aligned`);
+      assert.equal(right._children[1].attrs.min_w, 39, `${key}: reset slot shares global max min_w`);
+      assert.equal(findById(alignedTree, `limits-pct-${key}`).attrs.min_w, undefined, `${key}: inner pct label stays content-sized`);
+      assert.equal(findById(alignedTree, `limits-rst-${key}`).attrs.min_w, undefined, `${key}: inner rst label stays content-sized`);
+    }
+
+    // Stretching the block widens only the bars; column min_w stays unchanged
+    for (const key of cellKeys) {
+      findById(alignedTree, `limits-bar-${key}`).events.on_size_change({ width: 140, height: 5 }, notifyCx);
+    }
+    const stretchedTree = view.render(dummyCx);
+    assert.equal(findById(stretchedTree, 'limits-bar-claude-5h')._children[0].attrs.w, 140);
+    assert.equal(findById(stretchedTree, 'limits-cell-codex-7d')._children[1]._children[0].attrs.min_w, 38);
+    assert.equal(findById(stretchedTree, 'limits-cell-codex-7d')._children[1]._children[1].attrs.min_w, 39);
+
+    // When '100%' drops to '5%' (narrower) and zoom is 1.5x, column min_w shrinks cleanly and scales by 1/zoom
+    settingsOverride = { zoom: 1.5 };
+    const shrunkSnapshot = {
+      at: nowSec,
+      claude: { '5h': { used: 5, resets: nowSec + 2 * 3600 + 60 } },
+    };
+    limitsService.data = shrunkSnapshot;
+    sharedState.set('prodsovet.limits.v1', shrunkSnapshot);
+    const beforeShrinkTree = view.render(dummyCx);
+    // Zoom 1.5x: logical 21px -> physical 31.5px; logical 35px -> physical 52.5px
+    findById(beforeShrinkTree, 'limits-pct-claude-5h').events.on_size_change({ width: 31.5, height: 24 }, notifyCx);
+    findById(beforeShrinkTree, 'limits-rst-claude-5h').events.on_size_change({ width: 52.5, height: 24 }, notifyCx);
+    const shrunkTree = view.render(dummyCx);
+    assert.equal(findById(shrunkTree, 'limits-cell-claude-5h')._children[1]._children[0].attrs.min_w, 21);
+    assert.equal(findById(shrunkTree, 'limits-cell-claude-5h')._children[1]._children[1].attrs.min_w, 35);
+    assert.equal(findById(shrunkTree, 'limits-cell-claude-7d')._children[1]._children[0].attrs.min_w, 21);
+    assert.equal(findById(shrunkTree, 'limits-cell-claude-7d')._children[1]._children[1].attrs.min_w, 35);
 
     sharedState.set('ui.lang', 'ru');
     const ruTree = view.render(dummyCx);
-    assert.deepEqual(collectText(findById(ruTree, 'limits-cell-claude-5h')), ['100%', '↻59М']);
-    assert.deepEqual(collectText(findById(ruTree, 'limits-cell-codex-5h')), ['–', '↻2Ч']);
+    assert.deepEqual(collectText(findById(ruTree, 'limits-cell-claude-5h')), ['5%', '↻2Ч']);
   } finally {
+    settingsOverride = null;
     limitsService.data = prevData;
     sharedState.set('prodsovet.limits.v1', prevShared);
     sharedState.set('ui.lang', prevLang);
   }
 });
 
-await test('LimitsView fits 280px panel at 13px and 16px limits.body, keeps expired missing used as –/–, and caps long percentages with full tooltip', () => {
+await test('LimitsView keeps expired missing used as –/–, caps long percentages with full tooltip, aligns headers, and clamps shrunk bar', () => {
   propsNow = { role: 'limits' };
   const prevData = limitsService.data;
   const prevShared = sharedState.get('prodsovet.limits.v1');
   const prevLang = sharedState.get('ui.lang');
   const prevLayout = sharedState.get('layout');
-  const apMod = cache.get(path.join(root, 'mods/prodsovet/appearance.js'));
-  const prevBody16 = apMod.namespace.allProfiles['PA-Advanced'].text.limits.body;
   try {
     sharedState.set('ui.lang', 'en');
     sharedState.set('layout', 'PA-Advanced');
@@ -612,78 +683,49 @@ await test('LimitsView fits 280px panel at 13px and 16px limits.body, keeps expi
 
     const view = new ProdSovet();
     view.init({}, dummyCx);
-    const tree13 = view.render(dummyCx);
+    const tree = view.render(dummyCx);
 
     // Expired window without `used` keeps ['–', '–'] instead of inventing 0%
-    const expiredNoUsed = findById(tree13, 'limits-cell-claude-5h');
+    const expiredNoUsed = findById(tree, 'limits-cell-claude-5h');
     assert.deepEqual(collectText(expiredNoUsed), ['–', '–']);
-    assert.equal(expiredNoUsed._children[1]._children[0].attrs.text_color, host.theme().dim);
-    assert.equal(expiredNoUsed._children[1]._children[1].attrs.text_color, host.theme().dim);
+    assert.equal(findById(tree, 'limits-pct-claude-5h').attrs.text_color, host.theme().dim);
+    assert.equal(findById(tree, 'limits-rst-claude-5h').attrs.text_color, host.theme().dim);
     assert.equal(expiredNoUsed.attrs.tooltip, 'Claude 5H: –');
 
     // Long / negative percentages cap displayed text while preserving full value in tooltip
     assert.equal(formatLimitPercent(1000), '999+');
     assert.equal(formatLimitPercent(1e21), '999+');
     assert.equal(formatLimitPercent(-50), '<0%');
-    const longCell = findById(tree13, 'limits-cell-claude-7d');
+    const longCell = findById(tree, 'limits-cell-claude-7d');
     assert.deepEqual(collectText(longCell), ['999+', '↻3H']);
     assert.ok(longCell.attrs.tooltip.includes('1000%'), 'tooltip keeps full percentage');
 
-    const expCell = findById(tree13, 'limits-cell-codex-5h');
+    const expCell = findById(tree, 'limits-cell-codex-5h');
     assert.deepEqual(collectText(expCell), ['999+', '↻20M']);
     assert.ok(expCell.attrs.tooltip.includes('1e+21%'), 'tooltip keeps exponential percentage');
 
-    const negCell = findById(tree13, 'limits-cell-codex-7d');
+    const negCell = findById(tree, 'limits-cell-codex-7d');
     assert.equal(collectText(negCell)[0], '<0%');
     assert.ok(negCell.attrs.tooltip.includes('-50%'), 'tooltip keeps negative percentage');
 
-    // Increase limits.body to 16px and verify 280px minimum panel width budget + overflow guards + equal bar space
-    apMod.namespace.allProfiles['PA-Advanced'].text.limits.body = 16;
-    const tree16 = view.render(dummyCx);
-    const row16 = findById(tree16, 'limits-agent-claude');
-    assert.equal(row16.attrs.overflow_hidden, true);
-    const table16 = findById(tree16, 'limits-agents-table');
-    const head16 = table16._children[0];
-    assert.equal(head16._children[0].attrs.w, 48);
-    assert.equal(row16._children[0].attrs.w, 48);
+    // Header and row columns stay aligned; overflow_hidden guards prevent bleed; shrunk bar clamps fill and plan tick
+    const row = findById(tree, 'limits-agent-claude');
+    assert.equal(row.attrs.overflow_hidden, true);
+    const table = findById(tree, 'limits-agents-table');
+    const head = table._children[0];
+    assert.equal(head._children[0].attrs.w, 48);
+    assert.equal(row._children[0].attrs.w, 48);
+    assert.equal(longCell.attrs.overflow_hidden, true);
 
-    const cell16a = findById(tree16, 'limits-cell-claude-5h');
-    const cell16b = findById(tree16, 'limits-cell-claude-7d');
-    // Unhinted DejaVu Sans advance estimates for '100%', '999+', and '↻59M' at 13px and 16px
-    const dejavuBounds = {
-      13: { pct100: 37.17, pct999Plus: 35.71, rst59m: 38.64 },
-      16: { pct100: 45.74, pct999Plus: 43.95, rst59m: 47.59 },
-    };
-    for (const [sz, tree] of [[13, tree13], [16, tree16]]) {
-      const cell = findById(tree, 'limits-cell-claude-7d');
-      const bar = cell._children[0];
-      const right = cell._children[1];
-      const pctCol = right._children[0];
-      const rstCol = right._children[1];
-      assert.equal(cell.attrs.overflow_hidden, true);
-      assert.equal(pctCol.attrs.overflow_hidden, true);
-      assert.equal(rstCol.attrs.overflow_hidden, true);
-      assert.ok(pctCol.attrs.w >= dejavuBounds[sz].pct100, `limits.body=${sz}: percent col ${pctCol.attrs.w}px >= DejaVu Sans '100%' (${dejavuBounds[sz].pct100}px)`);
-      assert.ok(pctCol.attrs.w >= dejavuBounds[sz].pct999Plus, `limits.body=${sz}: percent col ${pctCol.attrs.w}px >= DejaVu Sans '999+' (${dejavuBounds[sz].pct999Plus}px)`);
-      assert.ok(rstCol.attrs.w >= dejavuBounds[sz].rst59m, `limits.body=${sz}: reset col ${rstCol.attrs.w}px >= DejaVu Sans '↻59M' (${dejavuBounds[sz].rst59m}px)`);
-      const cellMin = bar.attrs.min_w + cell.attrs.gap + pctCol.attrs.w + right.attrs.gap + rstCol.attrs.w;
-      const rowMin = 22 + 48 + 6 + 6 + 2 * cellMin;
-      assert.ok(rowMin <= 280, `limits.body=${sz}: rowMin=${rowMin} must fit within 280px panel`);
-    }
-
-    // Both 5H and 7D bars on narrow 280px panel at 16px keep equal space and clamp fill/plan tick to shrunk width (1px)
-    const bar5h = cell16a._children[0];
-    const bar7d = cell16b._children[0];
-    assert.equal(cell16a._children[1]._children[0].attrs.w, cell16b._children[1]._children[0].attrs.w);
-    assert.equal(cell16a._children[1]._children[1].attrs.w, cell16b._children[1]._children[1].attrs.w);
-    bar7d.events.on_size_change({ width: 1, height: 5 }, dummyCx);
+    const bar5h = findById(tree, 'limits-bar-claude-5h');
+    const bar7d = findById(tree, 'limits-bar-claude-7d');
+    assert.equal(bar5h.attrs.min_w, bar7d.attrs.min_w);
+    bar7d.events.on_size_change({ width: 5, height: 5 }, dummyCx);
     const narrowTree = view.render(dummyCx);
     const narrowBar = findById(narrowTree, 'limits-bar-claude-7d');
-    assert.equal(narrowBar._children[0].attrs.w, 1, 'fill clamps to shrunk 1px bar width');
-    assert.equal(narrowBar._children[1].attrs.left, 0, 'plan tick stays inside shrunk 1px bar');
-    assert.equal(bar5h.attrs.min_w, bar7d.attrs.min_w);
+    assert.equal(narrowBar._children[0].attrs.w, 5, 'fill clamps to shrunk 5px bar width');
+    assert.ok(narrowBar._children[1].attrs.left <= 4, 'plan tick stays inside shrunk 5px bar');
   } finally {
-    apMod.namespace.allProfiles['PA-Advanced'].text.limits.body = prevBody16;
     limitsService.data = prevData;
     sharedState.set('prodsovet.limits.v1', prevShared);
     sharedState.set('ui.lang', prevLang);
