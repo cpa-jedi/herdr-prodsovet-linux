@@ -424,9 +424,9 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, fixed
     const bar = findById(tree, 'limits-bar-claude-5h');
     assert.equal(bar.attrs.flex_1, true);
     assert.equal(bar.attrs.flex_shrink, 1);
-    assert.equal(bar.attrs.min_w, 4);
+    assert.equal(bar.attrs.min_w, 1);
     assert.equal(bar.attrs.w, undefined, 'bar must flex instead of using fixed width');
-    assert.equal(bar._children[0].attrs.w, Math.round(4 * 0.85));
+    assert.equal(bar._children[0].attrs.w, 1);
 
     let notifyCount = 0;
     const notifyCx = { ...dummyCx, notify: () => { notifyCount++; } };
@@ -649,6 +649,11 @@ await test('LimitsView fits 280px panel at 13px and 16px limits.body, keeps expi
 
     const cell16a = findById(tree16, 'limits-cell-claude-5h');
     const cell16b = findById(tree16, 'limits-cell-claude-7d');
+    // Unhinted DejaVu Sans advance estimates for '100%', '999+', and '↻59M' at 13px and 16px
+    const dejavuBounds = {
+      13: { pct100: 37.17, pct999Plus: 35.71, rst59m: 38.64 },
+      16: { pct100: 45.74, pct999Plus: 43.95, rst59m: 47.59 },
+    };
     for (const [sz, tree] of [[13, tree13], [16, tree16]]) {
       const cell = findById(tree, 'limits-cell-claude-7d');
       const bar = cell._children[0];
@@ -658,21 +663,24 @@ await test('LimitsView fits 280px panel at 13px and 16px limits.body, keeps expi
       assert.equal(cell.attrs.overflow_hidden, true);
       assert.equal(pctCol.attrs.overflow_hidden, true);
       assert.equal(rstCol.attrs.overflow_hidden, true);
+      assert.ok(pctCol.attrs.w >= dejavuBounds[sz].pct100, `limits.body=${sz}: percent col ${pctCol.attrs.w}px >= DejaVu Sans '100%' (${dejavuBounds[sz].pct100}px)`);
+      assert.ok(pctCol.attrs.w >= dejavuBounds[sz].pct999Plus, `limits.body=${sz}: percent col ${pctCol.attrs.w}px >= DejaVu Sans '999+' (${dejavuBounds[sz].pct999Plus}px)`);
+      assert.ok(rstCol.attrs.w >= dejavuBounds[sz].rst59m, `limits.body=${sz}: reset col ${rstCol.attrs.w}px >= DejaVu Sans '↻59M' (${dejavuBounds[sz].rst59m}px)`);
       const cellMin = bar.attrs.min_w + cell.attrs.gap + pctCol.attrs.w + right.attrs.gap + rstCol.attrs.w;
       const rowMin = 22 + 48 + 6 + 6 + 2 * cellMin;
       assert.ok(rowMin <= 280, `limits.body=${sz}: rowMin=${rowMin} must fit within 280px panel`);
     }
 
-    // Both 5H and 7D bars on narrow 280px panel at 16px keep equal space and clamp fill/plan tick to shrunk width (5px)
+    // Both 5H and 7D bars on narrow 280px panel at 16px keep equal space and clamp fill/plan tick to shrunk width (1px)
     const bar5h = cell16a._children[0];
     const bar7d = cell16b._children[0];
     assert.equal(cell16a._children[1]._children[0].attrs.w, cell16b._children[1]._children[0].attrs.w);
     assert.equal(cell16a._children[1]._children[1].attrs.w, cell16b._children[1]._children[1].attrs.w);
-    bar7d.events.on_size_change({ width: 5, height: 5 }, dummyCx);
+    bar7d.events.on_size_change({ width: 1, height: 5 }, dummyCx);
     const narrowTree = view.render(dummyCx);
     const narrowBar = findById(narrowTree, 'limits-bar-claude-7d');
-    assert.equal(narrowBar._children[0].attrs.w, 5, 'fill clamps to shrunk 5px bar width');
-    assert.ok(narrowBar._children[1].attrs.left <= 4, 'plan tick stays inside shrunk 5px bar');
+    assert.equal(narrowBar._children[0].attrs.w, 1, 'fill clamps to shrunk 1px bar width');
+    assert.equal(narrowBar._children[1].attrs.left, 0, 'plan tick stays inside shrunk 1px bar');
     assert.equal(bar5h.attrs.min_w, bar7d.attrs.min_w);
   } finally {
     apMod.namespace.allProfiles['PA-Advanced'].text.limits.body = prevBody16;

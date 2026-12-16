@@ -54,15 +54,16 @@ function readCollapsed() {
   return false;
 }
 
-const BAR_MIN_W = 4;
-const CELL_BAR_GAP = 3;
-const CELL_TEXT_GAP = 2;
+const BAR_MIN_W = 1;
+const CELL_BAR_GAP = 2;
+const CELL_TEXT_GAP = 1;
 
 export function limitCellColWidths(bodySize = fontSize("limits.body")) {
   const size = typeof bodySize === "number" && Number.isFinite(bodySize) && bodySize > 0 ? bodySize : 13;
+  // Sized for wide UI fonts (e.g. DejaVu Sans): ~2.86*size for "100%" and ~2.97*size for "↻59M".
   return {
-    percent: Math.ceil(size * 2.6),
-    reset: Math.ceil(size * 2.9),
+    percent: Math.ceil(size * 2.9),
+    reset: Math.ceil(size * 3.0),
   };
 }
 
