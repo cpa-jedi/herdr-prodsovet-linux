@@ -6,10 +6,10 @@ import { style, agentAccent, appearance, L } from "./appearance.js";
 // Everything here is native gpui: tinted one-color SVGs and text frames.
 
 import { div, svg } from "gpui-kit";
-import { settings, terminals, shared, setShared, focused, window, notify, playSound } from "herdr";
+import { settings, terminals, shared, setShared, focused, window, notify, playSound, theme } from "herdr";
 import { accentKind } from "./creatures.js";
 import { paletteFor } from "./palette.js";
-import { alpha } from "./filesystem.js";
+import { alpha, safeTheme } from "./filesystem.js";
 
 const ART = "mods/prodsovet/art/agency";
 
@@ -56,26 +56,51 @@ export function watchBackground() {
   if (JSON.stringify(next) !== JSON.stringify(old)) setShared(BACKGROUND_TURNS, next);
 }
 
-// The agent's own color where the profile has one; otherwise the status color.
+const AGENT_ANSI = { claude: "ansi3", codex: "ansi6", gemini: "ansi4", hermes: "ansi5", other: "ansi6" };
+
+export function usingOwnTheme() {
+  const s = typeof settings === "function" ? settings() : null;
+  const dark = s?.dark !== false;
+  const picked = dark ? s?.theme_dark : s?.theme_light;
+  if (typeof picked !== "string" || !picked) return true;
+  const p = appearance();
+  return picked === (dark ? p.darkThemeName : p.lightTheme);
+}
+
+// The agent's own color on the profile's own theme, or theme-derived ANSI color on any other theme.
 export function accentOf(program, t, status = "working") {
-  const own = program ? agentAccent(accentKind(program.key)) : null;
-  return own ?? t[status] ?? t.accent;
+  const st = safeTheme(t);
+  if (program) {
+    const kind = accentKind(program.key);
+    const own = usingOwnTheme() ? agentAccent(kind) : null;
+    if (own) return own;
+    if (style("agentAccents")) {
+      const key = AGENT_ANSI[kind] ?? AGENT_ANSI.other;
+      if (st[key]) return st[key];
+    }
+  }
+  return st[status] ?? st.accent;
 }
 
 // Detached workers retain their core parent address, even across tabs.
-export function googleActivityColor(agent, byAddress) {
+export function googleActivityColor(agent, byAddress, t = null) {
   if (!agent) return null;
   const google = appearance().agentPalettes.google;
-  const color = settings()?.dark === false ? google.dayWorking : google.working;
-  if (paletteFor(agent) === google) return color;
-  let term = byAddress.get(agent.terminal ?? agent.address) ?? agent;
-  const seen = new Set();
-  while (term && !seen.has(term)) {
-    if (paletteFor(term) === google || (term.report && paletteFor(term.report) === google)) return color;
-    seen.add(term);
-    term = byAddress.get(term.parent);
+  const isGoogle = (item) => paletteFor(item) === google || (item?.report && paletteFor(item.report) === google);
+  let hit = isGoogle(agent);
+  if (!hit) {
+    let term = byAddress.get(agent.terminal ?? agent.address) ?? agent;
+    const seen = new Set();
+    while (term && !seen.has(term)) {
+      if (isGoogle(term)) { hit = true; break; }
+      seen.add(term);
+      term = byAddress.get(term.parent);
+    }
   }
-  return null;
+  if (!hit) return null;
+  if (usingOwnTheme()) return settings()?.dark === false ? google.dayWorking : google.working;
+  const st = safeTheme(t ?? theme());
+  return st.ansi2 ?? st.done ?? st.working;
 }
 
 export function activitySpinner(googleColor, fallback) {
@@ -133,14 +158,15 @@ export function glitch(text, at, length = 90) {
   return Array.from({ length }, (_, i) => (i === at || i === at + 2 ? text : ""));
 }
 
-// A text with the brand glitch: offset neon and coral copies flash rarely.
+// A text with the brand glitch: offset theme accent/done and blocked copies flash rarely.
 // `base` is a function returning a fresh styled div (font, size, line height).
-export function glitchy(base, text, t, { color = t.foreground, at = 80, length = 90 } = {}) {
-  const neon = appearance().brandColors[settings()?.dark === false ? "light" : "dark"];
+export function glitchy(base, text, t, { color, at = 80, length = 90 } = {}) {
+  const st = safeTheme(t);
+  const neon = st.done ?? st.working ?? st.accent;
   return div().relative().flex_none()
-    .child(base().text_color(color).child(text))
+    .child(base().text_color(color ?? st.foreground).child(text))
     .child(base().absolute().top(0).left(-2).opacity(0.85).text_color(neon).frames(glitch(text, at, length), 100))
-    .child(base().absolute().top(0).left(2).opacity(0.8).text_color(t.blocked).frames(glitch(text, at + 1, length), 100));
+    .child(base().absolute().top(0).left(2).opacity(0.8).text_color(st.blocked).frames(glitch(text, at + 1, length), 100));
 }
 
 // Pixel icons (12 x 12 dot matrix) in agency profiles, the stock icon otherwise.

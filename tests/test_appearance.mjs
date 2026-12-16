@@ -7,8 +7,8 @@ const root=fileURLToPath(new URL('..',import.meta.url));
 let active='PA-Light';
 const context=vm.createContext({JSON,Object,Number,Error});
 const modules=new Map();
-let dark=true;
-const host=new vm.SyntheticModule(['shared','settings'],function(){this.setExport('shared',key=>key==='layout'?active:undefined);this.setExport('settings',()=>({dark}))},{context});
+let dark=true,themeDark='',themeLight='';
+const host=new vm.SyntheticModule(['shared','settings'],function(){this.setExport('shared',key=>key==='layout'?active:undefined);this.setExport('settings',()=>({dark,theme_dark:themeDark,theme_light:themeLight}))},{context});
 async function load(file){
  if(modules.has(file))return modules.get(file);
  const mod=new vm.SourceTextModule(fs.readFileSync(file,'utf8'),{context,identifier:file});modules.set(file,mod);
@@ -105,5 +105,17 @@ test('light mode releases a dark agent background and transparent terminal',()=>
  const next=p.styledLayout(tree,{app:'codex',status:'working'},false);
  assert.equal(next.children[0].content.pane.background,'background');assert.equal(next.terminal_opacity,undefined);
  assert.equal(p.enabled(tree,false),false);assert.equal(next.children[0].content.pane.radius,10);
+});
+test('theme picker override in settings disables packaged agent pane tints',()=>{
+ active='PA-Advanced';
+ const tree={id:'main',theme:{dark:'PA-Advanced-Night',light:'PA-Advanced-Day'},content:{pane:{background:'#04070a',focus:{width:1,color:'accent'}}}};
+ themeDark='atom-one-dark';
+ try{
+  assert.equal(p.enabled(tree,true),false);
+  assert.equal(p.panePalette(tree,{app:'codex',status:'working'},true),null);
+  const next=p.styledLayout(tree,{app:'codex',status:'working'},true);
+  assert.equal(next.content.pane.background,'background');
+  assert.equal(next.content.pane.focus.color,'accent');
+ }finally{themeDark='';themeLight='';}
 });
 console.log(`${count} appearance tests passed`);

@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { spaces, machines, knownAgents, pickFolder, exec, run, theme, props, closeOverlay, shared, setShared, home } from "herdr";
-import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha } from "./filesystem.js";
+import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha, safeTheme } from "./filesystem.js";
 import { inspectCheckout, pathKey, leaf } from "./project-model.js";
 import { preferredSpace } from "./project-context.js";
 import { L, radius, appearance, fontSize } from "./appearance.js";
@@ -267,7 +267,7 @@ export default class OpenProject extends View {
   }
 
   render() {
-    const t = theme(), p = props();
+    const t = safeTheme(theme()), p = props();
     const idle = !this.busy && !this.picking;
     const choices = [{ name: null, layout: "ready" }, ...machines().filter(m => m.name)];
     const agent = this.agents.find(a => a.key === this.choice);

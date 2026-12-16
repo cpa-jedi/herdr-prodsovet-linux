@@ -10,7 +10,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, exec, theme, shared, run, notify } from "herdr";
-import { openExternal, pasteInto, alpha } from "./filesystem.js";
+import { openExternal, pasteInto, alpha, safeTheme } from "./filesystem.js";
 
 const REFRESH = 120000;
 const px = (name) => `mods/prodsovet/art/px/${name}.svg`;
@@ -151,7 +151,7 @@ export class GitHub {
   render(cx) {
     // Another folder in focus (a space or pane switch): read its repository.
     if (key() !== this.context && cx) this.refresh(cx, true);
-    const t = theme();
+    const t = safeTheme(theme());
     const d = this.data;
     const label = (text) => div().font_weight(appearance().weights.semibold).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(text);
     const button = (id, name, fallback, fn) => div().id(id).h(25).min_w(24).px(5).flex().items_center().justify_center().rounded(radius(5)).text_color(t.muted)

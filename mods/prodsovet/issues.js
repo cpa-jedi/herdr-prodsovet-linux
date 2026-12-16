@@ -9,7 +9,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, shared, notify } from "herdr";
-import { openExternal, pasteInto, alpha } from "./filesystem.js";
+import { openExternal, pasteInto, alpha, safeTheme } from "./filesystem.js";
 
 const REFRESH = 120000;
 const px = (name) => `mods/prodsovet/art/px/${name}.svg`;
@@ -368,7 +368,7 @@ export class Issues {
 
   render(cx) {
     if (key() !== this.context && cx) this.refresh(cx, true);
-    const t = theme();
+    const t = safeTheme(theme());
     const head = (text) => div().font_weight(appearance().weights.semibold).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(text);
     const message = this.error ? explain(this.error) : this.loading && !this.list ? L("Loading issues…", "Загружаю задачи…") : null;
     const back = this.view !== "list";

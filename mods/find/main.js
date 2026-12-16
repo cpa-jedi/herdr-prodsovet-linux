@@ -17,7 +17,7 @@ const MODES = [
 ];
 const MAX_ROWS = 200, TERM_LINES = 3000;
 
-import { openFile, location, fileGlyph, fileKind, kindColor, join, parent, samePath, isWindowsPath, tilde, onWindows, onMac, openExternal, pasteInto, shortcut, alpha } from "./filesystem.js";
+import { openFile, location, fileGlyph, fileKind, kindColor, join, parent, samePath, isWindowsPath, tilde, onWindows, onMac, openExternal, pasteInto, shortcut, alpha, safeTheme } from "./filesystem.js";
 // ripgrep prints "\" on Windows; the lists and labels here use "/" relative paths.
 const RG_SEP = () => onWindows() ? ["--path-separator", "/"] : [];
 
@@ -201,7 +201,7 @@ export default class Find extends View {
   // ---------- popup ----------
 
   render(cx) {
-    const t = theme(), rows = this.rows(), q = this.query.trim();
+    const t = safeTheme(theme()), rows = this.rows(), q = this.query.trim();
     if (this.at >= rows.length) this.at = Math.max(0, rows.length - 1);
     const home = (s) => isWindowsPath(s) ? tilde(s) : s?.replace(/^\/Users\/[^/]+/, "~") ?? "";
     // Cmd on macOS, Ctrl elsewhere (there the platform key is the Windows key).

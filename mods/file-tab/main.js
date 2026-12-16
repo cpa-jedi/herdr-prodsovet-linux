@@ -8,7 +8,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView, set_theme } from "gpui-base";
 import { props, exec, appHome, watchFolder, readTextFile, writeTextFile, theme, settings, focused, spaces, panes, run, notify, shared, setShared, nextCommand } from "herdr";
 
-import { operation, isLocked, activeDocuments, workspace, fileGlyph, basename, parent, samePath, native, isWindowsPath, tilde, onMac, onLinux, python, openExternal, shortcut } from "./filesystem.js";
+import { operation, isLocked, activeDocuments, workspace, fileGlyph, basename, parent, samePath, native, isWindowsPath, tilde, onMac, onLinux, python, openExternal, shortcut, safeTheme } from "./filesystem.js";
 import { MdPreview } from "./md-preview.js";
 
 const LANG = { ts: "js", tsx: "js", mjs: "js", cjs: "js", jsx: "js", js: "js", json: "json", jsonc: "json", md: "markdown", markdown: "markdown", py: "python", sh: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", toml: "yaml", html: "html", css: "css", rs: "rust", go: "go", vue: "html", svelte: "html" };
@@ -177,7 +177,7 @@ export default class FileTab extends View {
         if (text === null) this.error = L("The file is missing or larger than 1 MB", "Файла нет или он больше 1 МБ");
         else if (text.includes("\0")) this.error = L("Binary file, cannot show as text", "Бинарный файл, текстом не показать");
         else {
-          const t = theme();
+          const t = safeTheme(theme());
           this.editable = !this.on; this.original = text;
           let draft;
           try { draft = JSON.parse(localStorage.getItem("draft") ?? "null"); } catch {}
@@ -245,7 +245,7 @@ export default class FileTab extends View {
   }
 
   editorOptions() {
-    const t = theme();
+    const t = safeTheme(theme());
     return {
       language: LANG[this.ext] ?? this.ext, readonly: !this.editable, soft_wrap: true,
       line_numbers: !["md", "markdown", "txt"].includes(this.ext),
@@ -283,7 +283,7 @@ export default class FileTab extends View {
   // Herdr resets Base tokens on its own (opening tabs, etc.) and cx.theme() can lag behind,
   // so a press or Shift in the editor re-applies it unconditionally (force).
   applySelection(cx, force) {
-    const t = theme(), accent = selectionAccent(t);
+    const t = safeTheme(theme()), accent = selectionAccent(t);
     this.selKey = `${t.background}/${t.selection}`;
     if (!accent) return;
     try {
@@ -368,7 +368,7 @@ export default class FileTab extends View {
     this.syncDocument();
     this.watchDisk(cx);
     this.refreshEditorStyle(cx);
-    const t = theme(), md = ["md", "markdown"].includes(this.ext);
+    const t = safeTheme(theme()), md = ["md", "markdown"].includes(this.ext);
     // theme switched (light/dark, another theme): re-derive the selection color
     if (this.code && this.selKey !== `${t.background}/${t.selection}`) {
       this.selKey = `${t.background}/${t.selection}`;

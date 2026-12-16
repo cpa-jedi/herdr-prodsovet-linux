@@ -232,6 +232,22 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 - Stale entries for exited terminals are pruned conservatively when saving/resetting (sparing offline remote hosts and archived sessions).
 - Verified with unit and mocked-host UI tests (`test_session_names.mjs`, `test_projects.mjs`, `test_archive.mjs`, `verify.py`) and `herdr-app check`; live keyboard input in an open Herdr GUI window is visual after installation.
 
+## Themes
+
+**What it does**
+
+- Makes all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`) cross-theme compatible with Herdr's built-in presets (`Graphite`, `Ink`, `Moss`, `Paper`, `Herdr 98`/`win98`), repo themes (`themes/*.json`), and user themes (`~/.config/herdr-app/themes/*.json`, including `atom-one-dark` with 8-digit translucent tokens).
+- Replaces hardcoded UI color literals (`KIND_COLORS`, `MARK`, `#000000` tile letters, `#000000a0`/`#ffffff` video overlay badge, and non-theme brand/agent/pane accents when another theme is selected in `settings().theme_dark`/`theme_light`) with `theme()` fields, `alpha()`, `safeTheme()` fallbacks for partial themes, and WCAG-luminance `contrastText()` ink selection on colored tiles.
+- Enforces the ban on new hardcoded color literals in `verify.py` (with an explicit allowlist limited to generated `appearance.js` theme palettes and legacy layout-cleanup constants in `palette.js`) and verifies all views across every theme in `tests/test_theme_matrix.mjs`.
+
+**How to enable / configure**
+
+- Works automatically with any theme picked in Herdr (`Settings -> Look -> Theme`); packaged `PA-*` terminal pane tints remain active only while the matching packaged theme is selected.
+
+**Limitations**
+
+- Verified on mocked host renders across built-in presets, repo `themes/*.json`, and readable user themes (`tests/test_theme_matrix.mjs`), plus `verify.py` and `herdr-app check`; live visual inspection in an open Herdr window is done after merge and install.
+
 ## Planned
 
 Future improvements will be added here.

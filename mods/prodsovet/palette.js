@@ -1,7 +1,14 @@
 import { appearance, allProfiles } from "./appearance.js";
+import { settings } from "herdr";
 // SPDX-License-Identifier: Apache-2.0
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
 // Herdr shares pane frames within a tab, so the focused terminal chooses it.
+function activeThemeName(tree, dark) {
+  const s = typeof settings === "function" ? settings() : null;
+  const picked = dark ? s?.theme_dark : s?.theme_light;
+  if (typeof picked === "string" && picked) return picked;
+  return typeof tree?.theme === "string" ? tree.theme : tree?.theme?.[dark ? "dark" : "light"];
+}
 export function paletteFor(agent) {
   const PALETTES = appearance().agentPalettes;
   for (const value of [agent?.program?.key, agent?.app, agent?.program?.name, agent?.foreground?.name]) {
@@ -19,7 +26,7 @@ export function withTerminal(agent, all) {
   return terminal ? { ...terminal, ...agent, foreground: terminal.foreground } : agent;
 }
 export function enabled(tree, dark) {
-  const name = typeof tree?.theme === "string" ? tree.theme : tree?.theme?.[dark ? "dark" : "light"];
+  const name = activeThemeName(tree, dark);
   return dark && appearance().agentTints && name === appearance().darkThemeName;
 }
 export function panePalette(tree, agent, dark) {
@@ -27,7 +34,7 @@ export function panePalette(tree, agent, dark) {
   if (!palette) return null;
   const profile = appearance();
   if (palette === profile.agentPalettes.google) {
-    const name = typeof tree?.theme === "string" ? tree.theme : tree?.theme?.light;
+    const name = activeThemeName(tree, dark);
     if (enabled(tree, dark)) return { ...palette, google: true };
     if (!dark && profile.agentTints && name === profile.lightTheme) {
       return { google: true, working: palette.dayWorking, accent: palette.accent, border: palette.border };

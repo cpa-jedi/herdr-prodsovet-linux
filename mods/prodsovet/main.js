@@ -21,7 +21,7 @@ import { GitHub } from "./github.js";
 import { mini, word, artFrame, artPath, ART_FRAMES, ART_KINDS } from "./creatures.js";
 import { agency, accentOf, railFrames, glitchy, icon, settled, watchBackground } from "./agency.js";
 
-import { workspace, newTerminal, tilde, thisComputer } from "./filesystem.js";
+import { workspace, newTerminal, tilde, thisComputer, safeTheme, contrastText } from "./filesystem.js";
 import Tabs from "./file-tabs.js";
 import NewMenu from "./file-new-menu.js";
 import TabMenu from "./file-tab-menu.js";
@@ -78,12 +78,12 @@ class Brand {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action)
       .child(svg(icon(name, `mods/workspace-chrome/${name}.svg`)).size(15));
   }
-  // Classic: muted green text. Chip style: inverse label on the accent, as on /agency.
+  // Classic: theme accent text. Chip style: inverse label on the accent, as on /agency.
   subtitle(t) {
-    const color = appearance().brandColors[settings().dark ? "dark" : "light"];
+    const color = t.accent ?? t.done ?? t.foreground;
     const text = div().font_weight(appearance().weights.semibold).text_size(fontSize("brand.subtitle")).line_height(`${metric("brand.subtitleLine")}px`).truncate();
     if (!style("brandChip")) return text.text_color(color).child("ProdAdvice");
-    return h_flex().child(text.font_family(labelFont() ?? appearance().fonts.ui).px(4).bg(color).text_color(t.accent_foreground).child("PRODADVICE"));
+    return h_flex().child(text.font_family(labelFont() ?? appearance().fonts.ui).px(4).bg(color).text_color(contrastText(t, color)).child("PRODADVICE"));
   }
   // The title; with agency decoration, two offset copies flash a glitch every ~9 s.
   title(t) {
@@ -93,7 +93,7 @@ class Brand {
     return glitchy(text, "Herdr", t);
   }
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     const collapsed = narrow();
     const mac = window()?.platform === "macos" && !window()?.fullscreen;
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center()
@@ -118,7 +118,7 @@ class PaneHead {
       .child(svg(agency() ? icon(name) : `mods/pane/${name}.svg`).size(agency() ? 15 : 14));
   }
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     const p = panes().find((x) => x.pane === props()?.pane);
     if (!p) return div();
     const all = terminals(), allPanes = panes();
@@ -223,7 +223,7 @@ class Status {
     run("agent.focus", { terminal: target.address });
   }
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     this.syncFrame();
     const space = spaces().find((s) => s.active);
     const c = counts();
@@ -277,7 +277,7 @@ class Toast {
   }
   render() {
     if (this.silent) return div();
-    const t = theme();
+    const t = safeTheme(theme());
     const n = props() ?? {};
     return h_flex().id("toast").size_full().px(18).gap(12).items_center().bg(t.popover).cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -293,7 +293,7 @@ class Toast {
 class Zoo {
   init(_p, cx) { this.tick = 0; cx.timer.every(100, (cx) => { this.tick++; cx.notify(); }); }
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     const sts = ["working", "blocked", "done", "idle"];
     return v_flex().p(16).gap(10).bg(t.chrome)
       .children(ART_KINDS.map((k) => h_flex().gap(18).items_center()

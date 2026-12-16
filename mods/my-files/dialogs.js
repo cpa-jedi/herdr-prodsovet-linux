@@ -4,7 +4,7 @@ import { appearance, fontSize, metric, radius, L, style } from "./appearance.js"
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { props, theme, closeOverlay, shared, notify, run, exec } from "herdr";
-import { basename, parent, browse, openFile, showDialog, operation, localOperation, clipboard, paste, copyPath, reveal, revealLabel, trashLabel, onWindows } from "./filesystem.js";
+import { basename, parent, browse, openFile, showDialog, operation, localOperation, clipboard, paste, copyPath, reveal, revealLabel, trashLabel, onWindows, safeTheme } from "./filesystem.js";
 
 const labels = () => ({ "create-file": L("New file", "Новый файл"), "create-folder": L("New folder", "Новая папка"), rename: L("Rename", "Переименовать"), duplicate: L("Duplicate", "Дублировать"), trash: onWindows() ? L("Delete to Recycle Bin", "Отправить в корзину") : L("Move to Trash", "Отправить в корзину"), paste: L("Paste", "Вставить"), goto: L("Go to folder", "Перейти в папку") });
 const report = error => notify({ title: L("Failed", "Не выполнено"), body: String(error.message ?? error), level: "error" });
@@ -35,7 +35,7 @@ export class FileMenu extends View {
     else showDialog(t, action);
   }
   render(cx) {
-    const t = theme(), list = this.items();
+    const t = safeTheme(theme()), list = this.items();
     return v_flex().id("files-menu").track_focus(this.h).w_full().max_h(506).overflow_y_scrollbar().p(5).bg(t.popover).text_size(fontSize("fileDialog.menu"))
       .on_key_down((e, cx) => {
         if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
@@ -91,7 +91,7 @@ export class FileDialog extends View {
     });
   }
   render(cx) {
-    const t = theme(), target = this.target;
+    const t = safeTheme(theme()), target = this.target;
     const button = (id, label, fn, primary) => div().id(id).px(12).py(7).rounded(radius(7)).cursor_pointer().bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).hover(s => s.opacity(0.85)).on_click(fn).child(label);
     return v_flex().id("files-dialog").track_focus(this.h).size_full().p(18).gap(12).bg(t.popover).text_color(t.foreground).text_size(fontSize("fileDialog.body"))

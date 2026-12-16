@@ -5,7 +5,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, shared, setShared, layout, run, settings } from "herdr";
 import { appearance, fontSize, metric, radius, labelFont, L, lang } from "./appearance.js";
 import { icon } from "./agency.js";
-import { alpha } from "./filesystem.js";
+import { alpha, safeTheme } from "./filesystem.js";
 import { AGENT_LABELS, enabledProviders } from "./limits-config.js";
 import { limitsService } from "./limits-service.js";
 
@@ -239,7 +239,7 @@ export class LimitsView {
 
   render(cx) {
     this.cx = cx;
-    const t = theme();
+    const t = safeTheme(theme());
     const config = limitsService.config;
     const snapshot = limitsService.snapshot();
     const agentsList = this.visibleAgents(config, snapshot);

@@ -7,7 +7,7 @@ import { v_flex } from "gpui-base";
 import { props, theme, run, closeOverlay, terminals, panes } from "herdr";
 import { fontSize, metric, radius, L } from "./appearance.js";
 import { px } from "./agency.js";
-import { alpha } from "./filesystem.js";
+import { alpha, safeTheme } from "./filesystem.js";
 import { conversationTitle } from "./antigravity-titles.js";
 import { getSessionCustomName, openRenameSession, setSessionName } from "./session-rename.js";
 
@@ -66,7 +66,7 @@ export function subAgentItems(address, allowDetach) {
 export default class SubAgentMenu extends View {
   init(_p, cx) { this.h = cx.focus_handle(); this.h.focus(); this.arming = false; }
   render() {
-    const p = props(), t = theme();
+    const p = props(), t = safeTheme(theme());
     const list = subAgentItems(p.terminal, p.allowDetach);
     const close = () => closeOverlay(p.overlay);
     return v_flex().id("sub-menu").track_focus(this.h).w_full().p(5).bg(t.popover).text_size(fontSize("tabMenu.body"))

@@ -5,7 +5,7 @@ import { appearance, fontSize, metric, radius, style, labelFont, L } from "./app
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, props, exec, watchFolder, theme, window, nextCommand, notify, run, shared, settings } from "herdr";
-import { location, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, shortcut, fileGlyph, fileKind, kindColor, alpha } from "./filesystem.js";
+import { location, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, shortcut, fileGlyph, fileKind, kindColor, alpha, safeTheme } from "./filesystem.js";
 import { FileMenu, FileDialog } from "./dialogs.js";
 const PER_FOLDER = 500, TOTAL = 5000;
 async function directory(path, on) {
@@ -196,7 +196,7 @@ export default class Files extends View {
   render(cx) {
     if (this.impl) return this.impl.render(cx);
     if (this.where() !== this.context?.key || this.revision !== shared("files.revision")) { this.revision = shared("files.revision"); this.refresh(cx); }
-    const t = theme(), rows = this.collect();
+    const t = safeTheme(theme()), rows = this.collect();
     this.flat = this.query ? rows.filter(r => r.path.toLowerCase().includes(this.query)) : rows;
     const button = (id, label, fn, enabled = true) => div().id(id).h(25).min_w(24).px(5).flex().items_center().justify_center().rounded(radius(5)).text_color(t.muted)
       .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))

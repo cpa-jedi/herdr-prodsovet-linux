@@ -9,7 +9,7 @@ import { word, artFrame, artPath, artKind, ART_FRAMES } from "./creatures.js";
 import { conversationTitle } from "./antigravity-titles.js";
 import { customSessionName, manualTabName } from "./session-names.js";
 import { readSessionNames, openSessionMenu } from "./session-rename.js";
-import { spaceLabel, alpha } from "./filesystem.js";
+import { spaceLabel, alpha, safeTheme } from "./filesystem.js";
 import { ProjectTree } from "./projects.js";
 import { archive } from "./archive.js";
 import { roles } from "./roles.js";
@@ -266,7 +266,7 @@ export class Agents {
   subRow(t, s, shown, compact, live) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
-    const google = st === "working" ? googleActivityColor(k, live) : null;
+    const google = st === "working" ? googleActivityColor(k, live, t) : null;
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
     return h_flex()
@@ -350,7 +350,7 @@ export class Agents {
   }
 
   render(cx) {
-    const t = theme();
+    const t = safeTheme(theme());
     if (props()?.sortMenu) return this.sortMenu(t);
     userConfig.refreshOnFocus(cx);
     this.needsTip?.clearIfDragging(Boolean(this.projects?.pressed));
@@ -502,7 +502,7 @@ export class Agents {
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .when(isChild, childMenu)
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(t.muted).child(String(i + 1)))
-          .when(!isChild || showChildStatus(a.status), el => el.child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true, googleActivityColor(a, live)))));
+          .when(!isChild || showChildStatus(a.status), el => el.child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true, googleActivityColor(a, live, t)))));
       }
       const when = this.since(a);
       // PA-Advanced: only the session that really has the window's focus is current.
@@ -692,7 +692,7 @@ export class Agents {
         .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
-          .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true, googleActivityColor(g.members.find(a => a.status === top), live))))
+          .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true, googleActivityColor(g.members.find(a => a.status === top), live, t))))
           .child(svg(chrome("chevron-right")).size(11).flex_none().text_color(t.dim)));
     };
     const rows = collapsed
