@@ -88,10 +88,13 @@ For panel widths, padding and overall arrangement, edit the corresponding
 The generator updates their font/theme/preview fields while retaining geometry.
 Stock Herdr components retain their own sizing rules; `text` and `metrics`
 control the custom mods. Some small icon sizes and padding remain in mod code.
-Choosing a different theme in Herdr overrides that layout's palette until the
-next profile synchronization. Agent tinting applies only with the profile's
-own dark theme selected. The Google focus outline and working dot also apply in
-the profile's own light theme, using the normal light terminal background.
+Choosing a different theme in Herdr overrides that layout's palette and is
+preserved across profile synchronization and updates (falling back to the
+profile's ProdAdvice theme only on first install, when a layout has no theme, or
+when the chosen theme no longer exists). Agent tinting applies only with the
+profile's own dark theme selected. The Google focus outline and working dot also
+apply in the profile's own light theme, using the normal light terminal
+background.
 
 Changing an open file editor's actual font, size or syntax palette rebuilds its
 native editor: unsaved text and conflict detection are retained, but undo history,

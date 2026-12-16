@@ -237,6 +237,83 @@ class InstallTests(unittest.TestCase):
         installer.uninstall(self.home, apply=True)
         self.assertEqual(json.loads((self.home / 'keys.json').read_text()), original)
 
+    def set_layout_theme(self, layout_name, theme_value):
+        path = self.home / 'layouts' / f'{layout_name}.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if theme_value is None:
+            data.pop('theme', None)
+        else:
+            data['theme'] = theme_value
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+    def layout_theme(self, layout_name):
+        return json.loads((self.home / 'layouts' / f'{layout_name}.json').read_text(encoding='utf-8')).get('theme')
+
+    def test_install_sets_prodadvice_themes(self):
+        self.home.mkdir()
+        (self.home / 'appearance.local.json').write_text(json.dumps({'PA-Advanced': {'blocks': {'status': 26}}}))
+        installer.install(self.home, apply=True)
+        self.assertEqual(self.layout_theme('PA-Advanced'), {'light': 'PA-Advanced-Day', 'dark': 'PA-Advanced-Night'})
+        self.assertEqual(self.layout_theme('PA-Light'), {'light': 'PA-Light-Day', 'dark': 'PA-Light-Night'})
+
+    def test_update_preserves_selected_themes_with_local_appearance(self):
+        self.home.mkdir()
+        (self.home / 'appearance.local.json').write_text(json.dumps({'PA-Advanced': {'blocks': {'status': 26}}}))
+        installer.install(self.home, apply=True)
+        (self.home / 'themes/my-custom.json').write_text('{"background": "#101010", "foreground": "#eeeeee", "selection": "#303030", "ansi": []}\n')
+        self.set_layout_theme('PA-Advanced', {'light': 'Catppuccin-Latte', 'dark': 'Catppuccin-Mocha'})
+        self.set_layout_theme('PA-Light', 'graphite')
+
+        # Package layouts unchanged, appearance.local.json active: keep both themes.
+        installer.update(self.home, apply=True)
+        self.assertEqual(self.layout_theme('PA-Advanced'), {'light': 'Catppuccin-Latte', 'dark': 'Catppuccin-Mocha'})
+        self.assertEqual(self.layout_theme('PA-Light'), 'graphite')
+
+        # Package layouts changed in a newer release: carry chosen themes (including custom user theme) onto new layouts.
+        self.set_layout_theme('PA-Light', {'light': 'paper', 'dark': 'my-custom'})
+        receipt = json.loads((self.home / installer.RECEIPT).read_text())
+        receipt['files']['layouts/PA-Advanced.json'] = installer.digest(b'older advanced layout')
+        receipt['files']['layouts/PA-Light.json'] = installer.digest(b'older light layout')
+        (self.home / installer.RECEIPT).write_text(json.dumps(receipt))
+
+        installer.update(self.home, apply=True)
+        self.assertEqual(self.layout_theme('PA-Advanced'), {'light': 'Catppuccin-Latte', 'dark': 'Catppuccin-Mocha'})
+        self.assertEqual(self.layout_theme('PA-Light'), {'light': 'paper', 'dark': 'my-custom'})
+        self.assertTrue((self.home / 'layouts/PA-Advanced.json.before-update').exists())
+        updated_receipt = json.loads((self.home / installer.RECEIPT).read_text())
+        self.assertEqual(updated_receipt['files']['layouts/PA-Advanced.json'],
+                         installer.digest((ROOT / 'layouts/PA-Advanced.json').read_bytes()))
+
+    def test_update_falls_back_to_prodadvice_when_selected_theme_missing_or_deleted(self):
+        installer.install(self.home, apply=True)
+        # Missing dark theme only: keep valid light theme, reset dark to ProdAdvice.
+        self.set_layout_theme('PA-Advanced', {'light': 'Catppuccin-Latte', 'dark': 'Missing-Dark'})
+        # Old package theme removed by the new package.
+        old_theme = b'{"background": "#000000"}\n'
+        (self.home / 'themes/Removed-Theme.json').write_bytes(old_theme)
+        receipt = json.loads((self.home / installer.RECEIPT).read_text())
+        receipt['files']['themes/Removed-Theme.json'] = installer.digest(old_theme)
+        (self.home / installer.RECEIPT).write_text(json.dumps(receipt))
+        self.set_layout_theme('PA-Light', 'Removed-Theme')
+
+        installer.update(self.home, apply=True)
+        self.assertFalse((self.home / 'themes/Removed-Theme.json').exists())
+        self.assertEqual(self.layout_theme('PA-Advanced'), {'light': 'Catppuccin-Latte', 'dark': 'PA-Advanced-Night'})
+        self.assertEqual(self.layout_theme('PA-Light'), {'light': 'PA-Light-Day', 'dark': 'PA-Light-Night'})
+
+        # Missing theme key when package layout is unchanged also restores ProdAdvice.
+        self.set_layout_theme('PA-Advanced', None)
+        installer.update(self.home, apply=True)
+        self.assertEqual(self.layout_theme('PA-Advanced'), {'light': 'PA-Advanced-Day', 'dark': 'PA-Advanced-Night'})
+
+        # When package layout also changed and selected theme was deleted, reset to ProdAdvice.
+        self.set_layout_theme('PA-Advanced', 'Deleted-String-Theme')
+        receipt = json.loads((self.home / installer.RECEIPT).read_text())
+        receipt['files']['layouts/PA-Advanced.json'] = installer.digest(b'older advanced layout')
+        (self.home / installer.RECEIPT).write_text(json.dumps(receipt))
+        installer.update(self.home, apply=True)
+        self.assertEqual(self.layout_theme('PA-Advanced'), {'light': 'PA-Advanced-Day', 'dark': 'PA-Advanced-Night'})
+
 
 class LimitsTests(unittest.TestCase):
     def load_limits(self):

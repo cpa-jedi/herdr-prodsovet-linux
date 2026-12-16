@@ -33,21 +33,48 @@ def live(name):
 GENERATED = 'mods/file-tab/app-icons'
 
 
+def load_sync():
+    """Load the sibling sync_appearance helper without duplicating theme logic."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('sync_appearance', ROOT / 'sync_appearance.py')
+    sync = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync)
+    return sync
+
+
 def personal_appearance(home):
     """Re-applies appearance.local.json (personal sizes and colors) over the
     files just installed; sync_appearance records them in the receipt."""
     if not (home / 'appearance.local.json').exists():
         return
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('sync_appearance', ROOT / 'sync_appearance.py')
-    sync = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(sync)
+    sync = load_sync()
     try:
         written = sync.apply(home, home / 'appearance_profiles.json')
     except (ValueError, OSError) as error:
         print(f'Personal appearance not applied, the package look is in place: {error}')
         return
     print(f'Personal appearance (appearance.local.json) applied: {len(written)} files.')
+
+
+def resolve_layout_bytes(sync, existing_bytes, package_bytes, available, *, repair_only=False):
+    """Preserve a valid user theme across layout updates, or repair a missing/deleted theme."""
+    try:
+        existing_data = json.loads(existing_bytes)
+        package_data = json.loads(package_bytes)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(existing_data, dict) or not isinstance(package_data, dict):
+        return None
+    default = package_data.get('theme')
+    if not isinstance(default, (str, dict)):
+        return None
+    current = existing_data.get('theme')
+    resolved = sync.resolve_theme(current, default, available)
+    target = existing_data if repair_only else package_data
+    if resolved == (current if repair_only else default):
+        return None
+    target['theme'] = resolved
+    return (json.dumps(target, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
 
 def digest(data):
@@ -196,20 +223,35 @@ def update(home, apply=False, skip_conflicts=False):
         p = safe(home, name)
         if name not in owned and p.exists() and p.read_bytes() != data:
             raise ValueError(f'Name collision: {name}')
+    remove = [n for n in owned if n not in files and n not in PERSONAL]
+    sync = load_sync()
+    removed_themes = {Path(n).stem for n in remove if n.startswith('themes/') and n.endswith('.json')}
+    package_themes = {Path(n).stem for n in files if n.startswith('themes/') and n.endswith('.json')}
+    available_themes = (sync.existing_themes(home) - removed_themes) | package_themes
     write, backup = {}, []
     for n, d in files.items():
         p = safe(home, n)
+        if live(n) and p.exists():
+            existing_bytes = p.read_bytes()
+            if n in owned and digest(existing_bytes) != owned[n] and digest(d) == owned[n]:
+                # Herdr has written window state into this layout. Keep it while
+                # the package's layout is unchanged; repair only a missing or
+                # deleted theme back to ProdAdvice.
+                repaired = resolve_layout_bytes(sync, existing_bytes, d, available_themes, repair_only=True)
+                if repaired is not None:
+                    write[n] = repaired
+                continue
+            merged = resolve_layout_bytes(sync, existing_bytes, d, available_themes)
+            target = merged if merged is not None else d
+            if existing_bytes == target:
+                continue
+            if n in owned and digest(existing_bytes) != owned[n]:
+                backup.append(n)
+            write[n] = target
+            continue
         if p.exists() and p.read_bytes() == d:
             continue
-        if live(n) and p.exists() and n in owned and digest(p.read_bytes()) != owned[n]:
-            # Herdr has written window state into this layout. Keep it while the
-            # package's layout is unchanged; otherwise take the new one and
-            # leave the old next to it.
-            if digest(d) == owned[n]:
-                continue
-            backup.append(n)
         write[n] = d
-    remove = [n for n in owned if n not in files and n not in PERSONAL]
     # Bindings: drop the ones this installer added that the package no longer
     # has (when still unchanged), add the package's new ones.
     original, keys = read_keys(home)

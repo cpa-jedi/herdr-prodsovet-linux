@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Preserve selected theme on update (2026-12-16)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 98 Python unit tests (92 passed, 6 skipped Windows/macOS-only, including 3 new `tests/test_install.py` cases covering fresh install ProdAdvice defaults, preserving third-party/built-in/custom themes across unchanged and changed layout updates with `appearance.local.json`, and falling back to ProdAdvice when a selected theme is missing or deleted), and all 18 Node suites passed (`All package checks passed.`).
+- `herdr-app check` passed on all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: installed update preserving the active user theme in `~/.config/herdr-app` (verified after merge and `install.py --update --apply`).
+
 ## Unreleased: Catppuccin & Tokyo Night themes (2026-12-16)
 
 On Linux Mint 22.3 (Python 3.12.3, Node.js v26.8.1).

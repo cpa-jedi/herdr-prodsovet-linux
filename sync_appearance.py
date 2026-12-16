@@ -157,6 +157,31 @@ def validate(config):
 
 LOCAL = 'appearance.local.json'
 RECEIPT = '.herdr-prodsovet-install.json'
+# Built-in Herdr presets that do not require a file in themes/.
+BUILTIN_THEMES = frozenset({'graphite', 'ink', 'moss', 'paper'})
+
+
+def existing_themes(home, extra=()):
+    """Return names of available themes (built-in presets, themes/*.json, and `extra`)."""
+    themes_dir = Path(home) / 'themes'
+    found = set(BUILTIN_THEMES) | set(extra)
+    if themes_dir.is_dir():
+        for p in themes_dir.glob('*.json'):
+            if p.is_file() and p.stem:
+                found.add(p.stem)
+    return found
+
+
+def resolve_theme(existing, default, available):
+    """Keep a valid existing theme choice; fall back to `default` when missing or deleted."""
+    if isinstance(existing, str):
+        return existing if existing in available else copy.deepcopy(default)
+    if isinstance(existing, dict):
+        return {
+            'light': existing['light'] if isinstance(existing.get('light'), str) and existing['light'] in available else default['light'],
+            'dark': existing['dark'] if isinstance(existing.get('dark'), str) and existing['dark'] in available else default['dark'],
+        }
+    return copy.deepcopy(default)
 
 
 def overlay(base, extra, where):
@@ -227,11 +252,21 @@ def plan(home, config_path=None):
             raise ValueError(f'Missing mod directory: {mod}')
         result[folder / 'appearance.js'] = helper
     base = json.loads((home / 'layouts/PA-Light.json').read_text(encoding='utf-8'))
+    generated_themes = {p['darkThemeName'] for p in profiles.values()} | {
+        p['lightTheme'] for p in profiles.values() if p.get('lightPalette') is not None
+    }
+    available = existing_themes(home, generated_themes)
     for name, p in profiles.items():
         path = home / 'layouts' / (name + '.json')
-        layout = json.loads(path.read_text(encoding='utf-8')) if path.exists() else copy.deepcopy(base)
+        default_theme = {'light': p['lightTheme'], 'dark': p['darkThemeName']}
+        if path.exists():
+            layout = json.loads(path.read_text(encoding='utf-8'))
+            theme = resolve_theme(layout.get('theme'), default_theme, available)
+        else:
+            layout = copy.deepcopy(base)
+            theme = default_theme
         layout.update(ui_font=p['fonts']['ui'], font=p['fonts']['terminal'], font_size=p['fonts']['terminalSize'],
-                      theme={'light': p['lightTheme'], 'dark': p['darkThemeName']}, preview=p['preview'])
+                      theme=theme, preview=p['preview'])
         if blocks.get(name):
             found = set()
             resize(layout, blocks[name], found)
