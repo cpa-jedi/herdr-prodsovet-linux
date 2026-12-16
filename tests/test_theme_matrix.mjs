@@ -131,7 +131,7 @@ function flattenThemeJson(name, raw) {
   const g = parseInt(bg.slice(3, 5), 16) || 0;
   const b = parseInt(bg.slice(5, 7), 16) || 0;
   const light = (0.299 * r + 0.587 * g + 0.114 * b) > 128;
-  return { name, light, colors };
+  return { name, light, colors, terminalForeground: raw.foreground, terminalBackground: raw.background };
 }
 
 function loadJsonThemes(dir, sourceLabel) {
@@ -155,7 +155,25 @@ function loadJsonThemes(dir, sourceLabel) {
 }
 
 const repoThemes = loadJsonThemes(path.join(root, 'themes'), 'repo');
-assert.ok(repoThemes.length >= 4, 'expected all repo themes/*.json to load');
+const EXPECTED_REPO_THEMES = [
+  ['repo:PA-Advanced-Day', true],
+  ['repo:PA-Advanced-Night', false],
+  ['repo:PA-Light-Day', true],
+  ['repo:PA-Light-Night', false],
+  ['repo:Catppuccin-Latte', true],
+  ['repo:Catppuccin-Frappe', false],
+  ['repo:Catppuccin-Macchiato', false],
+  ['repo:Catppuccin-Mocha', false],
+  ['repo:Tokyo-Night', false],
+  ['repo:Tokyo-Night-Storm', false],
+  ['repo:Tokyo-Night-Moon', false],
+  ['repo:Tokyo-Night-Day', true],
+];
+for (const [expectedName, expectedLight] of EXPECTED_REPO_THEMES) {
+  const found = repoThemes.find(t => t.name === expectedName);
+  assert.ok(found, `missing repo theme ${expectedName}`);
+  assert.equal(found.light, expectedLight, `${expectedName}: unexpected light/dark classification`);
+}
 
 const userThemesDir = path.join(process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app'), 'themes');
 const userThemes = loadJsonThemes(userThemesDir, 'user');
@@ -614,6 +632,20 @@ function renderAllViews(themeName, profileName) {
   fork.render(cx);
 }
 
+function srgbLuminance(hex) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const ch = v => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+}
+
+function contrastRatio(a, b) {
+  const la = srgbLuminance(a);
+  const lb = srgbLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
 let passed = 0;
 try {
   for (const th of ALL_THEMES) {
@@ -642,6 +674,17 @@ try {
     ];
     for (const k of REQUIRED_KEYS) {
       assert.match(st[k] ?? '', HEX_COLOR_RE, `${th.name}: safeTheme.${k} must be valid hex`);
+    }
+    if (th.name.startsWith('repo:')) {
+      const termRatio = contrastRatio(th.terminalForeground, th.terminalBackground);
+      assert.ok(termRatio >= 4.5, `${th.name}: terminal foreground ${th.terminalForeground} on background ${th.terminalBackground} contrast ${termRatio.toFixed(2)} < 4.5`);
+      for (const bgKey of ['canvas', 'chrome', 'background', 'surface', 'popover', 'raised', 'hover', 'selected']) {
+        const ratio = contrastRatio(st.foreground, st[bgKey]);
+        assert.ok(ratio >= 4.5, `${th.name}: foreground ${st.foreground} on ${bgKey} ${st[bgKey]} contrast ${ratio.toFixed(2)} < 4.5`);
+      }
+      assert.ok(contrastRatio(st.muted, st.background) >= 4.5, `${th.name}: muted on background contrast < 4.5`);
+      assert.ok(contrastRatio(st.accent_foreground, st.accent) >= 4.5, `${th.name}: accent_foreground on accent contrast < 4.5`);
+      assert.ok(contrastRatio(st.solid_foreground, st.solid) >= 4.5, `${th.name}: solid_foreground on solid contrast < 4.5`);
     }
     for (const kind of ['folder', 'code', 'text', 'data', 'media', 'file']) {
       assert.match(fsMod.kindColor(st, kind), HEX_COLOR_RE, `${th.name}: kindColor(${kind})`);

@@ -41,7 +41,15 @@
     "themes/PA-Advanced-Night.json",
     "themes/PA-Advanced-Day.json",
     "themes/PA-Light-Night.json",
-    "themes/PA-Light-Day.json"
+    "themes/PA-Light-Day.json",
+    "themes/Catppuccin-Latte.json",
+    "themes/Catppuccin-Frappe.json",
+    "themes/Catppuccin-Macchiato.json",
+    "themes/Catppuccin-Mocha.json",
+    "themes/Tokyo-Night.json",
+    "themes/Tokyo-Night-Storm.json",
+    "themes/Tokyo-Night-Moon.json",
+    "themes/Tokyo-Night-Day.json"
   ],
   "former_layouts": {
     "ProdAdvice": "PA-Light",

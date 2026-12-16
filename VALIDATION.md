@@ -1,5 +1,15 @@
 # Validation record
 
+## Unreleased: Catppuccin & Tokyo Night themes (2026-12-16)
+
+On Linux Mint 22.3 (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 95 Python unit tests (89 passed, 6 skipped Windows/macOS-only, including `tests/test_install.py` verifying install/uninstall of all 8 new `themes/*.json`), and all 18 Node suites passed, including:
+  - `tests/test_theme_matrix.mjs` (25 themes across both `PA-Advanced` and `PA-Light` profiles, 1722 rendered color attributes validated per theme): 7 built-in/edge-case presets, all 12 repo `themes/*.json` (`4` `PA-*`, `4` `Catppuccin-*`, `4` `Tokyo-Night*`), and 6 user `~/.config/herdr-app/themes/*.json` files. Verified WCAG >= 4.5:1 contrast for terminal `foreground`/`background`, UI `colors.foreground` across all 8 UI surface tokens (`canvas`, `chrome`, `background`, `surface`, `popover`, `raised`, `hover`, `selected`), `muted`/`background`, `accent_foreground`/`accent`, and `solid_foreground`/`solid` on all 12 repo themes (`Tokyo-Night-Day` keeps upstream `#3760bf`/`#e1e2e7` terminal colors at 4.52:1 while deepening UI `colors.foreground` to `#264691`, `muted` to `#49588f`, `dim` to `#56618a`, and `accent` to `#2468c8` because upstream `bg_dark` 3.99:1, `bg_highlight` 3.52:1, `bg_visual` 3.28:1, and `#ffffff` on `#2e7de9` 4.02:1 are below 4.5:1).
+- `herdr-app check` passed on all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: interactive rendering inside an installed Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Cross-theme mod compatibility & color literal guard (2026-12-16)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

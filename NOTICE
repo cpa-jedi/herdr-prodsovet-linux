@@ -25,6 +25,16 @@ No Rust runtime, gpui-kit runtime, terminal engine or fonts are redistributed.
 mods/my-files/{file,folder,chevron-down,chevron-right}.svg:
 Lucide/Feather icons distributed with Herdr. See licenses/Lucide.txt.
 
+themes/Catppuccin-{Latte,Frappe,Macchiato,Mocha}.json:
+Color palettes derived from Catppuccin (https://github.com/catppuccin/palette,
+https://github.com/catppuccin/ghostty), MIT License, Copyright (c) 2021 Catppuccin.
+See licenses/Catppuccin-MIT.txt.
+
+themes/Tokyo-Night{,-Storm,-Moon,-Day}.json:
+Color palettes derived from tokyonight.nvim (https://github.com/folke/tokyonight.nvim),
+Apache License 2.0, Copyright Folke Lemaitre and tokyonight.nvim contributors.
+See licenses/TokyoNight-Apache-2.0.txt.
+
 mods/prodsovet/art/creatures/antigravity-*.png:
 Pixel-art Antigravity arch mascot derived from AgyPet ("Classic Official" skin,
 https://github.com/yvs1n/agypet), MIT License, Copyright (c) 2026 Yassin Ragab.

@@ -175,6 +175,14 @@ The Limits block reads `~/.config/herdr-app/data/prodsovet/limits-panel.json` (h
 The package also installs PA-Light, with the original look: separate Spaces and Workshop
 panels, rounded panes, Files and Changes at the right. New things come to PA-Advanced.
 
+## Themes
+
+`install.py` installs all 12 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
+
+- **PA layouts:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
+- **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (light), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (dark)
+- **Tokyo Night** (Apache-2.0, `licenses/TokyoNight-Apache-2.0.txt`): `Tokyo Night`, `Tokyo Night Storm`, `Tokyo Night Moon` (dark), `Tokyo Night Day` (light)
+
 ## Update and remove
 
 Update, from the clone (`py` instead of `python3` on Windows). `v0.7.0-linux.1` is an example,
