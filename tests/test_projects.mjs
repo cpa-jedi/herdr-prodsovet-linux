@@ -329,6 +329,26 @@ try {
      owner.tick=savedTick;Object.assign(agent,{program,status});tree=owner.render(cx);
    }
  });
+ await test('a finished Codex mascot loops continuously on the sprite clock',()=>{
+   const agent=ag.find(a=>a.address==='a1');
+   const {program,status}=agent;
+   const savedTick=owner.tick;
+   const frame=()=>{
+     const row=byId(owner.render(cx),'ag-a1');
+     const sprite=nodes(row).find(n=>n.attrs.path?.endsWith('codex-done.png'));
+     return Math.abs(sprite.attrs.left)/44;
+   };
+   try {
+     agent.program={...program,key:'codex'};
+     agent.status='done';
+     const f0=frame();
+     owner.tick=savedTick+1;assert.equal(frame(),(f0+1)%16);
+     owner.tick=savedTick+15;assert.equal(frame(),(f0+15)%16);
+     owner.tick=savedTick+16;assert.equal(frame(),f0);
+   } finally {
+     owner.tick=savedTick;Object.assign(agent,{program,status});tree=owner.render(cx);
+   }
+ });
  await test('a sub-agent row offers detach, send back and a guarded stop',()=>{
    calls.length=0;byId(tree,'sub-a3').events.on_mouse_down({},cx);
    assert.equal(calls[0].overlay.props.role,'sub-menu');assert.equal(calls[0].overlay.props.terminal,'a3');

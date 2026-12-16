@@ -72,15 +72,15 @@ artwork was drawn as an SVG rig from an AI-generated concept. The generic robot
 and layout preview are custom SVG artwork.
 
 mods/prodsovet/art/creatures/codex-*.png:
-Adapted from the official Codex TUI companion spritesheet
-codex-spritesheet-v4.webp (OpenAI). The personal mod maps idle/running/waiting/
-jumping frames to idle/working/blocked/done and scales them into 16-frame strips.
+Pixel-art adaptation of the OpenAI logo knot, animated by the project maintainer;
+16-frame strips synchronized with the workspace mascot rhythm. OpenAI and Codex
+are trademarks of OpenAI; this project is not affiliated with or endorsed by OpenAI.
 
 mods/prodsovet/art/creatures/claude-*.png:
 Clawd, the Claude Code welcome-screen mascot (Anthropic), reconstructed from
 terminal block glyphs and animated into 16-frame strips for the personal mod.
 
-Both mascot sets are included unchanged from the personal mod, with
+The Claude mascot set is included unchanged from the personal mod, with
 redistribution permission confirmed by the project owner. These third-party
 mascots are not relicensed under the project's Apache-2.0 code license.
 Underlying artwork and trademark rights remain with their respective owners.
