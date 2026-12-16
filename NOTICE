@@ -72,9 +72,10 @@ artwork was drawn as an SVG rig from an AI-generated concept. The generic robot
 and layout preview are custom SVG artwork.
 
 mods/prodsovet/art/creatures/codex-*.png:
-Pixel-art adaptation of the OpenAI logo knot, animated by the project maintainer;
-16-frame strips synchronized with the workspace mascot rhythm. OpenAI and Codex
-are trademarks of OpenAI; this project is not affiliated with or endorsed by OpenAI.
+Pixel-art adaptation of the OpenAI logo knot. The source animations were created
+by the project maintainer with ChatGPT and converted into 16-frame strips
+synchronized with the workspace mascot rhythm. OpenAI, ChatGPT and Codex are
+trademarks of OpenAI; this project is not affiliated with or endorsed by OpenAI.
 
 mods/prodsovet/art/creatures/claude-*.png:
 Clawd, the Claude Code welcome-screen mascot (Anthropic), reconstructed from
