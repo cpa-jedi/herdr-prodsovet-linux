@@ -5,14 +5,14 @@ import { agency, px } from "./agency.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { props, theme, run, closeOverlay, terminals, panes, spaces } from "herdr";
-import { newTerminal } from "./filesystem.js";
+import { newTerminal, safeTheme } from "./filesystem.js";
 import { returnToParentItem } from "./sub-menu.js";
 import { tabLeadPane, manualTabName } from "./session-names.js";
 import { getSessionCustomName, openRenameSession, setSessionName } from "./session-rename.js";
 export default class TabMenu extends View {
   init(_p, cx) { this.h = cx.focus_handle(); this.h.focus(); }
   render() {
-    const p = props(), t = theme();
+    const p = props(), t = safeTheme(theme());
     const all = terminals(), allPanes = panes(), tabPanes = allPanes.filter(pane => pane.tab === p.target.id);
     const tab = (spaces?.() ?? []).flatMap(s => s.tabs).find(x => x.id === p.target.id) ?? null;
     const lead = tabLeadPane(allPanes, p.target.id);

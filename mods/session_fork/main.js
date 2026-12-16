@@ -3,7 +3,7 @@ import { appearance, fontSize, metric, L } from "./appearance.js";
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
 import { View, div } from "gpui-kit";
 import { focused, spaces, props, appHome, readTextFile, exec, run, closeOverlay, theme } from "herdr";
-import { python } from "./filesystem.js";
+import { python, safeTheme } from "./filesystem.js";
 
 export default class SessionFork extends View {
   init(_props, cx) {
@@ -48,7 +48,7 @@ export default class SessionFork extends View {
   }
 
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     return div().p(18).flex().flex_col().gap(12).text_color(t.foreground)
       .child(div().text_size(fontSize("fork.title")).font_weight(appearance().weights.semibold).child(L("Fork conversation", "Форк диалога")))
       .child(div().text_size(fontSize("fork.body")).child(this.message))

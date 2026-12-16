@@ -1,5 +1,16 @@
 # Validation record
 
+## Unreleased: Cross-theme mod compatibility & color literal guard (2026-12-16)
+
+On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 95 Python unit tests (89 passed, 6 skipped Windows/macOS-only), and all 18 Node suites passed, including:
+  - `tests/test_theme_matrix.mjs` (17 themes across both `PA-Advanced` and `PA-Light` profiles, 1722 rendered color attributes validated per theme): built-in Herdr presets (`graphite`, `ink`, `moss`, `paper`, `win98-partial`, `atom-one-dark-alpha8`, `minimal-partial`), all 4 repo `themes/*.json` files, and all 6 readable user `~/.config/herdr-app/themes/*.json` files (`PA-*`, `atom-one-dark`, `win98`), covering `LimitsView`, `Agents`/`ProjectTree`/`ArchiveView`, `Status`/`Brand`/`PaneHead`/`Toast`, `Tabs`, `Spaces`, `Picker`, menus, `OpenProject`, `GitHub`, `Issues`, `Changes`, `NeedsYouTooltip`, `Files`, `FileTab`/`MdPreview`, `Find`, and `SessionFork`.
+  - `tests/test_appearance.mjs` (15 tests): includes verification that `settings().theme_dark` overrides `layout().theme` and disables packaged `PA-*` terminal pane tints in `palette.js`.
+- `herdr-app check` passed on all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: visual appearance inside an installed Herdr GUI window across every theme (assessed after merge and install).
+
 ## Unreleased: Standalone limits & providers block (`hermes-local`) (2026-12-15)
 
 On Linux Mint 22.3 (Python 3.12, Node.js 26.8.1).

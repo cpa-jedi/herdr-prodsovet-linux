@@ -6,7 +6,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 // conflicted coral), tinted selection, pixel icons and EN/RU strings.
 // Commit messages are prefilled from a read-only snapshot; manual edits win.
 import { div, svg } from "gpui-kit";
-import { fileGlyph, python, alpha } from "./filesystem.js";
+import { fileGlyph, python, alpha, safeTheme } from "./filesystem.js";
 import { CommitSuggestion, changesShown as shownIn } from "./commit-suggestion.js";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, appHome, layout, window } from "herdr";
@@ -260,7 +260,7 @@ export class Changes {
     const shown = changesShown();
     if (shown && this.shown === false && !this.loading) this.suggest(cx);
     this.shown = shown;
-    const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
+    const t = safeTheme(theme()), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading && !(this.messageOrigin === "auto" && this.suggestion.busy));
     const agency = style("agency") === true;
     const tone = (st) => (st === "A" ? t.done : st === "M" ? t.working : t.blocked);

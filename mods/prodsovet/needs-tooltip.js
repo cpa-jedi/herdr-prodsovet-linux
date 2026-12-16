@@ -6,6 +6,7 @@ import { div } from "gpui-kit";
 import { Popup } from "gpui-base";
 import * as herdr from "herdr";
 import { fontSize, lang, radius } from "./appearance.js";
+import { safeTheme } from "./filesystem.js";
 import { formatPromptPreview, loadingPromptText, waitingFallbackText } from "./prompt-preview.js";
 import { userConfig } from "./user-config.js";
 
@@ -201,6 +202,7 @@ export class NeedsYouTooltip {
   }
 
   wrap(t, popupId, trigger, key) {
+    const st = safeTheme(t);
     return Popup.new(popupId, trigger)
       .anchor("bottom_left")
       .when(this.openKey === key, (el) =>
@@ -211,10 +213,10 @@ export class NeedsYouTooltip {
             .py(6)
             .rounded(radius(6))
             .border_1()
-            .border_color(t.border)
-            .bg(t.popover)
+            .border_color(st.border)
+            .bg(st.popover)
             .text_size(fontSize("agents.meta"))
-            .text_color(t.foreground)
+            .text_color(st.foreground)
             .whitespace_normal()
             .child(this.currentText || waitingFallbackText({ lang: lang(), maxChars: userConfig.get().needsYouTooltipMaxChars })),
         ),

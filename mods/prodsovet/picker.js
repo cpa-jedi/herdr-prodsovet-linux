@@ -13,12 +13,12 @@ import { appearance, fontSize, labelFont, L } from "./appearance.js";
 
 import { div, svg } from "gpui-kit";
 import { activitySpinner, googleActivityColor, px } from "./agency.js";
-import { spaceLabel, alpha } from "./filesystem.js";
+import { spaceLabel, alpha, contrastText, safeTheme } from "./filesystem.js";
 import { spaceColor } from "./space-colors.js";
 import { tabLeadPane, customSessionName } from "./session-names.js";
 import { readSessionNames } from "./session-rename.js";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { agents, panes, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
 
 export class Picker {
   init(_props, cx) {
@@ -50,7 +50,7 @@ export class Picker {
     closeOverlay(props().overlay);
   }
 
-  rows() {
+  rows(t = safeTheme(theme())) {
     const f = this.filter.toLowerCase();
     const all = agents();
     const allPanes = panes();
@@ -70,7 +70,7 @@ export class Picker {
           const lead = tabLeadPane(allPanes, ctx.id);
           const displayName = customSessionName(namesMap, lead?.terminal) || ctx.name;
           const working = mine.find(a => a.status === "working" && a.focused) ?? mine.find(a => a.status === "working");
-          return { w, ctx, displayName, mine, google: googleActivityColor(working ?? mine[0], byAddress), team: teamOf(mine.map((a) => a.address)) };
+          return { w, ctx, displayName, mine, google: googleActivityColor(working ?? mine[0], byAddress, t), team: teamOf(mine.map((a) => a.address)) };
         })
         .filter((c) => !f || [spaceLabel(w), c.displayName, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
       return { w, ctxs };
@@ -116,8 +116,8 @@ export class Picker {
   }
 
   render() {
-    const t = theme();
-    const rows = this.rows();
+    const t = safeTheme(theme());
+    const rows = this.rows(t);
     const pickable = rows.filter((r) => r.kind !== "head");
     // Opens on where you are.
     if (this.at === null) this.at = Math.max(0, pickable.findIndex((r) => r.kind === "ctx" && r.w.active && r.ctx.active));
@@ -158,7 +158,7 @@ export class Picker {
           .font_semibold()
           .font_family(labelFont() ?? appearance().fonts.mono)
           .text_color(t.dim)
-          .child(h_flex().size(18).bg(spaceColor(t, r.w)).items_center().justify_center().font_family(appearance().fonts.mono).text_size(10.5).font_bold().text_color("#000000").child([...spaceLabel(r.w)][0]?.toUpperCase() ?? "?"))
+          .child(h_flex().size(18).bg(spaceColor(t, r.w)).items_center().justify_center().font_family(appearance().fonts.mono).text_size(10.5).font_bold().text_color(contrastText(t, spaceColor(t, r.w))).child([...spaceLabel(r.w)][0]?.toUpperCase() ?? "?"))
           .child(spaceLabel(r.w).toUpperCase());
       }
       if (r.kind === "earlier") {

@@ -1,5 +1,5 @@
 // Shared workspace context and disk operations for the personal Herdr mods.
-import { spaces, panes, focused, home, shared, setShared, exec, appHome, run, openOverlay, window, settings } from "herdr";
+import { spaces, panes, focused, home, shared, setShared, exec, appHome, run, openOverlay, window } from "herdr";
 import { L, style } from "./appearance.js";
 
 // ── Platform ──
@@ -168,14 +168,15 @@ const KINDS = [
   ["data", /\.(json|jsonl|ya?ml|toml|csv|tsv|xml|ini|env|lock|plist)$/i],
   ["media", /\.(png|jpe?g|gif|webp|svg|ico|heic|mp4|mov|webm|mkv|mp3|wav|m4a|ogg|pdf)$/i],
 ];
-const KIND_COLORS = { folder: ["#a6bbff", "#3b55c4"], code: ["#85dee7", "#16707c"], text: ["#cc9bfa", "#7a3fb8"], data: ["#ffad55", "#9a5300"], media: ["#ff8176", "#c4352b"] };
+const KIND_COLORS = { folder: "ansi4", code: "ansi6", text: "ansi5", data: "ansi3", media: "ansi1" };
 export function fileKind(name, dir) {
   if (dir) return "folder";
   return KINDS.find(([, re]) => re.test(name ?? ""))?.[0] ?? "file";
 }
 export function kindColor(t, kind) {
-  const pick = KIND_COLORS[kind];
-  return pick ? pick[settings()?.dark === false ? 1 : 0] : t.muted;
+  const st = safeTheme(t);
+  const key = KIND_COLORS[kind];
+  return (key && st[key]) || st.muted || st.foreground;
 }
 export function fileGlyph(t, name, dir) {
   if (!style("agency")) return { path: `mods/my-files/${dir ? "folder" : "file"}.svg`, color: t.muted, size: 14 };
@@ -287,4 +288,114 @@ export function alpha(color, hexAlpha) {
     return `#${rrggbb.toLowerCase()}${combined}`;
   }
   return color;
+}
+
+const isHexColor = (c) => typeof c === "string" && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(c.trim());
+
+function parseHexRgb(color, backdrop = null) {
+  if (!isHexColor(color)) return null;
+  const h = color.trim().slice(1);
+  let r, g, b, a = 1;
+  if (h.length === 3 || h.length === 4) {
+    r = parseInt(h[0] + h[0], 16);
+    g = parseInt(h[1] + h[1], 16);
+    b = parseInt(h[2] + h[2], 16);
+    if (h.length === 4) a = parseInt(h[3] + h[3], 16) / 255;
+  } else {
+    r = parseInt(h.slice(0, 2), 16);
+    g = parseInt(h.slice(2, 4), 16);
+    b = parseInt(h.slice(4, 6), 16);
+    if (h.length === 8) a = parseInt(h.slice(6, 8), 16) / 255;
+  }
+  if (a < 1 && backdrop) {
+    const bg = parseHexRgb(backdrop);
+    if (bg) {
+      r = r * a + bg.r * (1 - a);
+      g = g * a + bg.g * (1 - a);
+      b = b * a + bg.b * (1 - a);
+    }
+  }
+  return { r, g, b, a };
+}
+
+function luminance({ r, g, b }) {
+  const ch = (v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+}
+
+function pickHighestContrast(bgColor, candidates, backdrop, fallback) {
+  const bg = parseHexRgb(bgColor, backdrop);
+  if (!bg) return fallback;
+  const bgLum = luminance(bg);
+  let best = fallback;
+  let bestRatio = -1;
+  for (const cand of candidates) {
+    const rgb = parseHexRgb(cand, backdrop);
+    if (!rgb) continue;
+    const lum = luminance(rgb);
+    const ratio = (bgLum > lum ? bgLum + 0.05 : lum + 0.05) / (bgLum > lum ? lum + 0.05 : bgLum + 0.05);
+    if (ratio > bestRatio) {
+      bestRatio = ratio;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+// Pick the highest-contrast ink color from the active theme for a given background.
+export function contrastText(t, bgColor) {
+  const st = safeTheme(t);
+  return pickHighestContrast(
+    bgColor,
+    [st.background, st.foreground, st.accent_foreground, st.solid_foreground, st.surface, st.raised, st.canvas, st.chrome, st.popover, st.input],
+    st.background,
+    st.accent_foreground ?? st.foreground ?? st.background,
+  );
+}
+
+// Ensure every standard Herdr theme color field has a safe fallback derived from the theme itself.
+export function safeTheme(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const pick = (...vals) => vals.find(isHexColor);
+  const background = pick(src.background, src.surface, src.canvas, src.chrome, src.popover);
+  const foreground = pick(src.foreground, src.muted, src.accent, src.dim);
+  const surface = pick(src.surface, background);
+  const canvas = pick(src.canvas, background);
+  const chrome = pick(src.chrome, surface, background);
+  const popover = pick(src.popover, surface, background);
+  const raised = pick(src.raised, surface, background);
+  const hover = pick(src.hover, raised, surface, background);
+  const selected = pick(src.selected, hover, raised, surface);
+  const border = pick(src.border, src.input, src.dim, src.muted, foreground);
+  const input = pick(src.input, border, src.dim);
+  const muted = pick(src.muted, src.dim, foreground);
+  const dim = pick(src.dim, muted, foreground);
+  const accent = pick(src.accent, foreground, background);
+  const solid = pick(src.solid, accent, foreground);
+  const selection = pick(src.selection, selected, hover);
+  const working = pick(src.working, src.ansi3, src.ansi?.[3], accent, foreground);
+  const blocked = pick(src.blocked, src.ansi1, src.ansi?.[1], accent, foreground);
+  const done = pick(src.done, src.ansi2, src.ansi?.[2], accent, foreground);
+  const idle = pick(src.idle, dim, muted);
+  const unknown = pick(src.unknown, dim, muted);
+  const out = {
+    background, surface, canvas, chrome, popover, raised, hover, selected,
+    border, input, foreground, muted, dim, accent, solid, selection,
+    working, blocked, done, idle, unknown,
+  };
+  const ansiFallbacks = [
+    background, blocked, done, working, accent, accent, done, foreground,
+    dim, blocked, done, working, accent, accent, done, foreground,
+  ];
+  for (let i = 0; i < 16; i++) {
+    const k = `ansi${i}`;
+    out[k] = pick(src[k], src.ansi?.[i], ansiFallbacks[i]);
+  }
+  const inks = [background, foreground, surface, raised, input];
+  out.accent_foreground = pick(src.accent_foreground) ?? pickHighestContrast(accent, inks, background, foreground ?? background);
+  out.solid_foreground = pick(src.solid_foreground, src.accent_foreground) ?? pickHighestContrast(solid, inks, background, foreground ?? background);
+  return out;
 }

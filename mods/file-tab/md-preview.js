@@ -9,7 +9,7 @@ import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { exec, appHome, theme } from "herdr";
 import { fontSize, radius } from "./appearance.js";
-import { onMac, python } from "./filesystem.js";
+import { onMac, python, alpha, contrastText, safeTheme } from "./filesystem.js";
 import { parseBlocks } from "./md-blocks.js";
 
 const OK_EXT = /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i;
@@ -99,7 +99,7 @@ export class MdPreview {
 
   // A column of text and picture blocks.
   render(text, cx) {
-    const t = theme();
+    const t = safeTheme(theme());
     const col = v_flex().gap(14).w_full();
     parseBlocks(text).forEach((b, i) => {
       if (b.type === "text") { col.child(TextView.markdown(`ft-md-${i}`, b.value)); return; }
@@ -113,7 +113,7 @@ export class MdPreview {
         el = this.picture(st);
         if (isVideo) el = div().relative().w_full().child(el)
           .child(h_flex().absolute().top(0).left(0).w_full().h_full().items_center().justify_center()
-            .child(div().px(16).py(8).rounded(radius(20)).bg("#000000a0").text_color("#ffffff").child("▶  видео")));
+            .child(div().px(16).py(8).rounded(radius(20)).border_1().border_color(alpha(t.border, "80")).bg(alpha(t.popover, "c8")).text_color(contrastText(t, t.popover)).child("▶  видео")));
       } else {
         const msg = this.remote ? "файлы на другой машине не показываются" : !st || st.state === "loading" ? "загружаю…" : st.error;
         el = div().px(12).py(10).rounded(radius(8)).bg(t.hover).text_size(fontSize("fileTab.meta")).text_color(t.dim)

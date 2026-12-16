@@ -1,6 +1,7 @@
 import { stored, listOr } from "./storage.js";
 import { appearance, fontSize, metric, radius, L, advanced } from "./appearance.js";
 import { agency, accentOf, activitySpinner, googleActivityColor, selected as selectedLook, hovered, icon, settled } from "./agency.js";
+import { safeTheme } from "./filesystem.js";
 // SPDX-License-Identifier: Apache-2.0
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
 import { conversationTitle } from "./antigravity-titles.js";
@@ -218,7 +219,7 @@ export default class Tabs extends View {
   }
 
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     const context = checkoutContext();
     const space = context.space;
     const unified = advanced();
@@ -285,7 +286,7 @@ export default class Tabs extends View {
         .when(!ghost && !c.active, node => agency() ? hovered(node, t) : node.hover(s => s.bg(t.hover)))
         .when(Boolean(program?.icon), node => node.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
-        .when(status === "working", node => node.child(activitySpinner(googleActivityColor(source, byAddress), agency() ? accentOf(source?.program, t) : t.working)))
+        .when(status === "working", node => node.child(activitySpinner(googleActivityColor(source, byAddress, t), agency() ? accentOf(source?.program, t) : t.working)))
         .when(status === "blocked" || status === "done", node => node.child(div().size(6).rounded(radius(3)).bg(t[c.status])))
         .when(c.active, node => node.child(ghost ? closeBtn : closeBtn.id(`close-${c.id}`).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); })));
       if (ghost) return el.opacity(0.96);

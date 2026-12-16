@@ -13,7 +13,8 @@ import { appearance, fontSize, radius, labelFont, L } from "./appearance.js";
 
 import { div, svg } from "gpui-kit";
 import { selected, glitchy, px } from "./agency.js";
-import { spaceLabel } from "./filesystem.js";
+import { spaceLabel, contrastText, safeTheme } from "./filesystem.js";
+import { spaceColor, spaceColors } from "./space-colors.js";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
@@ -43,10 +44,6 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
-
-// What a stored color name looks like on an avatar (the same in every mod
-// that draws space avatars): one strong color per hue, light and dark alike.
-const MARK = { ansi6: "#85dee7", ansi3: "#ffad55", ansi4: "#a6bbff", ansi5: "#cc9bfa", ansi2: "#7ee7ad", ansi1: "#ff8176" };
 
 // A space speaks up only when something in it needs you.
 function glyph(status) {
@@ -401,9 +398,7 @@ export class Spaces {
   row({ w, i, g, tree }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
-    const colors = shared("space.colors") ?? {};
-    const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const fill = spaceColor(t, w);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -450,7 +445,7 @@ export class Spaces {
           .when(Boolean(tree), el => el.pl(22).child(svg(px("branch")).size(15).text_color(t.dim)))
           // A square letter tile, like the page's AGENCY chip: ink on the space's color.
           .when(!tree, el => el.child(h_flex().size(18).flex_none().bg(fill).items_center().justify_center()
-            .font_family(appearance().fonts.mono).text_size(10.5).font_weight(appearance().weights.bold).text_color("#000000").child([...spaceLabel(w)][0]?.toUpperCase() ?? "?")))
+            .font_family(appearance().fonts.mono).text_size(10.5).font_weight(appearance().weights.bold).text_color(contrastText(t, fill)).child([...spaceLabel(w)][0]?.toUpperCase() ?? "?")))
           .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(spaceLabel(w)))
           .child(g ? this.gitTail(g, tree, spaceLabel(w), t) : div().flex_1()),
       );
@@ -472,20 +467,9 @@ export class Spaces {
   }
 
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     const collapsed = narrow();
-    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-    const sp = spaces();
-    const ids = new Set(sp.map(p => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-    for (const p of sp) {
-      if (kept[p.id] || p.name === "~") continue;
-      const uses = c => Object.values(kept).filter(v => v === c).length;
-      kept[p.id] = palette.reduce((best, c) => uses(c) < uses(best) ? c : best);
-      changed = true;
-    }
-    if (changed) setShared("space.colors", kept);
+    spaceColors();
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(34).pl(16).pr(10).items_center().justify_between().text_size(fontSize("files.body")).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())

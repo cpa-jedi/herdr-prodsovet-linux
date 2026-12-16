@@ -4,18 +4,26 @@
 // Only the profile's own tokens, pixel icons and Herdr program icons are used.
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { appearance, fontSize, labelFont, radius, agentAccent } from "./appearance.js";
-import { px } from "./agency.js";
-import { alpha } from "./filesystem.js";
+import { appearance, fontSize, labelFont, radius, style, agentAccent } from "./appearance.js";
+import { px, usingOwnTheme } from "./agency.js";
+import { alpha, contrastText, safeTheme } from "./filesystem.js";
 import { accentKind, artFrame, artKind, artPath, ART_FRAMES, ART_KINDS } from "./creatures.js";
 import { spaceColor } from "./space-colors.js";
 
 export const mono = () => labelFont() ?? appearance().fonts.mono;
 
-// The agent's own accent; Terminal and unknown programs use the foreground.
+const AGENT_ANSI = { claude: "ansi3", codex: "ansi6", gemini: "ansi4", hermes: "ansi5", other: "ansi6" };
+
+// The agent's own accent (profile palette on own theme, theme ANSI on others); Terminal and unknown programs use the foreground.
 export function tint(t, key) {
-  if (!key || key === "terminal") return t.foreground;
-  return agentAccent(accentKind(key)) ?? t.foreground;
+  const st = safeTheme(t);
+  if (!key || key === "terminal") return st.foreground;
+  if (!style("agentAccents")) return st.foreground;
+  const kind = accentKind(key);
+  const own = usingOwnTheme() ? agentAccent(kind) : null;
+  if (own) return own;
+  const ansiKey = AGENT_ANSI[kind] ?? AGENT_ANSI.other;
+  return st[ansiKey] ?? st.foreground;
 }
 
 // "01  COMPUTER": a numbered mono section label, optionally with a right side.
@@ -56,8 +64,9 @@ export function mascot(key, size, status = "working") {
 
 // The square letter tile of a project (its Space color, as in the Spaces list).
 export function projectTile(t, space, name, size = 18) {
-  const color = space ? spaceColor(t, space) : t.dim;
+  const st = safeTheme(t);
+  const color = space ? spaceColor(st, space) : st.dim;
   return h_flex().size(size).flex_none().items_center().justify_center().bg(color).rounded(radius(3))
     .font_family(appearance().fonts.mono).text_size(Math.round(size * 0.58 * 10) / 10).font_weight(appearance().weights.bold)
-    .text_color("#000000").child([...(name || "?")][0].toUpperCase());
+    .text_color(contrastText(st, color)).child([...(name || "?")][0].toUpperCase());
 }

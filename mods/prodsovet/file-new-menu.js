@@ -4,7 +4,7 @@ import { mono, tint, kbd, glyphTile, projectTile } from "./project-ui.js";
 import { leaf } from "./project-model.js";
 // SPDX-License-Identifier: Apache-2.0
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
-import { newTerminal, workspace, tilde, alpha } from "./filesystem.js";
+import { newTerminal, workspace, tilde, alpha, safeTheme } from "./filesystem.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home } from "herdr";
@@ -46,7 +46,7 @@ export default class NewMenu extends View {
     });
   }
   row(id, icon, name, action, hint = "", enabled = true) {
-    const t = theme();
+    const t = safeTheme(theme());
     return h_flex().id(id).h(metric("newMenu.row")).px(9).gap(10).rounded(radius(7)).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
       .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
@@ -54,7 +54,7 @@ export default class NewMenu extends View {
   }
   // PA-Advanced: the checkout's session menu, drawn with the project dialog's pieces.
   projectRow(id, lead, name, action, hint = "", enabled = true, color = null) {
-    const t = theme();
+    const t = safeTheme(theme());
     return h_flex().id(id).h(32).px(8).gap(10).rounded(radius(5)).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(!enabled, el => el.opacity(0.55))
       .when(enabled, el => el.cursor_pointer().hover(s => s.bg(alpha(color ?? t.foreground, "1c"))))
@@ -63,7 +63,7 @@ export default class NewMenu extends View {
       .when(Boolean(hint), el => el.child(/^[0-9⌘⌃⌥⇧A-Za-z+]+$/.test(hint) ? kbd(t, hint) : div().font_family(mono()).text_size(10).text_color(t.dim).child(hint)));
   }
   renderProject(space, choices, installed) {
-    const t = theme();
+    const t = safeTheme(theme());
     const cwd = workspace(space?.id).cwd || "";
     const name = cwd ? leaf(cwd) : L("Project", "Проект");
     const where = cwd && tilde(cwd) !== "~" ? tilde(cwd) : cwd;
@@ -99,7 +99,7 @@ export default class NewMenu extends View {
         .child(this.projectRow("worktree-open", pxIcon("folder"), L("Open worktree…", "Открыть worktree…"), worktree("open"), "", Boolean(space))));
   }
   render() {
-    const t = theme();
+    const t = safeTheme(theme());
     const space = spaces().find(s => props()?.space ? s.id === props().space : s.active);
     const projectMode = advanced();
     const installed = this.agents.filter(a => a.installed);

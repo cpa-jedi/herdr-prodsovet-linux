@@ -39,8 +39,28 @@ for path in ROOT.rglob('*'):
             for ref in re.findall(r'from [\'"](\.[^\'"]+)[\'"]', text):
                 dest = (path.parent / ref).resolve()
                 assert path.parent.resolve() in dest.parents and dest.is_file(), f'Invalid import: {path}: {ref}'
+# Disallow hardcoded color literals in mod JS files outside generated theme palettes and explicit legacy migration constants.
+COLOR_LITERAL_RE = re.compile(r'(?:#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\()')
+NAMED_COLOR_CALL_RE = re.compile(r'\.(?:bg|text_color|border_color)\(\s*["\'](?:white|black|red|green|blue|gray|grey|transparent|yellow|orange|cyan|magenta|purple)["\']')
+COLOR_ALLOWLIST = {
+    # Legacy hardcoded layout-palette colors recognized only to clear/reset old layouts back to theme tokens.
+    'mods/prodsovet/palette.js': {'OLD_ACCENTS', 'OLD_SELECTIONS', 'OWN_BACKGROUNDS'},
+}
+for mod in manifest['mods']:
+    for js_path in sorted((ROOT / 'mods' / mod).rglob('*.js')):
+        if js_path.name == 'appearance.js':
+            continue
+        rel = js_path.relative_to(ROOT).as_posix()
+        allowed_syms = COLOR_ALLOWLIST.get(rel, set())
+        for lineno, line in enumerate(read(js_path).splitlines(), 1):
+            m = COLOR_LITERAL_RE.search(line) or NAMED_COLOR_CALL_RE.search(line)
+            if not m:
+                continue
+            if any(sym in line for sym in allowed_syms):
+                continue
+            raise AssertionError(f'Hardcoded color literal in {rel}:{lineno}: {m.group(0)}')
 print('Package structure, JSON, module copies and privacy scan: PASS', flush=True)
 subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_*.py'], cwd=ROOT, check=True)
-for name in ('test_herdr_files.mjs', 'test_herdr_files_windows.mjs', 'test_herdr_files_ui.mjs', 'test_appearance.mjs', 'test_commit_suggestion.mjs', 'test_projects.mjs', 'test_tab_drag.mjs', 'test_session_names.mjs', 'test_roles.mjs', 'test_waiting.mjs', 'test_limits_ui.mjs', 'test_prompt_preview.mjs', 'test_permission_actions.mjs', 'test_archive.mjs', 'test_md_blocks.mjs', 'test_issues.mjs', 'test_file_tab_linux.mjs'):
+for name in ('test_herdr_files.mjs', 'test_herdr_files_windows.mjs', 'test_herdr_files_ui.mjs', 'test_appearance.mjs', 'test_theme_matrix.mjs', 'test_commit_suggestion.mjs', 'test_projects.mjs', 'test_tab_drag.mjs', 'test_session_names.mjs', 'test_roles.mjs', 'test_waiting.mjs', 'test_limits_ui.mjs', 'test_prompt_preview.mjs', 'test_permission_actions.mjs', 'test_archive.mjs', 'test_md_blocks.mjs', 'test_issues.mjs', 'test_file_tab_linux.mjs'):
     subprocess.run(['node','--experimental-vm-modules',str(ROOT/'tests'/name)], cwd=ROOT, check=True)
 print('All package checks passed.')

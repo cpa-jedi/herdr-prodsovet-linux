@@ -3,8 +3,7 @@
 // Space colors, shared by the agency picker and the PA-Advanced project tree
 // (moved here unchanged from picker.js).
 import { spaces, shared, setShared } from "herdr";
-
-const MARK = { ansi6: "#85dee7", ansi3: "#ffad55", ansi4: "#a6bbff", ansi5: "#cc9bfa", ansi2: "#7ee7ad", ansi1: "#ff8176" };
+import { safeTheme } from "./filesystem.js";
 
 // Space colors, kept by space id in shared "space.colors": a theme
 // color name ("ansi6") or a picked #rrggbb. A space seen without one gets
@@ -25,7 +24,8 @@ export function spaceColors() {
   return kept;
 }
 export function spaceColor(t, p) {
-  if (p.name === "~") return t.dim;
+  const st = safeTheme(t);
+  if (p.name === "~") return st.dim;
   const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
+  return c.startsWith("#") ? c : (st[c] ?? st.accent ?? st.muted);
 }

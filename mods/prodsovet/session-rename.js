@@ -4,6 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { shared, setShared, run, openOverlay, closeOverlay, props, theme, spaces, terminals, machines } from "herdr";
 import { appearance, fontSize, metric, radius, L } from "./appearance.js";
+import { safeTheme } from "./filesystem.js";
 import { agency, px } from "./agency.js";
 import { archive } from "./archive.js";
 import {
@@ -72,7 +73,7 @@ export class SessionMenu extends View {
   }
 
   render() {
-    const p = props() ?? {}, t = theme();
+    const p = props() ?? {}, t = safeTheme(theme());
     const custom = getSessionCustomName(p.address);
     const hasReset = Boolean(custom || p.hasManualTab);
     const currentName = custom ?? (p.hasManualTab ? (p.manualName ?? "") : "");
@@ -135,7 +136,7 @@ export class RenameSession extends View {
   }
 
   render() {
-    const p = props() ?? {}, t = theme();
+    const p = props() ?? {}, t = safeTheme(theme());
     const canReset = Boolean(getSessionCustomName(p.address) || (this.text && this.text.trim()) || p.currentName);
     const btn = (id, label, primary, onClick) => div().id(id).h(30).px(12).flex_none().flex().items_center().justify_center()
       .rounded(radius(6)).border_1().border_color(primary ? t.solid : t.border)
