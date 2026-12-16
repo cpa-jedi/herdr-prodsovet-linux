@@ -259,3 +259,32 @@ export async function reveal(path) {
   const r = await exec("open", ["-R", path]);
   if (r.code) throw new Error(r.stderr);
 }
+
+// Apply a two-digit hex alpha (e.g. "66") to #rgb, #rrggbb, #rgba, or #rrggbbaa.
+export function alpha(color, hexAlpha) {
+  if (typeof color !== "string") return color;
+  const s = color.trim();
+  if (!s.startsWith("#")) return color;
+  const aMatch = typeof hexAlpha === "string" ? /^[0-9a-fA-F]{2}$/.exec(hexAlpha.trim()) : null;
+  if (!aMatch) return color;
+  const reqHex = aMatch[0].toLowerCase();
+  const hex = s.slice(1);
+  if (!/^[0-9a-fA-F]+$/.test(hex)) return color;
+  if (hex.length === 3) {
+    const [r, g, b] = hex;
+    return `#${r}${r}${g}${g}${b}${b}${reqHex}`;
+  }
+  if (hex.length === 6) {
+    return `#${hex.toLowerCase()}${reqHex}`;
+  }
+  if (hex.length === 4 || hex.length === 8) {
+    const rrggbb = hex.length === 4
+      ? `${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`
+      : hex.slice(0, 6);
+    const baseA = parseInt(hex.length === 4 ? hex[3] + hex[3] : hex.slice(6, 8), 16);
+    const reqA = parseInt(reqHex, 16);
+    const combined = Math.round((baseA * reqA) / 255).toString(16).padStart(2, "0");
+    return `#${rrggbb.toLowerCase()}${combined}`;
+  }
+  return color;
+}

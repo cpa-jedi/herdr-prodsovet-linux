@@ -4,7 +4,7 @@ import { mono, tint, kbd, glyphTile, projectTile } from "./project-ui.js";
 import { leaf } from "./project-model.js";
 // SPDX-License-Identifier: Apache-2.0
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
-import { newTerminal, workspace, tilde } from "./filesystem.js";
+import { newTerminal, workspace, tilde, alpha } from "./filesystem.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, home } from "herdr";
@@ -57,7 +57,7 @@ export default class NewMenu extends View {
     const t = theme();
     return h_flex().id(id).h(32).px(8).gap(10).rounded(radius(5)).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(!enabled, el => el.opacity(0.55))
-      .when(enabled, el => el.cursor_pointer().hover(s => s.bg((color ?? t.foreground) + "1c")))
+      .when(enabled, el => el.cursor_pointer().hover(s => s.bg(alpha(color ?? t.foreground, "1c"))))
       .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
       .child(lead).child(div().flex_1().min_w(0).truncate().child(name))
       .when(Boolean(hint), el => el.child(/^[0-9⌘⌃⌥⇧A-Za-z+]+$/.test(hint) ? kbd(t, hint) : div().font_family(mono()).text_size(10).text_color(t.dim).child(hint)));

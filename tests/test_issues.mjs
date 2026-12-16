@@ -23,7 +23,7 @@ const modules={
  'herdr':shim(host),'gpui-kit':shim({div:element,svg:element}),
  'gpui-base':shim({v_flex:element,h_flex:element,InputState:{new:input},Input:{new:element},TextareaState:{new:input},Textarea:{new:element}}),
  './appearance.js':shim({appearance:()=>({weights:{},fonts:{}}),fontSize:()=>12,metric:()=>30,radius:x=>x,labelFont:()=>null,style:()=>false,L:en=>en}),
- './filesystem.js':shim({openExternal:async()=>null,pasteInto:async()=>null}),
+ './filesystem.js':shim({openExternal:async()=>null,pasteInto:async()=>null,alpha:(c,a)=>`${c}${a}`}),
 };
 const mod=new vm.SourceTextModule(fs.readFileSync(new URL('../mods/prodsovet/issues.js',import.meta.url),'utf8'),{context});
 await mod.link(s=>modules[s]);await mod.evaluate();

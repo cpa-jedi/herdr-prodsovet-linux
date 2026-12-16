@@ -93,6 +93,7 @@ const runCalls = [];
 const sharedState = new Map([['layout', 'PA-Advanced'], ['ui.lang', 'ru']]);
 const storage = new Map();
 let checkingMode = false;
+let themeOverride = null;
 let propsNow = { role: 'limits' };
 let pythonHandler = async () => ({ code: 0, stdout: '{}', stderr: '' });
 let layoutTree = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanced.json'), 'utf8'));
@@ -122,6 +123,7 @@ const host = {
     foreground: '#fff', muted: '#aaa', dim: '#666', background: '#050705', chrome: '#030403',
     border: '#222', input: '#333', hover: '#111', selected: '#141414', popover: '#0a0a0a',
     raised: '#141414', accent: '#39ff14', working: '#39ff14', blocked: '#ff3b2f', done: '#00ffc3',
+    ...themeOverride,
   }),
   home: () => '/home/tester',
   layout: () => layoutTree,
@@ -216,6 +218,10 @@ const { limitsService } = svcMod.namespace;
 const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
 await uiMod.evaluate();
 const { resetIn, toResetSec } = uiMod.namespace;
+
+const fsMod = await load(path.join(root, 'mods/prodsovet/filesystem.js'));
+await fsMod.evaluate();
+const { alpha } = fsMod.namespace;
 
 const mainMod = await load(path.join(root, 'mods/prodsovet/main.js'));
 await mainMod.evaluate();
@@ -498,6 +504,38 @@ await test('LimitsView handles expired resets (0% without plan tick or time), mi
     limitsService.data = prevData;
     sharedState.set('prodsovet.limits.v1', prevShared);
     sharedState.set('ui.lang', prevLang);
+  }
+});
+
+await test('alpha() handles 3/6/4/8-digit hex colors, multiplies 8-digit alpha, and passes through non-hex/empty safely', () => {
+  assert.equal(alpha('#abc', '66'), '#aabbcc66');
+  assert.equal(alpha('#FFFFFF', '1F'), '#ffffff1f');
+  assert.equal(alpha('#ffffff24', '66'), '#ffffff0e');
+  assert.equal(alpha('#fff8', '80'), '#ffffff44');
+  assert.equal(alpha('#ffffff00', '66'), '#ffffff00');
+  assert.equal(alpha('#ffffffff', '66'), '#ffffff66');
+  assert.equal(alpha('rgba(255, 255, 255, 0.2)', '66'), 'rgba(255, 255, 255, 0.2)');
+  assert.equal(alpha('transparent', '66'), 'transparent');
+  assert.equal(alpha('', '66'), '');
+  assert.equal(alpha(null, '66'), null);
+  assert.equal(alpha(undefined, '66'), undefined);
+
+  // Verify LimitsView renders valid 8-digit bar background when theme t.input already has alpha
+  const prevData = limitsService.data;
+  try {
+    themeOverride = { input: '#ffffff24' };
+    limitsService.data = {
+      at: Math.floor(Date.now() / 1000),
+      claude: { '5h': { used: 25, resets: Math.floor(Date.now() / 1000) + 3600 } },
+    };
+    const view = new ProdSovet();
+    view.init({}, dummyCx);
+    const tree = view.render(dummyCx);
+    const bar = findById(tree, 'limits-bar-claude-5h');
+    assert.equal(bar.attrs.bg, '#ffffff0e');
+  } finally {
+    themeOverride = null;
+    limitsService.data = prevData;
   }
 });
 

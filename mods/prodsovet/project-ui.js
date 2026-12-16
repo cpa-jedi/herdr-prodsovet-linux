@@ -6,6 +6,7 @@ import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { appearance, fontSize, labelFont, radius, agentAccent } from "./appearance.js";
 import { px } from "./agency.js";
+import { alpha } from "./filesystem.js";
 import { accentKind, artFrame, artKind, artPath, ART_FRAMES, ART_KINDS } from "./creatures.js";
 import { spaceColor } from "./space-colors.js";
 
@@ -41,7 +42,7 @@ export function glyph(program, size, color) {
 export function glyphTile(t, program, size, color) {
   const inner = Math.round(size * 0.6);
   return div().size(size).flex_none().flex().items_center().justify_center().rounded(radius(Math.round(size / 5)))
-    .bg(color + "1c").border_1().border_color(color + "38").child(glyph(program, inner, color));
+    .bg(alpha(color, "1c")).border_1().border_color(alpha(color, "38")).child(glyph(program, inner, color));
 }
 
 // A still frame of the agent's mascot.

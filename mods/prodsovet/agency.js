@@ -9,6 +9,7 @@ import { div, svg } from "gpui-kit";
 import { settings, terminals, shared, setShared, focused, window, notify, playSound } from "herdr";
 import { accentKind } from "./creatures.js";
 import { paletteFor } from "./palette.js";
+import { alpha } from "./filesystem.js";
 
 const ART = "mods/prodsovet/art/agency";
 
@@ -87,7 +88,7 @@ export function activitySpinner(googleColor, fallback) {
 // Hover: a 4% fill, only on rows that are not selected, so pointing at the
 // selected row never changes it.
 export function selected(el, t, _color) {
-  return el.bg(t.foreground + "1a");
+  return el.bg(alpha(t.foreground, "1a"));
 }
 export function current(el, t) {
   return selected(el, t).relative().child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.foreground));
@@ -96,7 +97,7 @@ export function current(el, t) {
 // card (the rail line runs 5 px left of a card) and covers it there.
 export function onRail(el, t) { return selected(el, t).relative().child(div().absolute().left(-5).top(0).bottom(0).w(2).bg(t.foreground)); }
 export function hovered(el, t) {
-  return el.hover(s => s.bg(t.foreground + "0b"));
+  return el.hover(s => s.bg(alpha(t.foreground, "0b")));
 }
 
 // The 7 px halftone screen fading upwards (420 x 84), for the bottom of a column.

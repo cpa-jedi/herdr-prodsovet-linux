@@ -6,7 +6,7 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
-- Limits panel (`prodsovet` `limits-ui.js`, `limits.py`): normalize millisecond/second reset timestamps, render expired windows honestly as `0%` without a trailing plan tick or stale reset countdown (keeping `-` when absent), switch the body to `.overflow_y_scrollbar()` with full-width equal `5H`/`7D` flex columns and `flex_none` right-side text so `7D` labels never clip, and preserve UI-language weekday abbreviations in `resetIn`.
+- Limits panel & theme colors (`filesystem.js`, `prodsovet`, `find`, `my-files`): add a shared `alpha(color, hexAlpha)` helper handling `#rgb`, `#rrggbb`, `#rgba`, `#rrggbbaa` (multiplying alphas), and safe non-hex fallbacks across all mods to fix crashes with 8-digit theme colors (such as `#ffffff24`); normalize ms/s reset timestamps, render expired windows as `0%` without a trailing plan tick or stale reset text, fix `7D` clipping via `.overflow_y_scrollbar()` and equal `5H`/`7D` flex columns, and preserve UI-language weekdays in `resetIn`.
 
 - Limits panel (`prodsovet` `limits-ui.js`, `limits-config.js`): show each window's reset countdown (`resetIn`, muted `t.dim` at `limits.body` size) inline to the right of the percentage, shorten the `antigravity` label to `Agy` with a compact `48 px` agent column, and stretch the plan/fact bar (`flex_1`, `min_w(16)`) using `on_size_change` so fill and plan tick scale with the panel width while omitting the reset node when `resets` is absent.
 

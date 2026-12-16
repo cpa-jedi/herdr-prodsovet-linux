@@ -10,7 +10,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, exec, theme, shared, run, notify } from "herdr";
-import { openExternal, pasteInto } from "./filesystem.js";
+import { openExternal, pasteInto, alpha } from "./filesystem.js";
 
 const REFRESH = 120000;
 const px = (name) => `mods/prodsovet/art/px/${name}.svg`;
@@ -160,7 +160,7 @@ export class GitHub {
     const rows = [];
     if (d) {
       const sync = [d.ahead ? `↑${d.ahead}` : "", d.behind ? `↓${d.behind}` : ""].filter(Boolean).join(" ");
-      rows.push(v_flex().id("gh-branch").flex_none().mx(2).mb(6).px(8).py(7).gap(3).bg(t.foreground + "0d").rounded(radius(6))
+      rows.push(v_flex().id("gh-branch").flex_none().mx(2).mb(6).px(8).py(7).gap(3).bg(alpha(t.foreground, "0d")).rounded(radius(6))
         .child(h_flex().gap(8).items_center()
           .child(svg(style("agency") === true ? px("branch") : "mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.muted))
           .child(div().flex_1().min_w(0).truncate().font_family(appearance().fonts.mono).text_color(t.foreground).child(d.branch))

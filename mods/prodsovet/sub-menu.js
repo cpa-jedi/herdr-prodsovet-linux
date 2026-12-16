@@ -7,6 +7,7 @@ import { v_flex } from "gpui-base";
 import { props, theme, run, closeOverlay, terminals, panes } from "herdr";
 import { fontSize, metric, radius, L } from "./appearance.js";
 import { px } from "./agency.js";
+import { alpha } from "./filesystem.js";
 import { conversationTitle } from "./antigravity-titles.js";
 import { getSessionCustomName, openRenameSession, setSessionName } from "./session-rename.js";
 
@@ -77,7 +78,7 @@ export default class SubAgentMenu extends View {
         return div().id(`sub-menu-${id}`).h(metric("tabMenu.row")).px(9).gap(9).flex().items_center().rounded(radius(6))
           .when(danger, el => el.mt(4))
           .text_color(danger ? t.blocked : t.foreground)
-          .bg(armed ? t.blocked + "22" : t.popover + "00").hover(s => s.bg(danger ? t.blocked + "22" : t.hover))
+          .bg(armed ? alpha(t.blocked, "22") : alpha(t.popover, "00")).hover(s => s.bg(danger ? alpha(t.blocked, "22") : t.hover))
           .on_click((_e, cx) => {
             if (danger && !this.arming) { this.arming = true; cx.notify(); return; }
             close(); action();

@@ -5,6 +5,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, shared, setShared, layout, run, settings } from "herdr";
 import { appearance, fontSize, metric, radius, labelFont, L, lang } from "./appearance.js";
 import { icon } from "./agency.js";
+import { alpha } from "./filesystem.js";
 import { AGENT_LABELS, enabledProviders } from "./limits-config.js";
 import { limitsService } from "./limits-service.js";
 
@@ -63,7 +64,7 @@ function renderPlanFactBar(t, barKey, used, resets, key, barWidths, notifyCx) {
   const color = used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
   const W = barWidths.get(barKey) ?? 16;
   const fillW = fact > 0 ? Math.min(W, Math.max(1, Math.round(W * fact))) : 0;
-  return div().id(`limits-bar-${barKey}`).flex_1().flex_shrink(1).min_w(16).h(5).relative().bg(t.input + "66")
+  return div().id(`limits-bar-${barKey}`).flex_1().flex_shrink(1).min_w(16).h(5).relative().bg(alpha(t.input, "66"))
     .on_size_change((size, barCx) => {
       const zoom = settings()?.zoom || 1;
       const nextW = size?.width > 0 ? Math.max(16, Math.round(size.width / zoom)) : 0;

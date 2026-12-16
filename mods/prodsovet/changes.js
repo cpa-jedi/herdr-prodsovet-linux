@@ -6,7 +6,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 // conflicted coral), tinted selection, pixel icons and EN/RU strings.
 // Commit messages are prefilled from a read-only snapshot; manual edits win.
 import { div, svg } from "gpui-kit";
-import { fileGlyph, python } from "./filesystem.js";
+import { fileGlyph, python, alpha } from "./filesystem.js";
 import { CommitSuggestion, changesShown as shownIn } from "./commit-suggestion.js";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, appHome, layout, window } from "herdr";
@@ -249,7 +249,7 @@ export class Changes {
 
   diffRow({ kind, number, text }, t) {
     if (kind === "@") return div().w_full().px(12).h(20).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-    return h_flex().w_full().h(20).flex_none().gap(10).when(kind === "+", (e) => e.bg((style("agency") === true ? t.done : t.ansi2) + "18")).when(kind === "-", (e) => e.bg((style("agency") === true ? t.blocked : t.ansi1) + "18"))
+    return h_flex().w_full().h(20).flex_none().gap(10).when(kind === "+", (e) => e.bg(alpha(style("agency") === true ? t.done : t.ansi2, "18"))).when(kind === "-", (e) => e.bg(alpha(style("agency") === true ? t.blocked : t.ansi1, "18")))
       .child(div().w(30).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
       .child(div().flex_1().min_w(0).truncate().child(text));
   }
@@ -278,7 +278,7 @@ export class Changes {
         const parts = f.path.split("/"), name = parts.pop();
         const g = fileGlyph(t, name, false);
         return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().rounded(radius(7)).cursor_pointer()
-          .when(this.open === f.path, (e) => e.bg(agency ? tone(f.status) + "24" : t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
+          .when(this.open === f.path, (e) => e.bg(agency ? alpha(tone(f.status), "24") : t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
           .child(div().w(14).text_size(11).font_family(appearance().fonts.mono).text_color(agency ? tone(f.status) : f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
           .when(agency, (e) => e.child(svg(g.path).size(g.size).flex_none().text_color(g.color)))
           .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().child(name)))

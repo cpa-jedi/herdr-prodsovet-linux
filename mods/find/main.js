@@ -17,7 +17,7 @@ const MODES = [
 ];
 const MAX_ROWS = 200, TERM_LINES = 3000;
 
-import { openFile, location, fileGlyph, fileKind, kindColor, join, parent, samePath, isWindowsPath, tilde, onWindows, onMac, openExternal, pasteInto, shortcut } from "./filesystem.js";
+import { openFile, location, fileGlyph, fileKind, kindColor, join, parent, samePath, isWindowsPath, tilde, onWindows, onMac, openExternal, pasteInto, shortcut, alpha } from "./filesystem.js";
 // ripgrep prints "\" on Windows; the lists and labels here use "/" relative paths.
 const RG_SEP = () => onWindows() ? ["--path-separator", "/"] : [];
 
@@ -211,7 +211,7 @@ export default class Find extends View {
       const on = m.id === this.mode;
       return div().id(`fd-mode-${m.id}`).px(10).py(4).rounded(radius(6)).text_size(fontSize("find.action")).cursor_pointer()
         .when(agency(), (el) => el.font_family(labelFont() ?? appearance().fonts.mono))
-        .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(agency() ? t.foreground + "1f" : t.selected).font_weight(appearance().weights.semibold))
+        .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(agency() ? alpha(t.foreground, "1f") : t.selected).font_weight(appearance().weights.semibold))
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => this.setMode(m.id, cx)).child(agency() ? m.label.toUpperCase() : m.label);
     };
@@ -219,7 +219,7 @@ export default class Find extends View {
     const row = (r, i) => {
       const on = i === this.at;
       const base = h_flex().id(`fd-r-${i}`).mx(4).px(10).min_h(30).py(4).rounded(radius(7)).gap(10).items_center().cursor_pointer()
-        .when(on, (el) => el.bg(agency() ? (r.kind === "term" ? t.foreground : kindColor(t, fileKind(r.path, false))) + "24" : t.hover)).hover((s) => s.bg(t.hover))
+        .when(on, (el) => el.bg(agency() ? alpha(r.kind === "term" ? t.foreground : kindColor(t, fileKind(r.path, false)), "24") : t.hover)).hover((s) => s.bg(t.hover))
         .on_click((e, cx) => this.open(r, primary(e.modifiers) ? "agent" : e.modifiers?.alt ? "app" : "open", cx));
       if (r.kind === "file") {
         const cut = r.path.lastIndexOf("/");
