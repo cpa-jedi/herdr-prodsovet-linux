@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Limits panel alignment (`prodsovet` `limits-ui.js`): fixed-width right-aligned percentage (`100%`) and reset-countdown columns scaled from `limits.body` font size with `flex_1` bars aligned under the `5H`/`7D` headers and dim `–` placeholders when percentage or reset time is absent.
+
 ## 0.7.0-linux.2 (2026-12-16)
 
 - Bundled Catppuccin & Tokyo Night themes (`themes/*.json`, `manifest.json`, `licenses/`, `NOTICE`, `tests/test_theme_matrix.mjs`): added 8 full Herdr themes (with `ansi` 0–15, `selection`, `cursor`, and all semantic UI `colors`) installed automatically via `install.py` — **Catppuccin** (`Catppuccin Latte`, `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha`; MIT, from `catppuccin/palette` / `catppuccin/ghostty`) and **Tokyo Night** (`Tokyo Night`, `Tokyo Night Storm`, `Tokyo Night Moon`, `Tokyo Night Day`; Apache-2.0, from `folke/tokyonight.nvim`). Added `licenses/Catppuccin-MIT.txt`, `licenses/TokyoNight-Apache-2.0.txt`, attribution in `NOTICE`, and WCAG >= 4.5:1 primary-text contrast assertions across all 12 repo themes in `tests/test_theme_matrix.mjs` (keeping terminal colors authentic while deepening `Tokyo-Night-Day` UI `foreground`/`muted`/`accent` tokens where upstream inverted surfaces fell below 4.5:1).

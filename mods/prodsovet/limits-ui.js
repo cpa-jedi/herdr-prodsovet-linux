@@ -54,14 +54,23 @@ function readCollapsed() {
   return false;
 }
 
+export function limitCellColWidths(bodySize = fontSize("limits.body")) {
+  const size = typeof bodySize === "number" && Number.isFinite(bodySize) && bodySize > 0 ? bodySize : 13;
+  return {
+    percent: Math.ceil(size * 2.8),
+    reset: Math.ceil(size * 3.0),
+  };
+}
+
 function renderPlanFactBar(t, barKey, used, resets, key, barWidths, notifyCx) {
   const span = WINDOW_SEC[key];
   const resetsSec = toResetSec(resets);
   const plan = resetsSec && span && resetsSec > Date.now() / 1000
     ? Math.min(1, Math.max(0, 1 - (resetsSec - Date.now() / 1000) / span))
     : null;
-  const fact = Math.min(1, Math.max(0, used / 100));
-  const color = used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
+  const hasUsed = typeof used === "number" && Number.isFinite(used);
+  const fact = hasUsed ? Math.min(1, Math.max(0, used / 100)) : 0;
+  const color = !hasUsed ? t.dim : used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
   const W = barWidths.get(barKey) ?? 16;
   const fillW = fact > 0 ? Math.min(W, Math.max(1, Math.round(W * fact))) : 0;
   return div().id(`limits-bar-${barKey}`).flex_1().flex_shrink(1).min_w(16).h(5).relative().bg(alpha(t.input, "66"))
@@ -190,30 +199,35 @@ export class LimitsView {
   renderWindowCell(t, agentKey, windowKey, src) {
     const label = AGENT_LABELS[agentKey] ?? agentKey;
     const wLabel = windowKey === "5h" ? L("5H", "5Ч") : L("7D", "7Д");
-    if (!src || src.error) {
-      return div().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().flex_shrink(1).min_w(0).text_size(fontSize("limits.body")).text_color(t.dim)
-        .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
-        .child("-");
-    }
-    const w = src[windowKey];
-    if (!w) {
-      return div().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().flex_shrink(1).min_w(0).text_size(fontSize("limits.body")).text_color(t.dim).child("-");
-    }
-    const resetsSec = toResetSec(w.resets);
-    const expired = resetsSec !== null && resetsSec <= Date.now() / 1000;
-    const used = expired ? 0 : Math.round(w.used ?? 0);
-    const activeResets = expired ? null : resetsSec;
-    const color = used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
-    const rst = resetIn(activeResets);
-    const tip = `${label} ${wLabel}: ${used}%${rst ? ` ${rst}` : ""}`;
+    const bodySize = fontSize("limits.body");
+    const colW = limitCellColWidths(bodySize);
     const barWidths = (this.barWidths ??= new Map());
+
+    const w = src && !src.error ? src[windowKey] : null;
+    const resetsSec = w ? toResetSec(w.resets) : null;
+    const expired = resetsSec !== null && resetsSec <= Date.now() / 1000;
+    const hasUsed = w != null && typeof w.used === "number" && Number.isFinite(w.used);
+    const used = expired ? 0 : hasUsed ? Math.round(w.used) : null;
+    const activeResets = expired ? null : resetsSec;
+    const rst = activeResets ? resetIn(activeResets) : "";
+    const pctText = used !== null ? `${used}%` : "–";
+    const pctColor = used === null ? t.dim : used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
+    const rstText = rst || "–";
+    const tip = src?.error
+      ? `${label}: ${src.error}`
+      : `${label} ${wLabel}: ${pctText}${rst ? ` ${rst}` : ""}`;
+
     return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().flex_shrink(1).min_w(0).gap(4).items_center().tooltip(tip)
       .child(renderPlanFactBar(t, `${agentKey}-${windowKey}`, used, activeResets, windowKey, barWidths, this.cx))
       .child(
         h_flex().flex_none().gap(3).items_center()
-          .child(div().flex_none().text_size(fontSize("limits.body")).text_color(color).child(`${used}%`))
-          .when(Boolean(rst), (el) =>
-            el.child(div().flex_none().text_size(fontSize("limits.body")).text_color(t.dim).child(rst)),
+          .child(
+            div().w(colW.percent).flex_none().whitespace_nowrap().text_right()
+              .text_size(bodySize).text_color(pctColor).child(pctText),
+          )
+          .child(
+            div().w(colW.reset).flex_none().whitespace_nowrap()
+              .text_size(bodySize).text_color(t.dim).child(rstText),
           ),
       );
   }
