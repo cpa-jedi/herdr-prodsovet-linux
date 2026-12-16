@@ -6,7 +6,7 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
-- Limits panel alignment (`prodsovet` `limits-ui.js`): fixed-width right-aligned percentage (`100%`) and reset-countdown columns scaled from `limits.body` font size with `flex_1` bars aligned under the `5H`/`7D` headers and dim `–` placeholders when percentage or reset time is absent.
+- Limits panel alignment (`prodsovet` `limits-ui.js`): fixed-width right-aligned percentage (`100%`, capped at `999+`/`<0%` with full tooltip) and reset-countdown columns scaled from `limits.body` font size (`13–16 px` inside `280 px` panels) with `flex_1` bars aligned under `5H`/`7D` headers and dim `–` placeholders when percentage or reset time is absent.
 
 ## 0.7.0-linux.2 (2026-12-16)
 

@@ -54,12 +54,24 @@ function readCollapsed() {
   return false;
 }
 
+const BAR_MIN_W = 4;
+const CELL_BAR_GAP = 3;
+const CELL_TEXT_GAP = 2;
+
 export function limitCellColWidths(bodySize = fontSize("limits.body")) {
   const size = typeof bodySize === "number" && Number.isFinite(bodySize) && bodySize > 0 ? bodySize : 13;
   return {
-    percent: Math.ceil(size * 2.8),
-    reset: Math.ceil(size * 3.0),
+    percent: Math.ceil(size * 2.6),
+    reset: Math.ceil(size * 2.9),
   };
+}
+
+export function formatLimitPercent(used) {
+  if (typeof used !== "number" || !Number.isFinite(used)) return "–";
+  const rounded = Math.round(used);
+  if (rounded > 999) return "999+";
+  if (rounded < 0) return "<0%";
+  return `${rounded}%`;
 }
 
 function renderPlanFactBar(t, barKey, used, resets, key, barWidths, notifyCx) {
@@ -71,12 +83,12 @@ function renderPlanFactBar(t, barKey, used, resets, key, barWidths, notifyCx) {
   const hasUsed = typeof used === "number" && Number.isFinite(used);
   const fact = hasUsed ? Math.min(1, Math.max(0, used / 100)) : 0;
   const color = !hasUsed ? t.dim : used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
-  const W = barWidths.get(barKey) ?? 16;
+  const W = barWidths.get(barKey) ?? BAR_MIN_W;
   const fillW = fact > 0 ? Math.min(W, Math.max(1, Math.round(W * fact))) : 0;
-  return div().id(`limits-bar-${barKey}`).flex_1().flex_shrink(1).min_w(16).h(5).relative().bg(alpha(t.input, "66"))
+  return div().id(`limits-bar-${barKey}`).flex_1().flex_shrink(1).min_w(BAR_MIN_W).h(5).relative().bg(alpha(t.input, "66"))
     .on_size_change((size, barCx) => {
       const zoom = settings()?.zoom || 1;
-      const nextW = size?.width > 0 ? Math.max(16, Math.round(size.width / zoom)) : 0;
+      const nextW = size?.width > 0 ? Math.max(BAR_MIN_W, Math.round(size.width / zoom)) : 0;
       if (nextW > 0 && nextW !== barWidths.get(barKey)) {
         barWidths.set(barKey, nextW);
         (barCx ?? notifyCx)?.notify?.();
@@ -207,26 +219,27 @@ export class LimitsView {
     const resetsSec = w ? toResetSec(w.resets) : null;
     const expired = resetsSec !== null && resetsSec <= Date.now() / 1000;
     const hasUsed = w != null && typeof w.used === "number" && Number.isFinite(w.used);
-    const used = expired ? 0 : hasUsed ? Math.round(w.used) : null;
+    const used = hasUsed ? (expired ? 0 : Math.round(w.used)) : null;
     const activeResets = expired ? null : resetsSec;
     const rst = activeResets ? resetIn(activeResets) : "";
-    const pctText = used !== null ? `${used}%` : "–";
+    const pctText = formatLimitPercent(used);
+    const rawPctText = used !== null ? `${used}%` : "–";
     const pctColor = used === null ? t.dim : used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
     const rstText = rst || "–";
     const tip = src?.error
       ? `${label}: ${src.error}`
-      : `${label} ${wLabel}: ${pctText}${rst ? ` ${rst}` : ""}`;
+      : `${label} ${wLabel}: ${rawPctText}${rst ? ` ${rst}` : ""}`;
 
-    return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().flex_shrink(1).min_w(0).gap(4).items_center().tooltip(tip)
+    return h_flex().id(`limits-cell-${agentKey}-${windowKey}`).flex_1().flex_shrink(1).min_w(0).overflow_hidden().gap(CELL_BAR_GAP).items_center().tooltip(tip)
       .child(renderPlanFactBar(t, `${agentKey}-${windowKey}`, used, activeResets, windowKey, barWidths, this.cx))
       .child(
-        h_flex().flex_none().gap(3).items_center()
+        h_flex().flex_none().gap(CELL_TEXT_GAP).items_center()
           .child(
-            div().w(colW.percent).flex_none().whitespace_nowrap().text_right()
+            div().w(colW.percent).flex_none().overflow_hidden().whitespace_nowrap().text_right()
               .text_size(bodySize).text_color(pctColor).child(pctText),
           )
           .child(
-            div().w(colW.reset).flex_none().whitespace_nowrap()
+            div().w(colW.reset).flex_none().overflow_hidden().whitespace_nowrap()
               .text_size(bodySize).text_color(t.dim).child(rstText),
           ),
       );
@@ -234,7 +247,7 @@ export class LimitsView {
 
   renderAgentRow(t, agentKey, src) {
     const label = AGENT_LABELS[agentKey] ?? agentKey;
-    return h_flex().id(`limits-agent-${agentKey}`).w_full().min_w(0).h(metric("limits.row")).flex_none().items_center().gap(6)
+    return h_flex().id(`limits-agent-${agentKey}`).w_full().min_w(0).overflow_hidden().h(metric("limits.row")).flex_none().items_center().gap(6)
       .child(div().w(48).flex_none().truncate().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
         .when(Boolean(src?.error), (el) => el.tooltip(`${label}: ${src.error}`))
         .child(label))

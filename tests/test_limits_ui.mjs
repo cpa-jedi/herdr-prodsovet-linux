@@ -217,7 +217,7 @@ const { limitsService } = svcMod.namespace;
 
 const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
 await uiMod.evaluate();
-const { resetIn, toResetSec, limitCellColWidths } = uiMod.namespace;
+const { resetIn, toResetSec, limitCellColWidths, formatLimitPercent } = uiMod.namespace;
 
 const fsMod = await load(path.join(root, 'mods/prodsovet/filesystem.js'));
 await fsMod.evaluate();
@@ -424,9 +424,9 @@ await test('LimitsView renders Agy label, flexible bar via on_size_change, fixed
     const bar = findById(tree, 'limits-bar-claude-5h');
     assert.equal(bar.attrs.flex_1, true);
     assert.equal(bar.attrs.flex_shrink, 1);
-    assert.equal(bar.attrs.min_w, 16);
+    assert.equal(bar.attrs.min_w, 4);
     assert.equal(bar.attrs.w, undefined, 'bar must flex instead of using fixed width');
-    assert.equal(bar._children[0].attrs.w, Math.round(16 * 0.85));
+    assert.equal(bar._children[0].attrs.w, Math.round(4 * 0.85));
 
     let notifyCount = 0;
     const notifyCx = { ...dummyCx, notify: () => { notifyCount++; } };
@@ -581,6 +581,105 @@ await test('LimitsView uses identical fixed text column widths across 100%/0%/mi
     limitsService.data = prevData;
     sharedState.set('prodsovet.limits.v1', prevShared);
     sharedState.set('ui.lang', prevLang);
+  }
+});
+
+await test('LimitsView fits 280px panel at 13px and 16px limits.body, keeps expired missing used as –/–, and caps long percentages with full tooltip', () => {
+  propsNow = { role: 'limits' };
+  const prevData = limitsService.data;
+  const prevShared = sharedState.get('prodsovet.limits.v1');
+  const prevLang = sharedState.get('ui.lang');
+  const prevLayout = sharedState.get('layout');
+  const apMod = cache.get(path.join(root, 'mods/prodsovet/appearance.js'));
+  const prevBody16 = apMod.namespace.allProfiles['PA-Advanced'].text.limits.body;
+  try {
+    sharedState.set('ui.lang', 'en');
+    sharedState.set('layout', 'PA-Advanced');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const snapshot = {
+      at: nowSec,
+      claude: {
+        '5h': { resets: nowSec - 60 },
+        '7d': { used: 1000, resets: nowSec + 3 * 3600 + 60 },
+      },
+      codex: {
+        '5h': { used: 1e21, resets: nowSec + 20 * 60 },
+        '7d': { used: -50, resets: nowSec + 2 * 86400 + 3600 },
+      },
+    };
+    limitsService.data = snapshot;
+    sharedState.set('prodsovet.limits.v1', snapshot);
+
+    const view = new ProdSovet();
+    view.init({}, dummyCx);
+    const tree13 = view.render(dummyCx);
+
+    // Expired window without `used` keeps ['–', '–'] instead of inventing 0%
+    const expiredNoUsed = findById(tree13, 'limits-cell-claude-5h');
+    assert.deepEqual(collectText(expiredNoUsed), ['–', '–']);
+    assert.equal(expiredNoUsed._children[1]._children[0].attrs.text_color, host.theme().dim);
+    assert.equal(expiredNoUsed._children[1]._children[1].attrs.text_color, host.theme().dim);
+    assert.equal(expiredNoUsed.attrs.tooltip, 'Claude 5H: –');
+
+    // Long / negative percentages cap displayed text while preserving full value in tooltip
+    assert.equal(formatLimitPercent(1000), '999+');
+    assert.equal(formatLimitPercent(1e21), '999+');
+    assert.equal(formatLimitPercent(-50), '<0%');
+    const longCell = findById(tree13, 'limits-cell-claude-7d');
+    assert.deepEqual(collectText(longCell), ['999+', '↻3H']);
+    assert.ok(longCell.attrs.tooltip.includes('1000%'), 'tooltip keeps full percentage');
+
+    const expCell = findById(tree13, 'limits-cell-codex-5h');
+    assert.deepEqual(collectText(expCell), ['999+', '↻20M']);
+    assert.ok(expCell.attrs.tooltip.includes('1e+21%'), 'tooltip keeps exponential percentage');
+
+    const negCell = findById(tree13, 'limits-cell-codex-7d');
+    assert.equal(collectText(negCell)[0], '<0%');
+    assert.ok(negCell.attrs.tooltip.includes('-50%'), 'tooltip keeps negative percentage');
+
+    // Increase limits.body to 16px and verify 280px minimum panel width budget + overflow guards + equal bar space
+    apMod.namespace.allProfiles['PA-Advanced'].text.limits.body = 16;
+    const tree16 = view.render(dummyCx);
+    const row16 = findById(tree16, 'limits-agent-claude');
+    assert.equal(row16.attrs.overflow_hidden, true);
+    const table16 = findById(tree16, 'limits-agents-table');
+    const head16 = table16._children[0];
+    assert.equal(head16._children[0].attrs.w, 48);
+    assert.equal(row16._children[0].attrs.w, 48);
+
+    const cell16a = findById(tree16, 'limits-cell-claude-5h');
+    const cell16b = findById(tree16, 'limits-cell-claude-7d');
+    for (const [sz, tree] of [[13, tree13], [16, tree16]]) {
+      const cell = findById(tree, 'limits-cell-claude-7d');
+      const bar = cell._children[0];
+      const right = cell._children[1];
+      const pctCol = right._children[0];
+      const rstCol = right._children[1];
+      assert.equal(cell.attrs.overflow_hidden, true);
+      assert.equal(pctCol.attrs.overflow_hidden, true);
+      assert.equal(rstCol.attrs.overflow_hidden, true);
+      const cellMin = bar.attrs.min_w + cell.attrs.gap + pctCol.attrs.w + right.attrs.gap + rstCol.attrs.w;
+      const rowMin = 22 + 48 + 6 + 6 + 2 * cellMin;
+      assert.ok(rowMin <= 280, `limits.body=${sz}: rowMin=${rowMin} must fit within 280px panel`);
+    }
+
+    // Both 5H and 7D bars on narrow 280px panel at 16px keep equal space and clamp fill/plan tick to shrunk width (5px)
+    const bar5h = cell16a._children[0];
+    const bar7d = cell16b._children[0];
+    assert.equal(cell16a._children[1]._children[0].attrs.w, cell16b._children[1]._children[0].attrs.w);
+    assert.equal(cell16a._children[1]._children[1].attrs.w, cell16b._children[1]._children[1].attrs.w);
+    bar7d.events.on_size_change({ width: 5, height: 5 }, dummyCx);
+    const narrowTree = view.render(dummyCx);
+    const narrowBar = findById(narrowTree, 'limits-bar-claude-7d');
+    assert.equal(narrowBar._children[0].attrs.w, 5, 'fill clamps to shrunk 5px bar width');
+    assert.ok(narrowBar._children[1].attrs.left <= 4, 'plan tick stays inside shrunk 5px bar');
+    assert.equal(bar5h.attrs.min_w, bar7d.attrs.min_w);
+  } finally {
+    apMod.namespace.allProfiles['PA-Advanced'].text.limits.body = prevBody16;
+    limitsService.data = prevData;
+    sharedState.set('prodsovet.limits.v1', prevShared);
+    sharedState.set('ui.lang', prevLang);
+    sharedState.set('layout', prevLayout);
   }
 });
 
