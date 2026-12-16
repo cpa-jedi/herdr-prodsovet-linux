@@ -4,7 +4,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { isRecord, listOr } from "./storage.js";
 import { spaces, machines, shared, setShared, exec, run, openOverlay, home, window, setAgentOrder, notify } from "herdr";
-import { workspace, spaceLabel, join, within, native, thisComputer, shortcut } from "./filesystem.js";
+import { workspace, spaceLabel, join, within, native, thisComputer, shortcut, alpha } from "./filesystem.js";
 import { appearance, fontSize, labelFont, L, radius } from "./appearance.js";
 import { px, current, hovered, glitchy, typed } from "./agency.js";
 import { mono, projectTile } from "./project-ui.js";
@@ -361,8 +361,8 @@ export class ProjectTree {
           active ? L("Click to change role for this project", "Клик — сменить роль для этого проекта") : null,
         ].filter(Boolean).join("\n");
         const badFile = roles.error === "corrupt" || roles.error === "newer";
-        const borderColor = badFile ? t.blocked : res.role === "orchestrator" ? t.accent + "90" : res.role === "reviewer" ? (t.done ?? t.accent) + "80" : t.border;
-        const bgColor = res.role === "orchestrator" ? t.accent + "1a" : res.role === "reviewer" ? (t.done ?? t.accent) + "18" : res.role === "helper" ? t.surface : null;
+        const borderColor = badFile ? t.blocked : res.role === "orchestrator" ? alpha(t.accent, "90") : res.role === "reviewer" ? alpha(t.done ?? t.accent, "80") : t.border;
+        const bgColor = res.role === "orchestrator" ? alpha(t.accent, "1a") : res.role === "reviewer" ? alpha(t.done ?? t.accent, "18") : res.role === "helper" ? t.surface : null;
         const textColor = badFile ? t.blocked : (res.role === "orchestrator" || res.role === "reviewer") ? t.foreground : res.role === "helper" ? t.muted : t.dim;
         owner.roleBadge.set(a.address, div().id(`role-${a.address}`).h(18).px(5).flex_none().flex().items_center().justify_center()
           .rounded(radius(4)).border_1().border_color(borderColor).when(Boolean(bgColor), el => el.bg(bgColor))
@@ -411,7 +411,7 @@ export class ProjectTree {
     const rows = [];
     const rolesNotice = roles.errorMessage || roles.rulesError;
     if (!collapsed && rolesNotice) {
-      rows.push(div().id("sessions-roles-error").mx(6).mb(4).px(8).py(5).rounded(radius(6)).border_1().border_color(t.blocked + "50").bg(t.blocked + "14")
+      rows.push(div().id("sessions-roles-error").mx(6).mb(4).px(8).py(5).rounded(radius(6)).border_1().border_color(alpha(t.blocked, "50")).bg(alpha(t.blocked, "14"))
         .text_size(fontSize("agents.meta")).text_color(t.blocked).child(rolesNotice));
     }
     let last = null;

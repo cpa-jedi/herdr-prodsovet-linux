@@ -5,7 +5,7 @@ import { appearance, fontSize, metric, radius, style, labelFont, L } from "./app
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, props, exec, watchFolder, theme, window, nextCommand, notify, run, shared, settings } from "herdr";
-import { location, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, shortcut, fileGlyph, fileKind, kindColor } from "./filesystem.js";
+import { location, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, shortcut, fileGlyph, fileKind, kindColor, alpha } from "./filesystem.js";
 import { FileMenu, FileDialog } from "./dialogs.js";
 const PER_FOLDER = 500, TOTAL = 5000;
 async function directory(path, on) {
@@ -35,7 +35,7 @@ async function directory(path, on) {
 
 const pxIcon = (name, text) => (style("agency") ? svg(`mods/prodsovet/art/px/${name}.svg`).size(15) : text);
 // The shared "selected" look (as on tabs, agents, spaces): a quiet fill in the file's color.
-const selectedRow = (el, t, color) => el.bg(color + "24");
+const selectedRow = (el, t, color) => el.bg(alpha(color, "24"));
 
 export default class Files extends View {
   init(_p, cx) {

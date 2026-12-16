@@ -9,7 +9,7 @@ import { word, artFrame, artPath, artKind, ART_FRAMES } from "./creatures.js";
 import { conversationTitle } from "./antigravity-titles.js";
 import { customSessionName, manualTabName } from "./session-names.js";
 import { readSessionNames, openSessionMenu } from "./session-rename.js";
-import { spaceLabel } from "./filesystem.js";
+import { spaceLabel, alpha } from "./filesystem.js";
 import { ProjectTree } from "./projects.js";
 import { archive } from "./archive.js";
 import { roles } from "./roles.js";
@@ -323,9 +323,9 @@ export class Agents {
   status(t, a, compact = false, google = null) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "working") return activitySpinner(google, agency() ? accentOf(a.program, t) : t.working).mx(1);
-    if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(radius(4)).bg(t.blocked + "26").text_size(fontSize("agents.badge")).font_weight(appearance().weights.bold).text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(radius(4)).bg(alpha(t.blocked, "26")).text_size(fontSize("agents.badge")).font_weight(appearance().weights.bold).text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
-      const pill = div().id(`needs-sub-trig-${a.address}`).flex_none().px(6).h(18).rounded(radius(5)).bg(t.blocked + "26")
+      const pill = div().id(`needs-sub-trig-${a.address}`).flex_none().px(6).h(18).rounded(radius(5)).bg(alpha(t.blocked, "26"))
         .text_size(fontSize("agents.badge")).font_weight(appearance().weights.semibold).text_color(t.blocked)
         .flex().items_center().child(L("Needs you", "Ждёт тебя"));
       if (!this.needsTip || !a.address) return pill;
@@ -346,7 +346,7 @@ export class Agents {
     }
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(radius(4)).border(1.5).border_color(t.idle ?? t.dim);
-    return div().size(7).mx(3).flex_none().rounded(radius(4)).bg(a.status === "done" ? color : t.dim + "00");
+    return div().size(7).mx(3).flex_none().rounded(radius(4)).bg(a.status === "done" ? color : alpha(t.dim, "00"));
   }
 
   render(cx) {
@@ -639,8 +639,8 @@ export class Agents {
                 })
                 .child(text);
               const yesColor = t.accent ?? tint;
-              const yesBorder = t.accent ? t.accent + "90" : t.border;
-              const yesBg = t.accent ? t.accent + "1a" : null;
+              const yesBorder = t.accent ? alpha(t.accent, "90") : t.border;
+              const yesBg = t.accent ? alpha(t.accent, "1a") : null;
               return el.child(wrappedBadge)
                 .child(btn("yes", L("Yes", "Да"), L("Allow once", "Разрешить один раз"), yesColor, yesBorder, yesBg))
                 .child(btn("no", L("No", "Нет"), L("Deny", "Отклонить"), t.muted ?? t.dim, t.border, t.surface ?? null));
@@ -755,7 +755,7 @@ export class Agents {
       .when(list.length === 0 && !collapsed && !agency(), (el) =>
         el.child(div().px(12).text_size(fontSize("agents.secondary")).text_color(t.dim).child(L("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.", "Статусов агентов пока нет. Агенты появятся здесь, когда сообщат свой статус. Старые версии и агенты внутри tmux могут не сообщать."))),
       )
-      .when(agency() && !collapsed, (el) => el.relative().child(div().absolute().bottom(0).left(0).w_full().h(84).overflow_hidden().child(halftone(t.foreground + "40"))))
+      .when(agency() && !collapsed, (el) => el.relative().child(div().absolute().bottom(0).left(0).w_full().h(84).overflow_hidden().child(halftone(alpha(t.foreground, "40")))))
       .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
       .when(collapsed, (el) =>
         el.child(

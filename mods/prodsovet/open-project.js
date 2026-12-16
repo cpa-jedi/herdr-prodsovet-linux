@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { spaces, machines, knownAgents, pickFolder, exec, run, theme, props, closeOverlay, shared, setShared, home } from "herdr";
-import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer } from "./filesystem.js";
+import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha } from "./filesystem.js";
 import { inspectCheckout, pathKey, leaf } from "./project-model.js";
 import { preferredSpace } from "./project-context.js";
 import { L, radius, appearance, fontSize } from "./appearance.js";
@@ -172,7 +172,7 @@ export default class OpenProject extends View {
     const on = this.on === m.name, ready = m.layout === "ready", enabled = ready && !this.busy && !this.picking;
     const state = !m.name ? thisComputer() : ready ? L("REMOTE", "УДАЛЁННЫЙ") : m.layout === "loading" ? L("CONNECTING", "ПОДКЛЮЧАЮ") : L("OFFLINE", "НЕТ СВЯЗИ");
     return h_flex().id(`project-machine-${m.name ?? "local"}`).h(48).flex_1().min_w(170).px(12).gap(10).items_center().rounded(radius(6))
-      .border_1().border_color(on ? t.foreground + "70" : t.border).bg(on ? t.foreground + "14" : t.surface)
+      .border_1().border_color(on ? alpha(t.foreground, "70") : t.border).bg(on ? alpha(t.foreground, "14") : t.surface)
       .when(enabled && !on, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)))
       .when(enabled, el => el.on_click((_e, cx) => this.machine(m.name, cx)))
       .when(!ready, el => el.opacity(0.5))
@@ -186,7 +186,7 @@ export default class OpenProject extends View {
   sessionTile(t, key, program, name, caption) {
     const on = this.choice === key, color = tint(t, key), enabled = !this.busy && !this.picking;
     return h_flex().id(`project-agent-${key}`).w(145).h(48).flex_none().px(9).gap(9).items_center().rounded(radius(6))
-      .border_1().border_color(on ? color + "90" : t.border).bg(on ? color + "1c" : t.surface)
+      .border_1().border_color(on ? alpha(color, "90") : t.border).bg(on ? alpha(color, "1c") : t.surface)
       .when(enabled && !on, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)))
       .when(enabled, el => el.on_click((_e, cx) => { this.choice = key; cx.notify(); }))
       .when(!enabled && !on, el => el.opacity(0.5))
@@ -236,7 +236,7 @@ export default class OpenProject extends View {
       const on = selected === val;
       const activeColor = val === "orchestrator" ? color : val === "reviewer" ? (t.done ?? color) : t.foreground;
       return div().id(`open-project-role-${type}-${val}`).h(24).px(7).flex_none().flex().items_center().rounded(radius(4))
-        .border_1().border_color(on ? activeColor + "90" : t.border).bg(on ? activeColor + "1c" : t.background)
+        .border_1().border_color(on ? alpha(activeColor, "90") : t.border).bg(on ? alpha(activeColor, "1c") : t.background)
         .text_size(11).text_color(on ? t.foreground : t.muted)
         .when(on, el => el.font_weight(appearance().weights.semibold))
         .when(canEdit, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => setDraft(val, asDefault, cx)))
@@ -244,7 +244,7 @@ export default class OpenProject extends View {
         .child(label);
     };
     return h_flex().id(`open-project-role-${type}`).min_h(34).px(8).py(4).gap(8).items_center().rounded(radius(6))
-      .border_1().border_color(selected ? color + "70" : t.border).bg(t.surface)
+      .border_1().border_color(selected ? alpha(color, "70") : t.border).bg(t.surface)
       .child(glyphTile(t, program, 22, color))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().truncate().text_size(fontSize("agents.secondary")).text_color(t.foreground).child(name))
@@ -255,7 +255,7 @@ export default class OpenProject extends View {
         .child(roleBtn("reviewer", L("Reviewer", "Ревьюер")))
         .child(roleBtn("none", L("Unassigned", "Не назначена"))))
       .child(h_flex().id(`open-project-role-${type}-default`).h(24).px(7).gap(5).flex_none().items_center().rounded(radius(4))
-        .border_1().border_color(asDefault ? t.foreground + "70" : t.border).bg(asDefault ? t.foreground + "14" : t.background)
+        .border_1().border_color(asDefault ? alpha(t.foreground, "70") : t.border).bg(asDefault ? alpha(t.foreground, "14") : t.background)
         .text_size(11).text_color(asDefault ? t.foreground : t.dim)
         .tooltip(L("Make default for all projects", "Сделать по умолчанию для всех проектов"))
         .when(canEdit, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => setDraft(selected, !asDefault, cx)))
@@ -280,7 +280,7 @@ export default class OpenProject extends View {
     const rolesNotice = roles.errorMessage || roles.rulesError;
     const canEditRoles = idle && roles.loaded && !roles.disabled && !roles.readOnly;
     const rolesSection = v_flex().id("open-project-roles").gap(5)
-      .when(Boolean(rolesNotice), el => el.child(div().px(8).py(5).rounded(radius(6)).border_1().border_color(t.blocked + "50").bg(t.blocked + "14").text_size(11).text_color(t.blocked).child(rolesNotice)))
+      .when(Boolean(rolesNotice), el => el.child(div().px(8).py(5).rounded(radius(6)).border_1().border_color(alpha(t.blocked, "50")).bg(alpha(t.blocked, "14")).text_size(11).text_color(t.blocked).child(rolesNotice)))
       .when(!roles.loaded && !roles.disabled, el => el.child(div().px(4).text_size(11).text_color(t.dim).child(L("Loading roles…", "Загружаю роли…"))))
       .when(roleItems.length > 0, el => el.children(roleItems.map(entry => this.roleRow(t, entry, canEditRoles))))
       .when(roleItems.length === 0, el => el.child(div().px(4).text_size(11).text_color(t.dim)
@@ -292,7 +292,7 @@ export default class OpenProject extends View {
           .child(svg(px("path")).size(15).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().min_w(0).h_full().font_family(appearance().fonts.mono).text_size(12)))
         .when(local, el => el.child(h_flex().id("project-browse").h(38).px(12).gap(7).flex_none().items_center().rounded(radius(6))
-          .border_1().border_color(this.picking ? t.foreground + "70" : t.border).bg(t.surface)
+          .border_1().border_color(this.picking ? alpha(t.foreground, "70") : t.border).bg(t.surface)
           .text_size(fontSize("agents.secondary")).text_color(idle ? t.foreground : t.dim)
           .when(idle, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => this.chooseFolder(cx)))
           .child(svg(px("folder")).size(15).flex_none())
@@ -327,7 +327,7 @@ export default class OpenProject extends View {
         .child(div().h(6).flex_none())
         .child(stepLabel(t, "04", this.on ? L("FOLDER ON THE SERVER", "ПАПКА НА СЕРВЕРЕ") : L("FOLDER", "ПАПКА")))
         .child(folder)
-        .when(Boolean(this.error), el => el.child(h_flex().gap(8).px(10).py(7).items_center().rounded(radius(6)).bg(t.blocked + "18").border_1().border_color(t.blocked + "50")
+        .when(Boolean(this.error), el => el.child(h_flex().gap(8).px(10).py(7).items_center().rounded(radius(6)).bg(alpha(t.blocked, "18")).border_1().border_color(alpha(t.blocked, "50"))
           .child(div().size(6).flex_none().bg(t.blocked)).child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(this.error)))));
   }
 }

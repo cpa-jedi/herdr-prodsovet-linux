@@ -13,7 +13,7 @@ import { appearance, fontSize, labelFont, L } from "./appearance.js";
 
 import { div, svg } from "gpui-kit";
 import { activitySpinner, googleActivityColor, px } from "./agency.js";
-import { spaceLabel } from "./filesystem.js";
+import { spaceLabel, alpha } from "./filesystem.js";
 import { spaceColor } from "./space-colors.js";
 import { tabLeadPane, customSessionName } from "./session-names.js";
 import { readSessionNames } from "./session-rename.js";
@@ -190,7 +190,7 @@ export class Picker {
           .gap(8)
           .text_color(t.muted)
           .cursor_pointer()
-          .when(on, (el) => el.bg(t.foreground + "1f"))
+          .when(on, (el) => el.bg(alpha(t.foreground, "1f")))
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r))
           .child(svg(px("plus")).size(12).flex_none())
@@ -206,8 +206,8 @@ export class Picker {
         .gap(10)
         .items_center()
         .cursor_pointer()
-        .when(on, (el) => el.bg(t.foreground + "1a"))
-        .when(!on, (el) => el.hover((s) => s.bg(t.foreground + "0b")))
+        .when(on, (el) => el.bg(alpha(t.foreground, "1a")))
+        .when(!on, (el) => el.hover((s) => s.bg(alpha(t.foreground, "0b"))))
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status, r.google))
         .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.displayName ?? r.ctx.name))

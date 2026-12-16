@@ -9,7 +9,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, shared, notify } from "herdr";
-import { openExternal, pasteInto } from "./filesystem.js";
+import { openExternal, pasteInto, alpha } from "./filesystem.js";
 
 const REFRESH = 120000;
 const px = (name) => `mods/prodsovet/art/px/${name}.svg`;
@@ -224,14 +224,14 @@ export class Issues {
 
   pill(t, id, label, on, fn) {
     return div().id(id).h(22).px(8).flex().items_center().rounded(radius(5)).text_size(fontSize("files.meta"))
-      .border_1().border_color(on ? t.foreground + "60" : t.border).bg(on ? t.foreground + "14" : t.background)
+      .border_1().border_color(on ? alpha(t.foreground, "60") : t.border).bg(on ? alpha(t.foreground, "14") : t.background)
       .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(fn).child(label);
   }
 
   label(t, l, i, on = true) {
     const color = /^[0-9a-f]{6}$/i.test(l.color ?? "") ? `#${l.color}` : t.dim;
     return h_flex().id(`issue-label-${i}-${l.name}`).flex_none().h(18).px(6).gap(4).items_center().rounded(radius(9))
-      .bg(on ? color + "2e" : t.background).border_1().border_color(on ? color + "90" : t.border)
+      .bg(on ? alpha(color, "2e") : t.background).border_1().border_color(on ? alpha(color, "90") : t.border)
       .text_size(fontSize("files.badge")).text_color(on ? t.foreground : t.dim)
       .child(div().size(6).flex_none().rounded(radius(3)).bg(color)).child(div().truncate().child(l.name));
   }
@@ -239,7 +239,7 @@ export class Issues {
   state(t, s) {
     const open = s.state === "OPEN";
     const color = open ? t.done : s.stateReason === "NOT_PLANNED" ? t.dim : t.accent;
-    return div().flex_none().h(18).px(6).flex().items_center().rounded(radius(4)).bg(color + "24")
+    return div().flex_none().h(18).px(6).flex().items_center().rounded(radius(4)).bg(alpha(color, "24"))
       .text_size(fontSize("files.badge")).text_color(color)
       .child(open ? L("open", "открыта") : s.stateReason === "NOT_PLANNED" ? L("not planned", "не планируется") : L("closed", "закрыта"));
   }
@@ -295,8 +295,8 @@ export class Issues {
     if (s.error) return [div().p(8).text_size(fontSize("files.hint")).text_color(t.blocked).child(explain(s.error))];
     const open = s.state === "OPEN", mine = (s.assignees ?? []).some((a) => a.login === this.me);
     const action = (id, label, fn, tone) => div().id(id).h(26).px(9).flex().items_center().rounded(radius(6)).border_1()
-      .border_color(tone ? tone + "70" : t.border).text_size(fontSize("files.meta")).text_color(tone ?? t.foreground)
-      .when(!this.busy, (e) => e.cursor_pointer().hover((h) => h.bg(tone ? tone + "1c" : t.hover)).on_click(fn))
+      .border_color(tone ? alpha(tone, "70") : t.border).text_size(fontSize("files.meta")).text_color(tone ?? t.foreground)
+      .when(!this.busy, (e) => e.cursor_pointer().hover((h) => h.bg(tone ? alpha(tone, "1c") : t.hover)).on_click(fn))
       .when(this.busy, (e) => e.opacity(0.5)).child(label);
     const labelNames = new Set((s.labels ?? []).map((l) => l.name));
     const rows = [
@@ -328,7 +328,7 @@ export class Issues {
       .children(this.labels.map((l, i) => div().id(`issue-toggle-${i}`).cursor_pointer().when(this.busy, (e) => e.opacity(0.5))
         .on_click((_e, cx) => this.act(["issue", "edit", String(s.number), labelNames.has(l.name) ? "--remove-label" : "--add-label", l.name], cx))
         .child(this.label(t, l, `t${i}`, labelNames.has(l.name))))));
-    rows.push(v_flex().flex_none().mx(4).mb(8).p(8).rounded(radius(6)).bg(t.foreground + "08").border_1().border_color(t.border)
+    rows.push(v_flex().flex_none().mx(4).mb(8).p(8).rounded(radius(6)).bg(alpha(t.foreground, "08")).border_1().border_color(t.border)
       .child(s.body?.trim() ? this.text(t, s.body) : div().text_color(t.dim).child(L("No description.", "Без описания."))));
     for (const [i, c] of (s.comments ?? []).entries()) {
       rows.push(v_flex().id(`issue-comment-${i}`).flex_none().mx(4).mb(6).p(8).gap(4).rounded(radius(6)).border_1().border_color(t.border)
@@ -383,7 +383,7 @@ export class Issues {
         .when(Boolean(this.repo), (el) => el.child(this.button(t, "issues-new", "plus", "+", L("New issue", "Новая задача"), (_e, cx) => this.newIssue(cx)))))
       .child(v_flex().id("issues-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
         .when(Boolean(message), (el) => el.child(div().p(8).text_size(fontSize("files.hint")).text_color(this.error ? t.blocked : t.dim).child(message)))
-        .when(Boolean(this.note), (el) => el.child(div().mx(4).mb(6).px(8).py(6).rounded(radius(6)).bg(t.blocked + "18").text_size(fontSize("files.meta")).text_color(t.blocked).child(this.note)))
+        .when(Boolean(this.note), (el) => el.child(div().mx(4).mb(6).px(8).py(6).rounded(radius(6)).bg(alpha(t.blocked, "18")).text_size(fontSize("files.meta")).text_color(t.blocked).child(this.note)))
         .when(!this.error, (el) => el.children(body)));
   }
 }

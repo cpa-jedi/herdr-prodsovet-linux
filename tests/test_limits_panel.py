@@ -202,6 +202,23 @@ class HermesLocalAdapterTests(unittest.TestCase):
         self.assertGreaterEqual(data['providers']['hermes-custom']['30D']['prompt_tokens'], 0)
         self.assertEqual(data['providers']['missing-hermes'], {'error': 'FileNotFoundError'})
 
+    def test_timestamp_seconds_vs_milliseconds_and_expired_reset(self):
+        self.assertEqual(limits.parse_iso_timestamp(1797424800), 1797424800.0)
+        self.assertEqual(limits.parse_iso_timestamp(1797424800000), 1797424800.0)
+        self.assertIsNone(limits.parse_iso_timestamp(True))
+
+        limits_file = self.root / 'claude-limits.json'
+        now = 1797400000.0
+        limits_file.write_text(json.dumps({
+            'five_hour': {'used_percentage': 19.0, 'resets_at': int((now - 60) * 1000)},
+            'seven_day': {'used_percentage': 3.0, 'resets_at': int((now + 3600) * 1000)},
+        }), encoding='utf-8')
+        parsed = limits.claude_status_line(limits_file, now=now)
+        self.assertEqual(parsed['5h']['used'], 0.0)
+        self.assertEqual(parsed['5h']['resets'], now - 60)
+        self.assertEqual(parsed['7d']['used'], 3.0)
+        self.assertEqual(parsed['7d']['resets'], now + 3600)
+
 
 if __name__ == '__main__':
     unittest.main()
