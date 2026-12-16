@@ -6,7 +6,7 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
-- Pixel Codex mascot (`mods/prodsovet/art/creatures/codex-{idle,working,blocked,done}.png`, `NOTICE`, `tests/test_projects.mjs`): replaced the Codex sprite strips with crisp `2x` nearest-neighbor pixel-art adaptations of the OpenAI logo knot (`2048×128` RGBA, `16` frames × `128×128`), unified resting knot anchor across all four states, neutral `#787888` 1-art-pixel contour for visibility on both dark and light themes, GIF-synchronized `100 ms` frame timing (`8×2` for `idle`/`blocked`/`done`, uniform `1+2×7+1` stretch for `working`), and continuous `done` loop coverage in `tests/test_projects.mjs`.
+- Pixel Codex mascot (`mods/prodsovet/art/creatures/codex-{idle,working,blocked,done}.png`, `NOTICE`, `tests/test_projects.mjs`): replaced the Codex sprite strips with crisp `2x` nearest-neighbor pixel-art adaptations of the OpenAI logo knot (`2048×128` RGBA, `16` frames × `128×128`), unified resting knot anchor across all four states, neutral `#5c6072` 1-art-pixel contour for visibility on both dark and light themes, GIF-synchronized `100 ms` frame timing (`8×2` for `idle`/`blocked`/`done`, uniform `1+2×7+1` stretch for `working`), and continuous `done` loop coverage in `tests/test_projects.mjs`.
 
 ## 0.7.0-linux.3 (2026-12-16)
 
