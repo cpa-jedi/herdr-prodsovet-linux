@@ -1,5 +1,15 @@
 # Validation record
 
+## Unreleased: Pixel Codex mascot from OpenAI knot GIFs (2026-12-16)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 98 Python unit tests (92 passed, 6 skipped Windows/macOS-only), and all 18 Node suites passed (`57` project-tree tests in `tests/test_projects.mjs`, including `a finished Codex mascot loops continuously on the sprite clock`).
+- Verified `mods/prodsovet/art/creatures/codex-{idle,working,blocked,done}.png` (`2048×128 RGBA`, `16` frames × `128×128`, transparent corners), updated `NOTICE` attribution, `CHANGELOG.md`, and `CHECKSUMS.sha256`.
+- `herdr-app check` passed on `mods/prodsovet`.
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: visual appearance inside an installed Herdr GUI window across dark and light themes (previewed on `#1b1b1f` and `#faf4ed` at `128 px` and `44 px`; live GUI assessed after merge and install).
+
 ## Unreleased: Everforest, Rosé Pine & Gruvbox Material soft themes (2026-12-16)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
