@@ -35,6 +35,21 @@ Color palettes derived from tokyonight.nvim (https://github.com/folke/tokyonight
 Apache License 2.0, Copyright Folke Lemaitre and tokyonight.nvim contributors.
 See licenses/TokyoNight-Apache-2.0.txt.
 
+themes/Everforest-{Dark,Light}.json:
+Color palettes derived from Everforest (https://github.com/sainnhe/everforest),
+MIT License, Copyright (c) 2019 sainnhe.
+See licenses/Everforest-MIT.txt.
+
+themes/Rose-Pine-{Moon,Dawn}.json:
+Color palettes derived from Rosé Pine (https://github.com/rose-pine/palette,
+https://github.com/rose-pine/ghostty), MIT License, Copyright (c) mvllow.
+See licenses/RosePine-MIT.txt.
+
+themes/Gruvbox-Material-{Dark,Light}.json:
+Color palettes derived from Gruvbox Material (https://github.com/sainnhe/gruvbox-material),
+MIT License, Copyright (c) 2020 sainnhe.
+See licenses/GruvboxMaterial-MIT.txt.
+
 mods/prodsovet/art/creatures/antigravity-*.png:
 Pixel-art Antigravity arch mascot derived from AgyPet ("Classic Official" skin,
 https://github.com/yvs1n/agypet), MIT License, Copyright (c) 2026 Yassin Ragab.

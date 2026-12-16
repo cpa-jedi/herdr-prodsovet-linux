@@ -168,6 +168,12 @@ const EXPECTED_REPO_THEMES = [
   ['repo:Tokyo-Night-Storm', false],
   ['repo:Tokyo-Night-Moon', false],
   ['repo:Tokyo-Night-Day', true],
+  ['repo:Everforest-Dark', false],
+  ['repo:Everforest-Light', true],
+  ['repo:Rose-Pine-Moon', false],
+  ['repo:Rose-Pine-Dawn', true],
+  ['repo:Gruvbox-Material-Dark', false],
+  ['repo:Gruvbox-Material-Light', true],
 ];
 for (const [expectedName, expectedLight] of EXPECTED_REPO_THEMES) {
   const found = repoThemes.find(t => t.name === expectedName);
