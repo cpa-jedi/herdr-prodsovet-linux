@@ -90,8 +90,12 @@ async function system(request) {
 const CLIPBOARD_RESTORE_KEY = "clipboard.restore";
 const CLIPBOARD_RESTORE_MS = 700;
 const CLIPBOARD_RESTORE_MAX_AGE_MS = 5000;
-let localPasteId = null;
+let restoreSeq = 0;
 let handledRestoreId = null;
+
+function nextRestoreId() {
+  return `${Date.now()}-${++restoreSeq}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 function hasBlock(node, pred) {
   if (!node || typeof node !== "object") return false;
@@ -104,28 +108,54 @@ export function hasPersistentRestoreHost(tree) {
     || hasBlock(tree, n => n?.content?.mod === "my-files");
 }
 
+function resolveOriginalClipboard(currentClip) {
+  const prev = shared(CLIPBOARD_RESTORE_KEY);
+  const now = Date.now();
+  if (prev && prev.id && prev.expected === currentClip && now - (prev.at ?? 0) <= CLIPBOARD_RESTORE_MAX_AGE_MS) {
+    return prev.restore ?? null;
+  }
+  return currentClip ?? null;
+}
+
+function completeClipboardRestore(id, cx) {
+  const cur = shared(CLIPBOARD_RESTORE_KEY);
+  if (!cur || cur.id !== id) return;
+  setShared(CLIPBOARD_RESTORE_KEY, null);
+  if (cur.restore && cur.restore !== cur.expected && cx?.read_from_clipboard?.() === cur.expected) {
+    cx.write_to_clipboard(cur.restore);
+  }
+}
+
 function scheduleClipboardRestore(expected, restore, ready, cx, persistent) {
-  if (!restore || restore === expected) return;
-  if (persistent) {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setShared(CLIPBOARD_RESTORE_KEY, { id, expected, restore, at: Date.now() + CLIPBOARD_RESTORE_MS });
+  const id = nextRestoreId();
+  if (restore === expected) {
+    // No restore write needed, but still invalidate any previous pending paste timer.
+    if (shared(CLIPBOARD_RESTORE_KEY)) setShared(CLIPBOARD_RESTORE_KEY, null);
+    handledRestoreId = id;
     return;
   }
+  const req = { id, expected, restore: restore || null, at: Date.now() + CLIPBOARD_RESTORE_MS };
+  setShared(CLIPBOARD_RESTORE_KEY, req);
   if (!ready && cx?.timer?.after) {
-    // Non-popup views stay alive across the delay; restore directly only if
-    // nothing else replaced our pasted text in the clipboard.
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    localPasteId = id;
-    cx.timer.after(CLIPBOARD_RESTORE_MS, (timerCx) => {
-      if (localPasteId !== id) return;
-      localPasteId = null;
-      if (timerCx.read_from_clipboard?.() === expected) timerCx.write_to_clipboard(restore);
-    });
+    // Non-popup views stay alive across the delay; claim this id so a mounted
+    // root render does not duplicate the timer, and restore only if still current.
+    handledRestoreId = id;
+    cx.timer.after(CLIPBOARD_RESTORE_MS, (timerCx) => completeClipboardRestore(id, timerCx));
     return;
   }
+  if (persistent) return;
   // Popup opened in a layout with no persistent mod view: its own timer dies on
-  // close, so fall back to system.py's detached delayed write if available.
-  system({ action: "clipboard-set", text: restore, delay: CLIPBOARD_RESTORE_MS / 1000 }).catch(() => {});
+  // close, so fall back to system.py's conditional delayed write (reads, compares
+  // against `expected`, checks request currency, and skips if no tool exists).
+  if (req.restore) {
+    system({
+      action: "clipboard-set",
+      text: req.restore,
+      expected,
+      id,
+      delay: CLIPBOARD_RESTORE_MS / 1000,
+    }).catch(() => {});
+  }
 }
 
 export function processClipboardRestore(cx) {
@@ -141,14 +171,7 @@ export function processClipboardRestore(cx) {
   }
   if (!cx?.timer?.after) return;
   const delay = Math.max(0, (req.at ?? 0) - Date.now());
-  cx.timer.after(delay, (timerCx) => {
-    const cur = shared(CLIPBOARD_RESTORE_KEY);
-    if (!cur || cur.id !== req.id) return;
-    setShared(CLIPBOARD_RESTORE_KEY, null);
-    if (timerCx.read_from_clipboard?.() === req.expected) {
-      timerCx.write_to_clipboard(req.restore);
-    }
-  });
+  cx.timer.after(delay, (timerCx) => completeClipboardRestore(req.id, timerCx));
 }
 
 export async function copyText(text, delay = 0, cx = null) {
@@ -158,6 +181,7 @@ export async function copyText(text, delay = 0, cx = null) {
       cx.timer?.after(Math.round(Number(delay) * 1000), (timerCx) => { timerCx.write_to_clipboard(value); });
       return;
     }
+    if (shared(CLIPBOARD_RESTORE_KEY)) setShared(CLIPBOARD_RESTORE_KEY, null);
     cx.write_to_clipboard(value);
     return;
   }
@@ -177,13 +201,13 @@ export async function readClipboard(cx = null) {
 // cancels what it still awaits, cannot stop the paste or the restore.
 export async function pasteInto(terminal, text, ready, cx = null, options = {}) {
   if (onLinux() && cx?.read_from_clipboard && cx?.write_to_clipboard) {
-    const old = cx.read_from_clipboard();
     const value = String(text);
+    const original = resolveOriginalClipboard(cx.read_from_clipboard());
     cx.write_to_clipboard(value);
     ready?.();
     run("pane.focus", { terminal });
     run("terminal.paste");
-    scheduleClipboardRestore(value, old, ready, cx, Boolean(options?.persistent));
+    scheduleClipboardRestore(value, original, ready, cx, Boolean(options?.persistent));
     return;
   }
   const old = await readClipboard(cx);

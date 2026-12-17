@@ -80,5 +80,59 @@ class SystemLinuxOpenTests(unittest.TestCase):
             herdr_system.linux_open(str(script))
 
 
+class SystemLinuxClipboardFallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.token_env = {'XDG_RUNTIME_DIR': self.tmp.name}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_conditional_restore_writes_only_when_clipboard_still_matches_expected(self):
+        with patch.dict(herdr_system.os.environ, self.token_env), \
+             patch.object(herdr_system.sys, 'platform', 'linux'), \
+             patch.object(herdr_system.time, 'sleep'), \
+             patch.object(herdr_system, 'clipboard_programs', return_value=[['xclip', '-selection', 'clipboard', '-in']]), \
+             patch.object(herdr_system, 'linux_clipboard_get', return_value='temp-A'), \
+             patch.object(herdr_system, 'linux_clipboard_set') as set_mock:
+            herdr_system.run({'action': 'clipboard-set', 'text': 'old-X', 'expected': 'temp-A', 'id': 'r1', 'delay': 0.7})
+        set_mock.assert_called_once_with('old-X')
+
+    def test_conditional_restore_never_overwrites_user_copy_Y(self):
+        with patch.dict(herdr_system.os.environ, self.token_env), \
+             patch.object(herdr_system.sys, 'platform', 'linux'), \
+             patch.object(herdr_system.time, 'sleep'), \
+             patch.object(herdr_system, 'clipboard_programs', return_value=[['xclip', '-selection', 'clipboard', '-in']]), \
+             patch.object(herdr_system, 'linux_clipboard_get', return_value='user-Y'), \
+             patch.object(herdr_system, 'linux_clipboard_set') as set_mock:
+            herdr_system.run({'action': 'clipboard-set', 'text': 'old-X', 'expected': 'temp-A', 'id': 'r1', 'delay': 0.7})
+        set_mock.assert_not_called()
+
+    def test_conditional_restore_skips_when_external_clipboard_tool_absent(self):
+        with patch.dict(herdr_system.os.environ, self.token_env), \
+             patch.object(herdr_system.sys, 'platform', 'linux'), \
+             patch.object(herdr_system.time, 'sleep'), \
+             patch.object(herdr_system, 'clipboard_programs', return_value=[]), \
+             patch.object(herdr_system, 'linux_clipboard_get', return_value=None), \
+             patch.object(herdr_system, 'linux_clipboard_set') as set_mock:
+            result = herdr_system.run({'action': 'clipboard-set', 'text': 'old-X', 'expected': 'temp-A', 'id': 'r1', 'delay': 0.7})
+        self.assertEqual(result, {})
+        set_mock.assert_not_called()
+
+    def test_conditional_restore_skips_when_superseded_by_newer_request_id(self):
+        def overwrite_token_while_sleeping(_delay):
+            herdr_system.write_restore_token('r2')
+
+        with patch.dict(herdr_system.os.environ, self.token_env), \
+             patch.object(herdr_system.sys, 'platform', 'linux'), \
+             patch.object(herdr_system.time, 'sleep', side_effect=overwrite_token_while_sleeping), \
+             patch.object(herdr_system, 'clipboard_programs', return_value=[['xclip', '-selection', 'clipboard', '-in']]), \
+             patch.object(herdr_system, 'linux_clipboard_get', return_value='temp-A'), \
+             patch.object(herdr_system, 'linux_clipboard_set') as set_mock:
+            result = herdr_system.run({'action': 'clipboard-set', 'text': 'old-X', 'expected': 'temp-A', 'id': 'r1', 'delay': 0.7})
+        self.assertEqual(result, {})
+        set_mock.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

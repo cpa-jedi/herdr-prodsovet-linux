@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -249,6 +250,44 @@ def linux_reveal(value):
     linux_launch(path if os.path.isdir(path) else os.path.dirname(path))
 
 
+def restore_token_path():
+    base = os.environ.get('XDG_RUNTIME_DIR')
+    if base and os.path.isdir(base) and os.access(base, os.W_OK):
+        return Path(base) / 'herdr-clipboard-restore.id'
+    uid = os.getuid() if hasattr(os, 'getuid') else 'user'
+    return Path(tempfile.gettempdir()) / f'herdr-clipboard-restore-{uid}.id'
+
+
+def write_restore_token(req_id):
+    path = restore_token_path()
+    if path.is_symlink():
+        return None
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(path, flags, 0o600)
+        try:
+            os.write(fd, req_id.encode('utf-8'))
+        finally:
+            os.close(fd)
+        return path
+    except OSError:
+        return None
+
+
+def is_restore_token_current(path, req_id):
+    if not path or path.is_symlink():
+        return False
+    try:
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(path, flags)
+        try:
+            return os.read(fd, 128).decode('utf-8', 'replace') == req_id
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 def run(request):
     linux = sys.platform.startswith('linux')
     action = request.get('action')
@@ -258,7 +297,15 @@ def run(request):
         delay = request.get('delay') or 0
         if not isinstance(delay, (int, float)) or not 0 <= delay <= 10:
             raise ValueError('Неверная задержка')
+        expected = request.get('expected')
+        req_id = request.get('id')
+        token_path = write_restore_token(str(req_id)) if (linux and req_id and delay > 0) else None
         time.sleep(delay)
+        if linux and expected is not None:
+            if req_id and token_path and not is_restore_token_current(token_path, str(req_id)):
+                return {}
+            if not clipboard_programs(True) or linux_clipboard_get() != expected:
+                return {}
         (linux_clipboard_set if linux else clipboard_set)(request.get('text'))
         return {}
     if action == 'open':

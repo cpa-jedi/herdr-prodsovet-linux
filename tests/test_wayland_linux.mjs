@@ -287,14 +287,19 @@ await test('Find popup close cancels popup timers while persistent status view r
     statusTimers[1].fn(makeOverlayCx('status', statusTimers));
     assert.equal(osClipboard, 'user-copied-meanwhile');
 
-    // Popup without a persistent host falls back to system.py for the delayed restore.
+    // Popup without a persistent host falls back to system.py for conditional delayed restore.
     activeLayout = null;
     execs.length = 0;
     osClipboard = 'before-fallback';
     await find.open({ kind: 'file', path: 'src/fallback.js' }, 'agent', makeOverlayCx('find', popupTimers));
     assert.equal(osClipboard, '@/home/alice/proj/src/fallback.js ');
     assert.equal(execs.length, 1);
-    assert.deepEqual(JSON.parse(execs[0].args[1]), { action: 'clipboard-set', text: 'before-fallback', delay: 0.7 });
+    const fbReq = JSON.parse(execs[0].args[1]);
+    assert.equal(fbReq.action, 'clipboard-set');
+    assert.equal(fbReq.text, 'before-fallback');
+    assert.equal(fbReq.expected, '@/home/alice/proj/src/fallback.js ');
+    assert.equal(fbReq.delay, 0.7);
+    assert.ok(fbReq.id);
 
     // Stale clipboard.restore persisted across restarts is dropped without touching clipboard.
     osClipboard = 'keep-me';
@@ -309,6 +314,87 @@ await test('Find popup close cancels popup timers while persistent status view r
     onCloseOverlay = null;
     onRun = null;
   }
+});
+
+await test('rapid A->B and repeat A->A preserve original clipboard X and invalidate prior timers', async () => {
+  sharedState.clear();
+  let osClipboard = 'X-original';
+  const timers = [];
+  const makeLiveCx = () => ({
+    read_from_clipboard: () => osClipboard,
+    write_to_clipboard: (t) => { osClipboard = t; },
+    focus_handle: () => ({ focus() {} }),
+    notify() {},
+    stop_propagation() {},
+    spawn(fn) { return fn(makeLiveCx()); },
+    timer: {
+      every: () => ({ cancel() {} }),
+      after: (ms, fn) => {
+        const entry = { ms, fn };
+        timers.push(entry);
+        return { cancel() {} };
+      },
+    },
+  });
+  const cx = makeLiveCx();
+  const files = new filesMod.default();
+  files.root = '/home/alice/proj';
+  const find = new findMod.default();
+  find.init({}, cx);
+  find.root = '/home/alice/proj';
+  find.agent = 'term-1';
+  activeProps = { role: 'status' };
+  const statusMod = new prodsovetMod.default();
+  statusMod.init({}, cx);
+  activeProps = { overlay: 'find-ov' };
+  timers.length = 0;
+
+  // 1) Cross-source A -> B (my-files Enter then Find Ctrl+Enter) with original X:
+  // second paste sees temp A and carries forward X, and first timer is invalidated.
+  await files.insert('a.md', cx);
+  assert.equal(osClipboard, '@/home/alice/proj/a.md ');
+  assert.equal(timers.length, 1);
+
+  await find.open({ kind: 'file', path: 'b.md' }, 'agent', cx);
+  assert.equal(osClipboard, '@/home/alice/proj/b.md ');
+  activeProps = { role: 'status' };
+  statusMod.render(cx);
+  assert.equal(timers.length, 2);
+
+  // Old timer from A fires first: must be a no-op (request was superseded by B).
+  timers[0].fn(cx);
+  assert.equal(osClipboard, '@/home/alice/proj/b.md ');
+  // Second timer from B fires: restores original X, not A!
+  timers[1].fn(cx);
+  assert.equal(osClipboard, 'X-original');
+
+  // 2) Repeat A -> A with original X: old timer from first A must NOT fire early;
+  // second timer from repeat A restores X after its own 700 ms window.
+  timers.length = 0;
+  await files.insert('same.md', cx);
+  assert.equal(osClipboard, '@/home/alice/proj/same.md ');
+  assert.equal(timers.length, 1);
+
+  await files.insert('same.md', cx);
+  assert.equal(osClipboard, '@/home/alice/proj/same.md ');
+  assert.equal(timers.length, 2);
+
+  timers[0].fn(cx);
+  assert.equal(osClipboard, '@/home/alice/proj/same.md ', 'first A timer must be invalidated by repeat A');
+  timers[1].fn(cx);
+  assert.equal(osClipboard, 'X-original');
+
+  // 3) Repeat A -> A when clipboard already held A: invalidates any stale pending timer
+  // instead of returning early and leaving an earlier timer active.
+  timers.length = 0;
+  osClipboard = 'X-before-C';
+  await files.insert('c.md', cx);
+  assert.equal(timers.length, 1);
+  osClipboard = '@/home/alice/proj/a.md ';
+  await files.insert('a.md', cx);
+  assert.equal(sharedState.get('clipboard.restore'), null);
+  timers[0].fn(cx);
+  assert.equal(osClipboard, '@/home/alice/proj/a.md ');
 });
 
 await test('my-files Enter, GitHub @, and Issues @ pass cx to pasteInto and restore clipboard', async () => {
