@@ -1298,67 +1298,107 @@ try {
    const claude={agent:true,key:'claude',name:'Claude Code'};
    const zsh={shell:true,key:'zsh',name:'zsh'};
    const isCurrent=row=>row?.attrs?.bg==='#7777771a';
+   const allRowIds=['ag-agA1','ag-agB1','ag-agB2','ag-agB3','sub-subB2'];
    try {
      state.set('layout','PA-Advanced');
      state.delete('files.agents');
      pr={role:'projects'};
      sp=[
        {id:'spA',name:'projA',machine:null,folder:dirA,active:false,tabs:[{id:'tA1',name:'Claude',active:true}]},
-       {id:'spB',name:'projB',machine:null,folder:dirB,active:true,tabs:[{id:'tB1',name:'Claude 1',active:false},{id:'tB2',name:'Claude 2',active:false},{id:'tBFile',name:'README.md',active:true},{id:'tBShell',name:'zsh',active:false}]},
+       {id:'spB',name:'projB',machine:null,folder:dirB,active:true,tabs:[{id:'tB1',name:'Claude 1',active:false},{id:'tB2',name:'Claude 2',active:false},{id:'tBSub',name:'Helper',active:false},{id:'tBFile',name:'README.md',active:true},{id:'tBShell',name:'zsh',active:false},{id:'tBSplit',name:'Split',active:false}]},
        {id:'spC',name:'projC',machine:null,folder:dirC,active:false,tabs:[{id:'tCFile',name:'NOTES.md',active:true}]},
      ];
      ps=[
        {pane:'pA1',tab:'tA1',terminal:'agA1',cwd:dirA,focused:true,program:claude,status:'idle',title:'Site dev'},
        {pane:'pB1',tab:'tB1',terminal:'agB1',cwd:dirB,focused:false,program:claude,status:'idle',title:'First B'},
        {pane:'pB2',tab:'tB2',terminal:'agB2',cwd:dirB,focused:false,program:claude,status:'idle',title:'VPN session'},
+       {pane:'pSubB2',tab:'tBSub',terminal:'subB2',cwd:dirB,focused:false,program:claude,status:'working',title:'Helper'},
        {pane:'pBFile',tab:'tBFile',mod:'file-tab',focused:true},
        {pane:'pBShell',tab:'tBShell',terminal:'shB',cwd:dirB,focused:false,program:zsh,status:null,title:'zsh'},
+       {pane:'pBSplitAg',tab:'tBSplit',terminal:'agB3',cwd:dirB,focused:false,program:claude,status:'idle',title:'Split B3'},
+       {pane:'pBSplitFile',tab:'tBSplit',mod:'file-tab',focused:true},
        {pane:'pCFile',tab:'tCFile',mod:'file-tab',focused:true},
      ];
      ts=[
        {address:'agA1',state:'live',cwd:dirA,program:claude},
        {address:'agB1',state:'live',cwd:dirB,program:claude},
        {address:'agB2',state:'live',cwd:dirB,program:claude},
+       {address:'agB3',state:'live',cwd:dirB,program:claude},
+       {address:'subB2',state:'live',parent:'agB2',cwd:dirB,program:claude},
        {address:'shB',state:'live',cwd:dirB,program:zsh},
      ];
      ag=[
        {address:'agA1',pane:'pA1',space:'spA',space_name:'projA',tab:'tA1',status:'idle',program:claude,focused:true,pinned:false},
        {address:'agB1',pane:'pB1',space:'spB',space_name:'projB',tab:'tB1',status:'idle',program:claude,focused:false,pinned:false},
        {address:'agB2',pane:'pB2',space:'spB',space_name:'projB',tab:'tB2',status:'idle',program:claude,focused:false,pinned:false},
+       {address:'agB3',pane:'pBSplitAg',space:'spB',space_name:'projB',tab:'tBSplit',status:'idle',program:claude,focused:false,pinned:false},
+       {address:'subB2',pane:'pSubB2',space:'spB',space_name:'projB',tab:'tBSub',status:'working',program:claude,focused:false,pinned:false},
      ];
-     const checkBoth=(expectedId)=>{
+     const checkBoth=(inst,expectedId)=>{
        for (const view of ['projects','sessions']){
          state.set('projects.view.v1',view);
-         const rendered=owner.render(cx);
-         for (const id of ['ag-agA1','ag-agB1','ag-agB2']){
-           assert.equal(isCurrent(byId(rendered,id)),id===expectedId,`${view}: expected ${expectedId}, got ${id}=${isCurrent(byId(rendered,id))}`);
+         const rendered=inst.render(cx);
+         for (const id of allRowIds){
+           const node=byId(rendered,id);
+           if (!node){assert.notEqual(id,expectedId,`${view}: expected ${expectedId} to be rendered`);continue;}
+           assert.equal(isCurrent(node),id===expectedId,`${view}: expected ${expectedId}, got ${id}=${isCurrent(node)}`);
          }
        }
      };
 
-     // 1) Focusing agB2 in project B highlights agB2 and remembers it as spB's last agent
-     focusNow=()=>({space:'spB',tab:'tB2',pane:'pB2',terminal:'agB2',shown:null,agent:'agB2'});
-     checkBoth('ag-agB2');
-
-     // 2) Switching to file-tab in spB (even when focused().agent falls back to agA1 in project A) keeps agB2 highlighted
-     focusNow=()=>({space:'spB',tab:'tBFile',pane:'pBFile',terminal:null,shown:null,agent:'agA1'});
-     checkBoth('ag-agB2');
-
-     // 3) Switching to a plain shell terminal in spB also keeps agB2 highlighted, never agA1
-     focusNow=()=>({space:'spB',tab:'tBShell',pane:'pBShell',terminal:'shB',shown:null,agent:'agA1'});
-     checkBoth('ag-agB2');
-
-     // 4) Fresh instance starting directly on file-tab in spB picks spB's own agent, never project A's agA1
+     // 1) Cold start without history: file-tab or empty pane/terminal/shown highlights NOTHING (never picks first agent)
      const fresh=new mod.namespace.Agents();fresh.init({},cx);await flush();
-     focusNow=()=>({space:'spB',tab:'tBFile',pane:'pBFile',terminal:null,shown:null,agent:'agA1'});
-     for (const view of ['projects','sessions']){
-       state.set('projects.view.v1',view);
-       const rendered=fresh.render(cx);
-       assert.equal(isCurrent(byId(rendered,'ag-agA1')),false);
-       assert.equal(isCurrent(byId(rendered,'ag-agB1')),true);
+     for (const f of [
+       {space:'spB',tab:'tBFile',pane:'pBFile',terminal:null,shown:null,agent:'agA1'},
+       {space:'spB',tab:'tBFile',pane:null,terminal:null,shown:null,agent:'agB1'},
+       {space:'spB',tab:'tBShell',pane:'pBShell',terminal:'shB',shown:null,agent:'agA1'},
+     ]){
+       focusNow=()=>f;
+       checkBoth(fresh,null);
      }
 
-     // 5) Space with no agents at all (file-tab / empty pane / null focus) highlights nothing
+     // 2) Cold start on a split tab (file-tab focused alongside agB3) highlights the split tab's agent
+     focusNow=()=>({space:'spB',tab:'tBSplit',pane:'pBSplitFile',terminal:null,shown:null,agent:'agA1'});
+     checkBoth(fresh,'ag-agB3');
+
+     // 3) Confirmed space history (shared files.agents) takes priority over the split tab's own agent
+     state.set('files.agents',{spB:'agB2'});
+     checkBoth(fresh,'ag-agB2');
+     state.delete('files.agents');
+
+     // 4) Focusing agB2 remembers it as spB's last agent; switching to file-tab, shell, or split file-tab keeps agB2
+     focusNow=()=>({space:'spB',tab:'tB2',pane:'pB2',terminal:'agB2',shown:null,agent:'agB2'});
+     checkBoth(owner,'ag-agB2');
+     for (const f of [
+       {space:'spB',tab:'tBFile',pane:'pBFile',terminal:null,shown:null,agent:'agA1'},
+       {space:'spB',tab:'tBShell',pane:'pBShell',terminal:'shB',shown:null,agent:'agA1'},
+       {space:'spB',tab:'tBSplit',pane:'pBSplitFile',terminal:null,shown:null,agent:'agA1'},
+     ]){
+       focusNow=()=>f;
+       checkBoth(owner,'ag-agB2');
+     }
+
+     // 5) Direct focus on sub-agent highlights subRow when unfolded and hides highlight (never moves to parent) when folded
+     focusNow=()=>({space:'spB',tab:'tBSub',pane:'pSubB2',terminal:'subB2',shown:null,agent:'subB2'});
+     checkBoth(owner,'sub-subB2');
+     owner.folded.add('agB2');
+     for (const view of ['projects','sessions']){
+       state.set('projects.view.v1',view);
+       const rendered=owner.render(cx);
+       assert.equal(byId(rendered,'sub-subB2'),undefined);
+       assert.equal(isCurrent(byId(rendered,'ag-agB2')),false);
+     }
+     owner.folded.delete('agB2');
+     checkBoth(owner,'sub-subB2');
+
+     // 6) Classic role: agents keeps subRow following focused().agent unchanged
+     pr={role:'agents'};state.set('layout','PA-Light');
+     const classic=new mod.namespace.Agents();classic.init({},cx);await flush();
+     focusNow=()=>({space:'spB',tab:'tBFile',pane:'pBFile',terminal:null,shown:null,agent:'subB2'});
+     assert.equal(byId(classic.render(cx),'sub-subB2').attrs.bg,'#777777');
+     pr={role:'projects'};state.set('layout','PA-Advanced');
+
+     // 7) Space with no agents at all (file-tab / empty pane / null focus) highlights nothing
      sp[1].active=false;sp[2].active=true;
      for (const f of [
        {space:'spC',tab:'tCFile',pane:'pCFile',terminal:null,shown:null,agent:'agA1'},
@@ -1366,9 +1406,10 @@ try {
        null,
      ]){
        focusNow=()=>f;
-       checkBoth(null);
+       checkBoth(owner,null);
      }
    } finally {
+     owner.folded.delete('agB2');
      state.set('layout',savedLayout);
      state.set('projects.view.v1',savedView??'projects');
      if(savedFilesAgents===undefined)state.delete('files.agents');else state.set('files.agents',savedFilesAgents);

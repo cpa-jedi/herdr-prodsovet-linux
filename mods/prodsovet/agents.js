@@ -350,54 +350,76 @@ export class Agents {
     return div().size(7).mx(3).flex_none().rounded(radius(4)).bg(a.status === "done" ? color : alpha(t.dim, "00"));
   }
 
-  // Resolves the currently active agent/sub-agent address without falling back
-  // to focused().agent when a non-agent pane (file-tab, shell, another mod)
-  // has focus, since Herdr sets focused().agent to the first navigation item.
-  resolveActiveSession(list, all, allPanes, now_focus, collapsed) {
+  // Resolves the currently active agent/sub-agent address in PA-Advanced
+  // without treating focused().agent as proof of focus (Herdr sets it to the
+  // first navigation item whenever a non-agent pane has focus).
+  resolveActiveSession(list, live, allPanes, now_focus, collapsed) {
     if (!now_focus) return null;
     this.lastAgentBySpace ??= new Map();
-    const paneByTerminal = new Map(allPanes.filter((p) => p.terminal).map((p) => [p.terminal, p]));
-    const entries = [];
-    for (const a of list) {
-      entries.push({ address: a.address, parentAddress: a.address, space: a.space, tab: a.tab, pane: a.pane ?? null, focused: Boolean(a.focused), isSub: false });
-      if (collapsed) continue;
-      for (const s of this.tree(all, a.address)) {
-        const subPane = paneByTerminal.get(s.t.address);
-        entries.push({ address: s.t.address, parentAddress: a.address, space: a.space, tab: subPane?.tab ?? a.tab, pane: subPane?.pane ?? null, focused: Boolean(subPane?.focused), isSub: true });
+    const byAddr = new Map(list.map((a) => [a.address, a]));
+    const byPane = new Map();
+    for (const a of list) if (a.pane) byPane.set(a.pane, a);
+
+    // Resolve a top-level agent or live sub-agent to its root card in `list`
+    // in O(depth) using the existing snapshots (no tree() re-scans).
+    const rootOf = (addr) => {
+      if (!addr) return null;
+      const directRoot = byAddr.get(addr);
+      if (directRoot) return directRoot;
+      let cur = live.get(addr);
+      const chain = [];
+      const seen = new Set();
+      while (cur?.parent && !seen.has(cur.address)) {
+        seen.add(cur.address);
+        chain.push(cur.address);
+        const parent = byAddr.get(cur.parent);
+        if (parent) {
+          if (chain.some((id) => this.projectSpaces?.has(id) && this.projectSpaces.get(id) !== parent.space)) return null;
+          return parent;
+        }
+        cur = live.get(cur.parent);
       }
-    }
-    const visibleTarget = (entry) => {
-      if (!entry) return null;
-      if (entry.isSub && (collapsed || this.folded.has(entry.parentAddress))) return entry.parentAddress;
-      return entry.address;
+      return null;
     };
-    const direct = (now_focus.shown && entries.find((e) => e.address === now_focus.shown))
-      || (now_focus.terminal && entries.find((e) => e.address === now_focus.terminal))
-      || (now_focus.pane && entries.find((e) => e.pane === now_focus.pane))
-      || (!now_focus.pane && !now_focus.terminal && !now_focus.shown && now_focus.agent
-        && entries.find((e) => e.address === now_focus.agent && (!now_focus.space || e.space === now_focus.space)))
-      || null;
-    if (direct) {
-      if (direct.space) this.lastAgentBySpace.set(direct.space, direct.address);
-      return visibleTarget(direct);
+
+    let directAddr = null;
+    if (now_focus.shown && rootOf(now_focus.shown)) directAddr = now_focus.shown;
+    else if (now_focus.terminal && rootOf(now_focus.terminal)) directAddr = now_focus.terminal;
+    else if (now_focus.pane) {
+      const hitPane = byPane.get(now_focus.pane) ?? allPanes.find((p) => p.pane === now_focus.pane);
+      const paneTerm = hitPane?.address ?? hitPane?.terminal;
+      if (paneTerm && rootOf(paneTerm)) directAddr = paneTerm;
     }
-    if (!this.projects) return null;
+    if (directAddr) {
+      const space = rootOf(directAddr)?.space;
+      if (space) this.lastAgentBySpace.set(space, directAddr);
+      return directAddr;
+    }
+
     const spaceId = now_focus.space || null;
     if (!spaceId) return null;
-    const spaceEntries = entries.filter((e) => e.space === spaceId);
-    if (!spaceEntries.length) return null;
+    const inSpace = (addr) => Boolean(addr && rootOf(addr)?.space === spaceId && (byAddr.has(addr) || !collapsed));
     const lastAddr = this.lastAgentBySpace.get(spaceId);
+    if (inSpace(lastAddr)) return lastAddr;
     const sharedAddr = (shared("files.agents") ?? {})[spaceId];
-    const pickFrom = (pool) => (lastAddr && pool.find((e) => e.address === lastAddr))
-      || (sharedAddr && pool.find((e) => e.address === sharedAddr))
-      || pool.find((e) => e.focused && !e.isSub)
-      || pool.find((e) => !e.isSub)
-      || pool[0];
+    if (inSpace(sharedAddr)) return sharedAddr;
+
     if (now_focus.tab) {
-      const tabEntries = spaceEntries.filter((e) => e.tab === now_focus.tab);
-      if (tabEntries.length) return visibleTarget(pickFrom(tabEntries));
+      const tabMatches = [];
+      for (const a of list) {
+        if (a.space === spaceId && a.tab === now_focus.tab) tabMatches.push({ address: a.address, focused: Boolean(a.focused) });
+      }
+      if (!collapsed) {
+        for (const p of allPanes) {
+          if (p.tab !== now_focus.tab || !p.terminal || byAddr.has(p.terminal)) continue;
+          if (rootOf(p.terminal)?.space === spaceId) tabMatches.push({ address: p.terminal, focused: Boolean(p.focused) });
+        }
+      }
+      if (tabMatches.length === 1) return tabMatches[0].address;
+      const focusedTabMatches = tabMatches.filter((m) => m.focused);
+      if (focusedTabMatches.length === 1) return focusedTabMatches[0].address;
     }
-    return visibleTarget(pickFrom(spaceEntries));
+    return null;
   }
 
   render(cx) {
@@ -456,7 +478,7 @@ export class Agents {
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
     list = list.filter((a) => (!this.projects && a.pinned) || !nested.has(a.address));
-    const shown = this.resolveActiveSession(list, all, allPanes, now_focus, collapsed);
+    const shown = this.projects ? this.resolveActiveSession(list, live, allPanes, now_focus, collapsed) : now_focus?.agent;
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = !this.projects && sort.id === "priority";
