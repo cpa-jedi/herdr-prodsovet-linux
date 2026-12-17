@@ -287,12 +287,14 @@ await test('Find popup close cancels popup timers while persistent status view r
     statusTimers[1].fn(makeOverlayCx('status', statusTimers));
     assert.equal(osClipboard, 'user-copied-meanwhile');
 
-    // Popup without a persistent host falls back to system.py for conditional delayed restore.
+    // Popup without a persistent host falls back to system.py for conditional delayed restore
+    // and must not leave a pending request in shared.
     activeLayout = null;
     execs.length = 0;
     osClipboard = 'before-fallback';
     await find.open({ kind: 'file', path: 'src/fallback.js' }, 'agent', makeOverlayCx('find', popupTimers));
     assert.equal(osClipboard, '@/home/alice/proj/src/fallback.js ');
+    assert.equal(sharedState.get('clipboard.restore') ?? null, null);
     assert.equal(execs.length, 1);
     const fbReq = JSON.parse(execs[0].args[1]);
     assert.equal(fbReq.action, 'clipboard-set');
@@ -300,6 +302,17 @@ await test('Find popup close cancels popup timers while persistent status view r
     assert.equal(fbReq.expected, '@/home/alice/proj/src/fallback.js ');
     assert.equal(fbReq.delay, 0.7);
     assert.ok(fbReq.id);
+
+    // Regression: in a layout without a persistent host, X -> A via fallback, then the user
+    // copies A and within 5 s pastes B: B must restore A (the user's copy), not X.
+    execs.length = 0;
+    osClipboard = '@/home/alice/proj/src/fallback.js ';
+    await find.open({ kind: 'file', path: 'src/next.js' }, 'agent', makeOverlayCx('find', popupTimers));
+    assert.equal(osClipboard, '@/home/alice/proj/src/next.js ');
+    assert.equal(execs.length, 1);
+    const nextFbReq = JSON.parse(execs[0].args[1]);
+    assert.equal(nextFbReq.text, '@/home/alice/proj/src/fallback.js ');
+    assert.equal(nextFbReq.expected, '@/home/alice/proj/src/next.js ');
 
     // Stale clipboard.restore persisted across restarts is dropped without touching clipboard.
     osClipboard = 'keep-me';

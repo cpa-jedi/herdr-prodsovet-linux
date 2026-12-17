@@ -134,18 +134,23 @@ function scheduleClipboardRestore(expected, restore, ready, cx, persistent) {
     return;
   }
   const req = { id, expected, restore: restore || null, at: Date.now() + CLIPBOARD_RESTORE_MS };
-  setShared(CLIPBOARD_RESTORE_KEY, req);
   if (!ready && cx?.timer?.after) {
     // Non-popup views stay alive across the delay; claim this id so a mounted
     // root render does not duplicate the timer, and restore only if still current.
+    setShared(CLIPBOARD_RESTORE_KEY, req);
     handledRestoreId = id;
     cx.timer.after(CLIPBOARD_RESTORE_MS, (timerCx) => completeClipboardRestore(id, timerCx));
     return;
   }
-  if (persistent) return;
-  // Popup opened in a layout with no persistent mod view: its own timer dies on
-  // close, so fall back to system.py's conditional delayed write (reads, compares
-  // against `expected`, checks request currency, and skips if no tool exists).
+  if (persistent) {
+    setShared(CLIPBOARD_RESTORE_KEY, req);
+    return;
+  }
+  // Popup opened in a layout with no persistent mod view: do not leave a pending
+  // request in shared (no live view will clear it), and fall back to system.py's
+  // conditional delayed write (reads, compares against `expected`, checks request
+  // currency, and skips if no external clipboard tool exists).
+  if (shared(CLIPBOARD_RESTORE_KEY)) setShared(CLIPBOARD_RESTORE_KEY, null);
   if (req.restore) {
     system({
       action: "clipboard-set",

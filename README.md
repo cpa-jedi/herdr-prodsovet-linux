@@ -81,8 +81,9 @@ herdr-app do layout.switch --name PA-Advanced
 
 `gio` (package `libglib2.0-bin`) and `xdg-open` (`xdg-utils`) come with most desktops;
 the installer names anything missing. Clipboard and `https://` links use Herdr's built-in
-API (no `xclip`/`xsel`/`wl-clipboard` required). The Linux port was tested on Linux Mint 22.3 with
-Cinnamon on X11, Herdr App 0.1.20 and Core 0.1.23; GNOME and KDE were not run.
+API (no `xclip`/`xsel`/`wl-clipboard` required; without them, in a custom layout with neither
+`prodsovet` status nor `my-files`, restoring the prior clipboard after popup paste is skipped).
+The Linux port was tested on Linux Mint 22.3 with Cinnamon on X11, Herdr App 0.1.20 and Core 0.1.23; GNOME and KDE were not run.
 
 </details>
 
