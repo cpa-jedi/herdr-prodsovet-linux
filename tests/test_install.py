@@ -470,6 +470,26 @@ class LimitsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync.validate(broken)
 
+    def test_linux_dependencies_do_not_require_clipboard_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            for mod in installer.MANIFEST['stock_mods']:
+                (home / 'mods' / mod).mkdir(parents=True)
+                (home / 'mods' / mod / 'main.js').write_text('// ok\n', encoding='utf-8')
+            present = {'python3', 'herdr-app', 'hc', 'rg', 'gio'}
+            with patch.object(installer, 'WINDOWS', False), \
+                 patch.object(installer, 'LINUX', True), \
+                 patch.object(installer.shutil, 'which', side_effect=lambda cmd: f'/usr/bin/{cmd}' if cmd in present else None):
+                installer.dependencies(home)
+            present_without_gio_or_xdg = {'python3', 'herdr-app', 'hc', 'rg'}
+            with patch.object(installer, 'WINDOWS', False), \
+                 patch.object(installer, 'LINUX', True), \
+                 patch.object(installer.shutil, 'which', side_effect=lambda cmd: f'/usr/bin/{cmd}' if cmd in present_without_gio_or_xdg else None):
+                with self.assertRaisesRegex(ValueError, 'Missing dependencies') as ctx:
+                    installer.dependencies(home)
+                self.assertNotIn('xclip', str(ctx.exception))
+                self.assertNotIn('wl-clipboard', str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

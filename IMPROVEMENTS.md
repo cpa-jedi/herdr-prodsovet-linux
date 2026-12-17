@@ -7,13 +7,13 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 **What it does**
 
 - Adds Linux support in `install.py` and across all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`), with Linux key bindings in `keys.linux.json` (Windows bindings without `Ctrl+T`, which shells and `fzf` use; a new terminal is `Ctrl+Shift+T`).
-- Implements Linux file and desktop actions in `mods/my-files/system.py` and `mods/my-files/file-ops.py`: clipboard via `wl-copy`/`wl-paste` (when `WAYLAND_DISPLAY` is set), `xclip`, or `xsel`; exclusive rename via `renameat2` (`RENAME_NOREPLACE`); Trash via `gio trash` (fallback `trash-put` or `kioclient`); opening files and allowed links (`http(s)://`, `vscode://`, `obsidian://`) with `xdg-open` while refusing programs, scripts, and launchers; revealing items in the file manager via D-Bus `org.freedesktop.FileManager1.ShowItems` (fallback to opening the folder with `xdg-open`).
+- Implements Linux file and desktop actions using Herdr's built-in clipboard (`write_to_clipboard`/`read_from_clipboard`) and `open_url` (`https://`), plus `mods/my-files/system.py` and `mods/my-files/file-ops.py`: exclusive rename via `renameat2` (`RENAME_NOREPLACE`); Trash via `gio trash` (fallback `trash-put` or `kioclient`); opening local files and app links (`vscode://`, `obsidian://`) with `xdg-open` (fallback `gio open`) while refusing programs, scripts, and launchers; revealing items in the file manager via D-Bus `org.freedesktop.FileManager1.ShowItems` (fallback to opening the folder with `xdg-open` / `gio open`).
 - Adds Linux app icon lookup (`mods/file-tab/app-icon.py`) from `.desktop` entries (including Flatpak and Snap exports) for VS Code and Obsidian, plus image dimension reading (`mods/file-tab/image-size.py`) so Markdown preview draws pictures.
 - Supports Claude Code session fork on Linux (including npm `node` and `~/.local/share/claude/versions/<x.y.z>`), Antigravity conversation titles via `/proc/<pid>/fd` (`mods/prodsovet/antigravity-titles.py`), `"Choose…"` instead of `"Finder…"` in Open project outside macOS, and commit subject suggestions via `claude -p` (Haiku, no tools, MCP servers, or user settings) when Codex is absent.
 
 **How to enable / configure**
 
-- Install `git`, `python3`, `ripgrep`, `xdg-utils` (`xdg-open`), `libglib2.0-bin` (`gio`), and a clipboard tool (`xclip` or `xsel` on X11, `wl-clipboard` on Wayland); `install.py` names any missing dependencies.
+- Install `git`, `python3`, `ripgrep`, `xdg-utils` (`xdg-open`), and `libglib2.0-bin` (`gio`); `install.py` names any missing dependencies (no `xclip`/`xsel`/`wl-clipboard` needed).
 - Run `python3 install.py --apply` and switch the layout with `herdr-app do layout.switch --name PA-Advanced`.
 
 **Limitations**

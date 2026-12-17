@@ -1,9 +1,11 @@
 """Windows and Linux system actions for the ProdAdvice mods: clipboard text,
 opening a file or link, showing a file in the file manager. JSON request in
 argv[1], one JSON line out. Never runs a shell string.
-Windows uses the Windows API directly. Linux uses the desktop's own programs:
-wl-clipboard, xclip or xsel for the clipboard, xdg-open, and the freedesktop
-FileManager1 D-Bus interface (Nautilus, Nemo, Dolphin, Caja, Thunar).
+Windows uses the Windows API directly. Linux uses Herdr's built-in clipboard
+and open_url for https:// links; system.py opens local files and app links via
+xdg-open (with gio open fallback), reveals items via the freedesktop
+FileManager1 D-Bus interface (Nautilus, Nemo, Dolphin, Caja, Thunar), and keeps
+wl-clipboard/xclip/xsel only as a fallback when no persistent mod view exists.
 macOS does these with pbcopy, pbpaste and open, so nothing here runs there."""
 import json
 import os
@@ -192,24 +194,45 @@ def linux_clipboard_set(text):
     raise ValueError('Не удалось записать буфер обмена')
 
 
-def detached(command):
-    """Starts a desktop program without waiting for it or tying it to Herdr."""
-    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+def linux_launch(item):
+    """Opens a file, folder or allowed URI via xdg-open, falling back to gio open."""
+    if shutil.which('xdg-open'):
+        try:
+            proc = subprocess.Popen(
+                ['xdg-open', item],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                if proc.wait(timeout=2) == 0:
+                    return
+            except subprocess.TimeoutExpired:
+                return
+        except OSError:
+            pass
+    elif not shutil.which('gio'):
+        raise ValueError('Нужен xdg-open или gio: sudo apt install xdg-utils libglib2.0-bin')
+    if shutil.which('gio'):
+        r = subprocess.run(['gio', 'open', item], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            return
+        detail = (r.stderr or r.stdout or '').strip()
+        raise ValueError(detail or f'Не удалось открыть ({r.returncode})')
+    raise ValueError('Не удалось открыть через xdg-open; установите gio (libglib2.0-bin)')
 
 
 def linux_open(target):
     if not isinstance(target, str) or '\0' in target:
         raise ValueError('Нечего открывать')
-    if not shutil.which('xdg-open'):
-        raise ValueError('Нужен xdg-open: sudo apt install xdg-utils')
     if target.lower().startswith(LINKS):
-        detached(['xdg-open', target])
+        linux_launch(target)
         return
     path = local_path(target)
     if not os.path.isdir(path) and (os.path.splitext(path)[1].lower() in LINUX_RUNNABLE or os.access(path, os.X_OK)):
         raise ValueError('Программы и скрипты не запускаются отсюда. Используйте «Показать в папке».')
-    detached(['xdg-open', path])
+    linux_launch(path)
 
 
 def linux_reveal(value):
@@ -223,9 +246,7 @@ def linux_reveal(value):
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
         if r.returncode == 0:
             return
-    if not shutil.which('xdg-open'):
-        raise ValueError('Нужен xdg-open: sudo apt install xdg-utils')
-    detached(['xdg-open', path if os.path.isdir(path) else os.path.dirname(path)])
+    linux_launch(path if os.path.isdir(path) else os.path.dirname(path))
 
 
 def run(request):

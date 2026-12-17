@@ -7,13 +7,13 @@
 **Что делает**
 
 - Добавляет поддержку Linux в `install.py` и во все пять модов (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`), а также раскладку клавиш `keys.linux.json` (как на Windows, но без `Ctrl+T`, который используют оболочка и `fzf`; новый терминал — `Ctrl+Shift+T`).
-- Реализует системные действия в `mods/my-files/system.py` и `mods/my-files/file-ops.py`: буфер обмена через `wl-copy`/`wl-paste` (при заданном `WAYLAND_DISPLAY`), `xclip` или `xsel`; безопасное переименование без перезаписи через `renameat2` (`RENAME_NOREPLACE`); удаление в Корзину через `gio trash` (иначе `trash-put` или `kioclient`); открытие файлов и разрешённых ссылок (`http(s)://`, `vscode://`, `obsidian://`) через `xdg-open` с отказом для программ, скриптов и ярлыков запуска; показ файла в файловом менеджере через D-Bus `org.freedesktop.FileManager1.ShowItems` (иначе открытие папки через `xdg-open`).
+- Реализует системные действия на Linux через встроенный буфер обмена и `open_url` (`https://`) Herdr, а также `mods/my-files/system.py` и `mods/my-files/file-ops.py`: безопасное переименование без перезаписи через `renameat2` (`RENAME_NOREPLACE`); удаление в Корзину через `gio trash` (иначе `trash-put` или `kioclient`); открытие локальных файлов и ссылок приложений (`vscode://`, `obsidian://`) через `xdg-open` (с запасным `gio open`) с отказом для программ, скриптов и ярлыков запуска; показ файла в файловом менеджере через D-Bus `org.freedesktop.FileManager1.ShowItems` (иначе открытие папки через `xdg-open` / `gio open`).
 - Подхватывает иконки VS Code и Obsidian из их `.desktop`-файлов (включая Flatpak и Snap) через `mods/file-tab/app-icon.py` и рисует картинки в предпросмотре Markdown (`mods/file-tab/image-size.py` читает размеры из заголовков файлов).
 - Поддерживает форк разговоров Claude Code на Linux (включая установку через npm `node` и `~/.local/share/claude/versions/<x.y.z>`), названия сессий Antigravity через `/proc/<pid>/fd` (`mods/prodsovet/antigravity-titles.py`), кнопку «Выбрать…» вместо `Finder…` вне macOS и подсказку темы коммита через `claude -p` (Haiku, без инструментов, MCP-серверов и пользовательских настроек), если Codex не установлен.
 
 **Как включить / настроить**
 
-- Установите `git`, `python3`, `ripgrep`, `xdg-utils` (`xdg-open`), `libglib2.0-bin` (`gio`) и программу буфера обмена (`xclip` или `xsel` на X11, `wl-clipboard` на Wayland); при запуске `install.py` назовёт недостающие пакеты.
+- Установите `git`, `python3`, `ripgrep`, `xdg-utils` (`xdg-open`) и `libglib2.0-bin` (`gio`); при запуске `install.py` назовёт недостающие пакеты (`xclip`/`xsel`/`wl-clipboard` больше не требуются).
 - Выполните `python3 install.py --apply` и переключите оформление: `herdr-app do layout.switch --name PA-Advanced`.
 
 **Ограничения**

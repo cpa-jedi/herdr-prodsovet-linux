@@ -205,12 +205,12 @@ export class Issues {
     this.act(["issue", "comment", String(this.issue.number), "--body", text], cx, () => { this.comment.set_value(""); });
   }
 
-  open(url) { if (url) openExternal(url).catch((e) => notify({ title: L("Not opened", "Не открылось"), body: String(e.message ?? e), level: "error" })); }
+  open(url, cx) { if (url) openExternal(url, cx).catch((e) => notify({ title: L("Not opened", "Не открылось"), body: String(e.message ?? e), level: "error" })); }
 
-  async toAgent(s) {
+  async toAgent(s, cx) {
     const target = (shared("files.agents") ?? {})[location().space];
     if (!target) return notify({ title: L("No agent", "Нет агента"), body: L("Click the agent terminal once and try again", "Кликни в терминал агента один раз и попробуй снова"), level: "warning" });
-    await pasteInto(target, `Issue #${s.number} ${s.title} ${s.url} `).catch((e) => notify({ title: L("Not sent", "Не отправлено"), body: String(e.message ?? e), level: "error" }));
+    await pasteInto(target, `Issue #${s.number} ${s.title} ${s.url} `, null, cx).catch((e) => notify({ title: L("Not sent", "Не отправлено"), body: String(e.message ?? e), level: "error" }));
   }
 
   // ── drawing ──
@@ -278,7 +278,7 @@ export class Issues {
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(s.title).child(s.title))
           .child(div().id(`issue-at-${s.number}`).flex_none().px(4).text_color(t.dim).hover((h) => h.text_color(t.foreground))
             .tooltip(L("Paste into the agent", "Вставить агенту"))
-            .on_click((_e, cx) => { cx.stop_propagation(); this.toAgent(s); }).child("@")))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.toAgent(s, cx); }).child("@")))
         .when(Boolean(s.labels?.length || assignee), (e) => e.child(h_flex().pl(15).gap(4).items_center().min_w(0).overflow_hidden()
           .children((s.labels ?? []).slice(0, 4).map((l) => this.label(t, l, `r${i}`)))
           .child(div().flex_1())
@@ -320,8 +320,8 @@ export class Issues {
               this.arming = null; this.act(["issue", "close", String(s.number)], cx);
             }, t.blocked)
             : action("issue-reopen", L("Reopen", "Открыть снова"), (_e, cx) => this.act(["issue", "reopen", String(s.number)], cx), t.done))
-          .child(action("issue-agent", L("@ to agent", "@ агенту"), () => this.toAgent(s)))
-          .child(action("issue-web", "GitHub ↗", () => this.open(s.url)))),
+          .child(action("issue-agent", L("@ to agent", "@ агенту"), (_e, cx) => this.toAgent(s, cx)))
+          .child(action("issue-web", "GitHub ↗", (_e, cx) => this.open(s.url, cx)))),
     ];
     // Labels toggle in place: one click adds or removes.
     if (this.labels.length) rows.push(h_flex().flex_none().px(8).pb(8).gap(4).flex_wrap()

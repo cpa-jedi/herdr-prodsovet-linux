@@ -106,13 +106,13 @@ export class GitHub {
     });
   }
 
-  open(url) { if (url) openExternal(url).catch((e) => notify({ title: L("Not opened", "Не открылось"), body: String(e.message ?? e), level: "error" })); }
+  open(url, cx) { if (url) openExternal(url, cx).catch((e) => notify({ title: L("Not opened", "Не открылось"), body: String(e.message ?? e), level: "error" })); }
 
   // Paste "PR #12 title <url>" into the space's agent, as the editor's "@ to agent" does.
-  async toAgent(text) {
+  async toAgent(text, cx) {
     const target = (shared("files.agents") ?? {})[location().space];
     if (!target) return notify({ title: L("No agent", "Нет агента"), body: L("Click the agent terminal once and try again", "Кликни в терминал агента один раз и попробуй снова"), level: "warning" });
-    await pasteInto(target, text + " ").catch((e) => notify({ title: L("Not sent", "Не отправлено"), body: String(e.message ?? e), level: "error" }));
+    await pasteInto(target, text + " ", null, cx).catch((e) => notify({ title: L("Not sent", "Не отправлено"), body: String(e.message ?? e), level: "error" }));
   }
 
   mark(t, state) {
@@ -137,7 +137,7 @@ export class GitHub {
     const state = checks(p.statusCheckRollup);
     const review = p.reviewDecision === "APPROVED" ? [L("approved", "одобрен"), t.done] : p.reviewDecision === "CHANGES_REQUESTED" ? [L("changes", "правки"), t.blocked] : null;
     return h_flex().id(`gh-pr-${i}-${p.number}`).min_h(metric("files.row")).py(3).flex_none().px(8).gap(8).items_center().rounded(radius(6)).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).on_click(() => this.open(p.url))
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(p.url, cx))
       .child(this.mark(t, state))
       .child(div().flex_none().font_family(appearance().fonts.mono).text_size(fontSize("files.meta")).text_color(t.dim).child(`#${p.number}`))
       .child(div().flex_1().min_w(0).truncate().text_color(p.isDraft ? t.muted : t.foreground).tooltip(p.title).child(p.title))
@@ -145,7 +145,7 @@ export class GitHub {
       .when(p.isDraft, (e) => e.child(div().flex_none().text_size(fontSize("files.badge")).text_color(t.dim).child(L("draft", "черновик"))))
       .child(div().id(`gh-at-${i}-${p.number}`).flex_none().px(4).text_color(t.dim).hover((s) => s.text_color(t.foreground))
         .tooltip(L("Paste into the agent", "Вставить агенту"))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.toAgent(`PR #${p.number} ${p.title} ${p.url}`); }).child("@"));
+        .on_click((_e, cx) => { cx.stop_propagation(); this.toAgent(`PR #${p.number} ${p.title} ${p.url}`, cx); }).child("@"));
   }
 
   render(cx) {
@@ -175,14 +175,14 @@ export class GitHub {
       rows.push(...this.section(t, "others", L("OPEN PRS", "ОТКРЫТЫЕ PR"), d.others.length, d.others.map((p) => this.pr(t, p, "o"))));
       rows.push(...this.section(t, "runs", L("WORKFLOWS", "СБОРКИ"), d.runs.length, d.runs.map((r, i) =>
         h_flex().id(`gh-run-${i}`).h(metric("files.row")).flex_none().px(8).gap(8).items_center().rounded(radius(6)).cursor_pointer()
-          .hover((s) => s.bg(t.hover)).on_click(() => this.open(r.url))
+          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(r.url, cx))
           .child(this.mark(t, runState(r)))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(r.displayTitle || r.workflowName || "").child(r.workflowName || r.displayTitle || L("workflow", "сборка")))
           .child(div().flex_none().max_w(110).truncate().font_family(appearance().fonts.mono).text_size(fontSize("files.meta")).text_color(t.dim).child(r.headBranch))
           .child(div().flex_none().text_size(fontSize("files.meta")).text_color(t.dim).child(ago(r.createdAt))))));
       rows.push(...this.section(t, "issues", L("ISSUES", "ЗАДАЧИ"), d.issues.length, d.issues.map((s, i) =>
         h_flex().id(`gh-issue-${i}`).h(metric("files.row")).flex_none().px(8).gap(8).items_center().rounded(radius(6)).cursor_pointer()
-          .hover((h) => h.bg(t.hover)).on_click(() => this.open(s.url))
+          .hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.open(s.url, cx))
           .child(div().flex_none().font_family(appearance().fonts.mono).text_size(fontSize("files.meta")).text_color(t.dim).child(`#${s.number}`))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(s.title).child(s.title))
           .child(div().flex_none().text_size(fontSize("files.meta")).text_color(t.dim).child(ago(s.updatedAt))))));
@@ -199,7 +199,7 @@ export class GitHub {
         .child(div().flex_1().min_w(0).truncate().px(6).text_size(fontSize("files.meta")).text_color(t.dim).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(d?.repo?.nameWithOwner ?? ""))
         .when(this.loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
         .child(button("gh-refresh", "refresh", "↻", (_e, cx) => this.refresh(cx)))
-        .when(Boolean(d?.repo?.url), (el) => el.child(button("gh-web", "reveal", "↗", () => this.open(d.repo.url)))))
+        .when(Boolean(d?.repo?.url), (el) => el.child(button("gh-web", "reveal", "↗", (_e, cx) => this.open(d.repo.url, cx)))))
       .child(v_flex().id("gh-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
         .when(Boolean(message), (el) => el.child(div().p(8).text_size(fontSize("files.hint")).text_color(this.error ? t.blocked : t.dim).child(message)))
         .children(rows));

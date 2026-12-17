@@ -4,7 +4,7 @@ import { appearance, fontSize, metric, radius, L, style } from "./appearance.js"
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { props, theme, closeOverlay, shared, notify, run, exec } from "herdr";
-import { basename, parent, browse, openFile, showDialog, operation, localOperation, clipboard, paste, copyPath, reveal, revealLabel, trashLabel, onWindows, safeTheme } from "./filesystem.js";
+import { basename, parent, browse, openFile, showDialog, operation, localOperation, clipboard, paste, copyPath, reveal, revealLabel, trashLabel, onWindows, onLinux, safeTheme } from "./filesystem.js";
 
 const labels = () => ({ "create-file": L("New file", "Новый файл"), "create-folder": L("New folder", "Новая папка"), rename: L("Rename", "Переименовать"), duplicate: L("Duplicate", "Дублировать"), trash: onWindows() ? L("Delete to Recycle Bin", "Отправить в корзину") : L("Move to Trash", "Отправить в корзину"), paste: L("Paste", "Вставить"), goto: L("Go to folder", "Перейти в папку") });
 const report = error => notify({ title: L("Failed", "Не выполнено"), body: String(error.message ?? error), level: "error" });
@@ -25,7 +25,7 @@ export class FileMenu extends View {
   }
   choose(action, cx) {
     if (["copy-path", "reveal"].includes(action)) {
-      cx.spawn(async () => { try { await (action === "reveal" ? reveal(this.target.path) : copyPath(this.target.path)); } catch (e) { report(e); } closeOverlay(props().overlay); });
+      cx.spawn(async (spawnCx) => { try { await (action === "reveal" ? reveal(this.target.path) : copyPath(this.target.path, spawnCx)); } catch (e) { report(e); } closeOverlay(props().overlay); });
       return;
     }
     closeOverlay(props().overlay);
@@ -99,7 +99,7 @@ export class FileDialog extends View {
       .child(div().text_size(fontSize("fileDialog.title")).font_weight(appearance().weights.semibold).child(labels()[target.action]))
       .child(div().truncate().tooltip(target.path).text_size(fontSize("fileDialog.hint")).text_color(t.dim).child(target.path))
       .when(this.needsInput(), el => el.child(Input.new(this.input).h(metric("fileDialog.input")).px(10).rounded(radius(7)).border_1().border_color(t.input).bg(t.background)))
-      .when(target.action === "trash", el => el.child(div().text_color(t.muted).child(onWindows() ? L("The file or folder will be moved to the Recycle Bin.", "Файл или папка будут перемещены в корзину Windows.") : L("The file or folder will be moved to the macOS Trash.", "Файл или папка будут перемещены в корзину macOS."))))
+      .when(target.action === "trash", el => el.child(div().text_color(t.muted).child(onWindows() ? L("The file or folder will be moved to the Recycle Bin.", "Файл или папка будут перемещены в корзину Windows.") : onLinux() ? L("The file or folder will be moved to the Trash.", "Файл или папка будут перемещены в корзину.") : L("The file or folder will be moved to the macOS Trash.", "Файл или папка будут перемещены в корзину macOS."))))
       .when(target.action === "paste", el => el.child(div().text_size(fontSize("fileDialog.hint")).text_color(t.dim).child(L("You can change the name. Existing files are never overwritten.", "Можно изменить имя. Существующие файлы не перезаписываются."))))
       .when(target.action === "duplicate", el => el.child(div().text_color(t.muted).child(L("The copy appears next to the original under a free name.", "Копия появится рядом с оригиналом под свободным именем."))))
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().text_size(fontSize("fileDialog.hint")).text_color(t.ansi1).child(this.error ?? ""))

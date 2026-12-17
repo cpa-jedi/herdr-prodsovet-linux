@@ -3,9 +3,11 @@ import { spaces, panes, focused, home, shared, setShared, exec, appHome, run, op
 import { L, style } from "./appearance.js";
 
 // ── Platform ──
-// macOS keeps its own programs (pbcopy, open, trash). On Windows and Linux the
-// same actions go through mods/my-files/system.py and file-ops.py. Commands on
-// another machine (`on`) are Unix commands, as before.
+// macOS keeps its own programs (pbcopy, open, trash). On Windows the same
+// actions go through mods/my-files/system.py and file-ops.py. On Linux
+// clipboard and https:// links use Herdr's built-in API (when a view context
+// is passed), while file ops, Trash, reveal and local/app open use file-ops.py
+// and system.py. Commands on another machine (`on`) are Unix commands, as before.
 export const onWindows = (on = null) => !on && window()?.platform === "windows";
 export const onMac = (on = null) => !on && window()?.platform === "macos";
 export const onLinux = (on = null) => !on && window()?.platform === "linux";
@@ -84,12 +86,86 @@ async function system(request) {
   return value;
 }
 // Clipboard text. `delay` (seconds) writes it later without holding a timer.
-export async function copyText(text, delay = 0) {
+const CLIPBOARD_RESTORE_KEY = "clipboard.restore";
+const CLIPBOARD_RESTORE_MS = 700;
+const CLIPBOARD_RESTORE_MAX_AGE_MS = 5000;
+let localPasteId = null;
+let handledRestoreId = null;
+
+function hasBlock(node, pred) {
+  if (!node || typeof node !== "object") return false;
+  if (pred(node)) return true;
+  return Array.isArray(node.children) && node.children.some(c => hasBlock(c, pred));
+}
+
+export function hasPersistentRestoreHost(tree) {
+  return hasBlock(tree, n => n?.content?.mod === "prodsovet" && n?.content?.props?.role === "status")
+    || hasBlock(tree, n => n?.content?.mod === "my-files");
+}
+
+function scheduleClipboardRestore(expected, restore, ready, cx, persistent) {
+  if (!restore || restore === expected) return;
+  if (persistent) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setShared(CLIPBOARD_RESTORE_KEY, { id, expected, restore, at: Date.now() + CLIPBOARD_RESTORE_MS });
+    return;
+  }
+  if (!ready && cx?.timer?.after) {
+    // Non-popup views stay alive across the delay; restore directly only if
+    // nothing else replaced our pasted text in the clipboard.
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    localPasteId = id;
+    cx.timer.after(CLIPBOARD_RESTORE_MS, (timerCx) => {
+      if (localPasteId !== id) return;
+      localPasteId = null;
+      if (timerCx.read_from_clipboard?.() === expected) timerCx.write_to_clipboard(restore);
+    });
+    return;
+  }
+  // Popup opened in a layout with no persistent mod view: its own timer dies on
+  // close, so fall back to system.py's detached delayed write if available.
+  system({ action: "clipboard-set", text: restore, delay: CLIPBOARD_RESTORE_MS / 1000 }).catch(() => {});
+}
+
+export function processClipboardRestore(cx) {
+  const req = shared(CLIPBOARD_RESTORE_KEY);
+  if (!req || !req.id || req.id === handledRestoreId) return;
+  handledRestoreId = req.id;
+  const age = Date.now() - (req.at ?? 0);
+  if (age > CLIPBOARD_RESTORE_MAX_AGE_MS) {
+    cx?.timer?.after?.(0, () => {
+      if (shared(CLIPBOARD_RESTORE_KEY)?.id === req.id) setShared(CLIPBOARD_RESTORE_KEY, null);
+    });
+    return;
+  }
+  if (!cx?.timer?.after) return;
+  const delay = Math.max(0, (req.at ?? 0) - Date.now());
+  cx.timer.after(delay, (timerCx) => {
+    const cur = shared(CLIPBOARD_RESTORE_KEY);
+    if (!cur || cur.id !== req.id) return;
+    setShared(CLIPBOARD_RESTORE_KEY, null);
+    if (timerCx.read_from_clipboard?.() === req.expected) {
+      timerCx.write_to_clipboard(req.restore);
+    }
+  });
+}
+
+export async function copyText(text, delay = 0, cx = null) {
+  if (onLinux() && cx?.write_to_clipboard) {
+    const value = String(text);
+    if (delay) {
+      cx.timer?.after(Math.round(Number(delay) * 1000), (timerCx) => { timerCx.write_to_clipboard(value); });
+      return;
+    }
+    cx.write_to_clipboard(value);
+    return;
+  }
   if (viaSystem()) return void await system({ action: "clipboard-set", text, delay });
   const r = await exec("sh", ["-c", `${delay ? `sleep ${Number(delay)}; ` : ""}printf %s "$1" | pbcopy`, "copy", text]);
   if (r.code) throw new Error(r.stderr);
 }
-export async function readClipboard() {
+export async function readClipboard(cx = null) {
+  if (onLinux() && cx?.read_from_clipboard) return cx.read_from_clipboard() ?? null;
   if (viaSystem()) return (await system({ action: "clipboard-get" }).catch(() => null))?.text ?? null;
   const r = await exec("pbpaste", []).catch(() => null);
   return r?.code === 0 ? r.stdout : null;
@@ -98,16 +174,30 @@ export async function readClipboard() {
 // `ready` runs once the clipboard holds the text (a popup closes itself there):
 // everything after it starts its programs at once, so a closed mod copy, which
 // cancels what it still awaits, cannot stop the paste or the restore.
-export async function pasteInto(terminal, text, ready) {
-  const old = await readClipboard();
-  await copyText(text);
+export async function pasteInto(terminal, text, ready, cx = null, options = {}) {
+  if (onLinux() && cx?.read_from_clipboard && cx?.write_to_clipboard) {
+    const old = cx.read_from_clipboard();
+    const value = String(text);
+    cx.write_to_clipboard(value);
+    ready?.();
+    run("pane.focus", { terminal });
+    run("terminal.paste");
+    scheduleClipboardRestore(value, old, ready, cx, Boolean(options?.persistent));
+    return;
+  }
+  const old = await readClipboard(cx);
+  await copyText(text, 0, cx);
   ready?.();
   run("pane.focus", { terminal });
   run("terminal.paste");
-  if (old) copyText(old, 0.7).catch(() => {});
+  if (old) copyText(old, 0.7, cx).catch(() => {});
 }
 // A local file in its default app, or a web/app link (https:, vscode:, obsidian:).
-export async function openExternal(target) {
+export async function openExternal(target, cx = null) {
+  if (onLinux() && cx?.open_url && /^https?:\/\//i.test(target ?? "")) {
+    cx.open_url(target);
+    return;
+  }
   if (viaSystem()) return void await system({ action: "open", target });
   const r = await exec("open", [target]);
   if (r.code) throw new Error(r.stderr);
@@ -254,7 +344,7 @@ export async function paste(target, name) {
   if (source.cut) setShared("files.clipboard", null);
   return result;
 }
-export const copyPath = path => copyText(path);
+export const copyPath = (path, cx = null) => copyText(path, 0, cx);
 export async function reveal(path) {
   if (viaSystem()) return void await system({ action: "reveal", path });
   const r = await exec("open", ["-R", path]);
