@@ -1290,5 +1290,91 @@ try {
    }
  });
 
+ await test('file-tab and non-agent tabs keep highlight in the current space and never jump to the first project',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedFocus=focusNow;
+   const savedView=state.get('projects.view.v1'),savedLayout=state.get('layout'),savedFilesAgents=state.get('files.agents');
+   const dirA=path.join(temp,'hl-a'),dirB=path.join(temp,'hl-b'),dirC=path.join(temp,'hl-c');
+   fs.mkdirSync(dirA);fs.mkdirSync(dirB);fs.mkdirSync(dirC);
+   const claude={agent:true,key:'claude',name:'Claude Code'};
+   const zsh={shell:true,key:'zsh',name:'zsh'};
+   const isCurrent=row=>row?.attrs?.bg==='#7777771a';
+   try {
+     state.set('layout','PA-Advanced');
+     state.delete('files.agents');
+     pr={role:'projects'};
+     sp=[
+       {id:'spA',name:'projA',machine:null,folder:dirA,active:false,tabs:[{id:'tA1',name:'Claude',active:true}]},
+       {id:'spB',name:'projB',machine:null,folder:dirB,active:true,tabs:[{id:'tB1',name:'Claude 1',active:false},{id:'tB2',name:'Claude 2',active:false},{id:'tBFile',name:'README.md',active:true},{id:'tBShell',name:'zsh',active:false}]},
+       {id:'spC',name:'projC',machine:null,folder:dirC,active:false,tabs:[{id:'tCFile',name:'NOTES.md',active:true}]},
+     ];
+     ps=[
+       {pane:'pA1',tab:'tA1',terminal:'agA1',cwd:dirA,focused:true,program:claude,status:'idle',title:'Site dev'},
+       {pane:'pB1',tab:'tB1',terminal:'agB1',cwd:dirB,focused:false,program:claude,status:'idle',title:'First B'},
+       {pane:'pB2',tab:'tB2',terminal:'agB2',cwd:dirB,focused:false,program:claude,status:'idle',title:'VPN session'},
+       {pane:'pBFile',tab:'tBFile',mod:'file-tab',focused:true},
+       {pane:'pBShell',tab:'tBShell',terminal:'shB',cwd:dirB,focused:false,program:zsh,status:null,title:'zsh'},
+       {pane:'pCFile',tab:'tCFile',mod:'file-tab',focused:true},
+     ];
+     ts=[
+       {address:'agA1',state:'live',cwd:dirA,program:claude},
+       {address:'agB1',state:'live',cwd:dirB,program:claude},
+       {address:'agB2',state:'live',cwd:dirB,program:claude},
+       {address:'shB',state:'live',cwd:dirB,program:zsh},
+     ];
+     ag=[
+       {address:'agA1',pane:'pA1',space:'spA',space_name:'projA',tab:'tA1',status:'idle',program:claude,focused:true,pinned:false},
+       {address:'agB1',pane:'pB1',space:'spB',space_name:'projB',tab:'tB1',status:'idle',program:claude,focused:false,pinned:false},
+       {address:'agB2',pane:'pB2',space:'spB',space_name:'projB',tab:'tB2',status:'idle',program:claude,focused:false,pinned:false},
+     ];
+     const checkBoth=(expectedId)=>{
+       for (const view of ['projects','sessions']){
+         state.set('projects.view.v1',view);
+         const rendered=owner.render(cx);
+         for (const id of ['ag-agA1','ag-agB1','ag-agB2']){
+           assert.equal(isCurrent(byId(rendered,id)),id===expectedId,`${view}: expected ${expectedId}, got ${id}=${isCurrent(byId(rendered,id))}`);
+         }
+       }
+     };
+
+     // 1) Focusing agB2 in project B highlights agB2 and remembers it as spB's last agent
+     focusNow=()=>({space:'spB',tab:'tB2',pane:'pB2',terminal:'agB2',shown:null,agent:'agB2'});
+     checkBoth('ag-agB2');
+
+     // 2) Switching to file-tab in spB (even when focused().agent falls back to agA1 in project A) keeps agB2 highlighted
+     focusNow=()=>({space:'spB',tab:'tBFile',pane:'pBFile',terminal:null,shown:null,agent:'agA1'});
+     checkBoth('ag-agB2');
+
+     // 3) Switching to a plain shell terminal in spB also keeps agB2 highlighted, never agA1
+     focusNow=()=>({space:'spB',tab:'tBShell',pane:'pBShell',terminal:'shB',shown:null,agent:'agA1'});
+     checkBoth('ag-agB2');
+
+     // 4) Fresh instance starting directly on file-tab in spB picks spB's own agent, never project A's agA1
+     const fresh=new mod.namespace.Agents();fresh.init({},cx);await flush();
+     focusNow=()=>({space:'spB',tab:'tBFile',pane:'pBFile',terminal:null,shown:null,agent:'agA1'});
+     for (const view of ['projects','sessions']){
+       state.set('projects.view.v1',view);
+       const rendered=fresh.render(cx);
+       assert.equal(isCurrent(byId(rendered,'ag-agA1')),false);
+       assert.equal(isCurrent(byId(rendered,'ag-agB1')),true);
+     }
+
+     // 5) Space with no agents at all (file-tab / empty pane / null focus) highlights nothing
+     sp[1].active=false;sp[2].active=true;
+     for (const f of [
+       {space:'spC',tab:'tCFile',pane:'pCFile',terminal:null,shown:null,agent:'agA1'},
+       {space:'spC',tab:'tCFile',pane:null,terminal:null,shown:null,agent:'agA1'},
+       null,
+     ]){
+       focusNow=()=>f;
+       checkBoth(null);
+     }
+   } finally {
+     state.set('layout',savedLayout);
+     state.set('projects.view.v1',savedView??'projects');
+     if(savedFilesAgents===undefined)state.delete('files.agents');else state.set('files.agents',savedFilesAgents);
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;focusNow=savedFocus;calls.length=0;
+   }
+ });
+
  console.log(`${n} project tree tests passed`);
 } finally {fs.rmSync(temp,{recursive:true,force:true});}

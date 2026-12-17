@@ -123,6 +123,7 @@ export class Agents {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    this.lastAgentBySpace = new Map();
     this.needsTip = new NeedsYouTooltip();
     this.permActions = new PermissionActions();
     this.configCx = cx;
@@ -349,6 +350,56 @@ export class Agents {
     return div().size(7).mx(3).flex_none().rounded(radius(4)).bg(a.status === "done" ? color : alpha(t.dim, "00"));
   }
 
+  // Resolves the currently active agent/sub-agent address without falling back
+  // to focused().agent when a non-agent pane (file-tab, shell, another mod)
+  // has focus, since Herdr sets focused().agent to the first navigation item.
+  resolveActiveSession(list, all, allPanes, now_focus, collapsed) {
+    if (!now_focus) return null;
+    this.lastAgentBySpace ??= new Map();
+    const paneByTerminal = new Map(allPanes.filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    const entries = [];
+    for (const a of list) {
+      entries.push({ address: a.address, parentAddress: a.address, space: a.space, tab: a.tab, pane: a.pane ?? null, focused: Boolean(a.focused), isSub: false });
+      if (collapsed) continue;
+      for (const s of this.tree(all, a.address)) {
+        const subPane = paneByTerminal.get(s.t.address);
+        entries.push({ address: s.t.address, parentAddress: a.address, space: a.space, tab: subPane?.tab ?? a.tab, pane: subPane?.pane ?? null, focused: Boolean(subPane?.focused), isSub: true });
+      }
+    }
+    const visibleTarget = (entry) => {
+      if (!entry) return null;
+      if (entry.isSub && (collapsed || this.folded.has(entry.parentAddress))) return entry.parentAddress;
+      return entry.address;
+    };
+    const direct = (now_focus.shown && entries.find((e) => e.address === now_focus.shown))
+      || (now_focus.terminal && entries.find((e) => e.address === now_focus.terminal))
+      || (now_focus.pane && entries.find((e) => e.pane === now_focus.pane))
+      || (!now_focus.pane && !now_focus.terminal && !now_focus.shown && now_focus.agent
+        && entries.find((e) => e.address === now_focus.agent && (!now_focus.space || e.space === now_focus.space)))
+      || null;
+    if (direct) {
+      if (direct.space) this.lastAgentBySpace.set(direct.space, direct.address);
+      return visibleTarget(direct);
+    }
+    if (!this.projects) return null;
+    const spaceId = now_focus.space || null;
+    if (!spaceId) return null;
+    const spaceEntries = entries.filter((e) => e.space === spaceId);
+    if (!spaceEntries.length) return null;
+    const lastAddr = this.lastAgentBySpace.get(spaceId);
+    const sharedAddr = (shared("files.agents") ?? {})[spaceId];
+    const pickFrom = (pool) => (lastAddr && pool.find((e) => e.address === lastAddr))
+      || (sharedAddr && pool.find((e) => e.address === sharedAddr))
+      || pool.find((e) => e.focused && !e.isSub)
+      || pool.find((e) => !e.isSub)
+      || pool[0];
+    if (now_focus.tab) {
+      const tabEntries = spaceEntries.filter((e) => e.tab === now_focus.tab);
+      if (tabEntries.length) return visibleTarget(pickFrom(tabEntries));
+    }
+    return visibleTarget(pickFrom(spaceEntries));
+  }
+
   render(cx) {
     const t = safeTheme(theme());
     if (props()?.sortMenu) return this.sortMenu(t);
@@ -357,6 +408,7 @@ export class Agents {
     const collapsed = narrow();
     const sort = sortOf();
     const all = terminals();
+    const allPanes = panes();
     let list = agents();
     // Core may lose the report while the agent and its child terminals stay live.
     // Keep that pane in the workshop; a missing report is an unknown status.
@@ -364,7 +416,7 @@ export class Agents {
     const live = new Map(all.filter(t => t.state === "live").map(t => [t.address, t]));
     const parents = new Set([...live.values()].filter(t => t.parent).map(t => t.parent));
     const locations = new Map(spaces().flatMap(s => s.tabs.map(tab => [tab.id, { s, tab }])));
-    for (const p of panes()) {
+    for (const p of allPanes) {
       const terminal = live.get(p.terminal);
       const location = locations.get(p.tab);
       if (!terminal || !location || listed.has(p.terminal)) continue;
@@ -397,7 +449,6 @@ export class Agents {
       if (!stillBlocked) this.needsTip.clear();
     }
     this.migratePins(all);
-    const shown = focused()?.agent;
     const now_focus = focused();
     const now = Date.now();
     this.track(list, now);
@@ -405,6 +456,7 @@ export class Agents {
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
     list = list.filter((a) => (!this.projects && a.pinned) || !nested.has(a.address));
+    const shown = this.resolveActiveSession(list, all, allPanes, now_focus, collapsed);
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = !this.projects && sort.id === "priority";
@@ -457,7 +509,7 @@ export class Agents {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
+    const leads = leadPanes(allPanes);
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const fallback = (a) => {
       const live = clean(codexName(a.title));
@@ -506,7 +558,7 @@ export class Agents {
       }
       const when = this.since(a);
       // PA-Advanced: only the session that really has the window's focus is current.
-      const on = this.projects ? Boolean(now_focus && (a.pane === now_focus.pane || a.address === now_focus.terminal || a.address === now_focus.agent)) : a.focused;
+      const on = this.projects ? a.address === shown : a.focused;
       const idle = a.status === "idle" && !on;
       const isPinned = a.pinned;
       const pin = div()
@@ -543,7 +595,7 @@ export class Agents {
         .items_center()
         .gap(8)
         .rounded(radius(8))
-        .when(a.focused && !agency(), (el) => el.bg(t.selected).when(style("selectionBar"), (e) => e.border_l(2).border_color(own).pl(4)))
+        .when(on && !agency(), (el) => el.bg(t.selected).when(style("selectionBar"), (e) => e.border_l(2).border_color(own).pl(4)))
         .when(on && agency(), (el) => (this.rail ? onRail : current)(el, t))
         .when(agency(), (el) => el.relative())
         .cursor_pointer()

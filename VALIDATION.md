@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Active project/session highlight on file-tab and non-agent tabs (2026-12-17)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 109 Python unit tests (103 passed, 6 skipped Windows/macOS-only), and all 19 Node suites passed (`58` project-tree tests in `tests/test_projects.mjs`, including `file-tab and non-agent tabs keep highlight in the current space and never jump to the first project` covering `PROJECTS` and `SESSIONS`, `file-tab`, plain shell terminal, fresh startup on `file-tab`, empty agentless spaces, and `null` focus).
+- `herdr-app check` passed on `mods/prodsovet` (and `ARCHIVE` in `mods/prodsovet/archive.js` verified to use no active-session highlight).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: interactive tab switching in the running Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Linux / Wayland built-in clipboard, `open_url`, and desktop fixes (2026-12-17)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
