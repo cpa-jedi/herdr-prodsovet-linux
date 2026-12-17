@@ -22,9 +22,8 @@ beside the terminal. The interface is in English, with Russian one click away.
 ## Install
 
 You need macOS, Windows or Linux, Herdr (opened at least once), Git, `python3` and `rg`
-(`brew install ripgrep`). The GitHub and Issues panels also use `gh`. On Linux also a
-clipboard program (`xclip` or `xsel` on X11, `wl-clipboard` on Wayland), `gio` and
-`xdg-open`. Give this to your agent:
+(`brew install ripgrep`). The GitHub and Issues panels also use `gh`. On Linux also
+`gio` and `xdg-open` (clipboard and `https://` links use Herdr's built-in API). Give this to your agent:
 
 ```text
 Install the Herdr layout PA-Advanced from https://github.com/cpa-jedi/herdr-prodsovet-linux
@@ -72,7 +71,7 @@ Linux (on Debian, Ubuntu and Mint; other systems
 need the same programs from their own packages):
 
 ```sh
-sudo apt install git ripgrep xclip   # wl-clipboard instead of xclip on Wayland
+sudo apt install git ripgrep
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
 git checkout v0.7.0-linux.4                  # the release tag
@@ -81,8 +80,10 @@ herdr-app do layout.switch --name PA-Advanced
 ```
 
 `gio` (package `libglib2.0-bin`) and `xdg-open` (`xdg-utils`) come with most desktops;
-the installer names anything missing. The Linux port was tested on Linux Mint 22.3 with
-Cinnamon on X11, Herdr App 0.1.20 and Core 0.1.23; Wayland, GNOME and KDE were not run.
+the installer names anything missing. Clipboard and `https://` links use Herdr's built-in
+API (no `xclip`/`xsel`/`wl-clipboard` required; without them, in a custom layout with neither
+`prodsovet` status nor `my-files`, restoring the prior clipboard after popup paste is skipped).
+The Linux port was tested on Linux Mint 22.3 with Cinnamon on X11, Herdr App 0.1.20 and Core 0.1.23; GNOME and KDE were not run.
 
 </details>
 

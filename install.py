@@ -391,14 +391,12 @@ def dependencies(home):
     else:
         missing = [x for x in ('python3', 'herdr-app', 'hc', 'rg') if not shutil.which(x)]
         if LINUX:
-            # Clipboard, Trash and "open" go through the desktop's own programs
-            # (mods/my-files/system.py and file-ops.py).
-            if not any(shutil.which(x) for x in ('xclip', 'xsel', 'wl-copy')):
-                missing.append('xclip, xsel or wl-clipboard (sudo apt install xclip)')
+            # Trash and "open" go through the desktop's own programs
+            # (mods/my-files/system.py and file-ops.py); clipboard uses Herdr's built-in API.
             if not any(shutil.which(x) for x in ('gio', 'trash-put', 'kioclient', 'kioclient5')):
                 missing.append('gio or trash-cli (sudo apt install libglib2.0-bin)')
-            if not shutil.which('xdg-open'):
-                missing.append('xdg-open (sudo apt install xdg-utils)')
+            if not shutil.which('xdg-open') and not shutil.which('gio'):
+                missing.append('xdg-open or gio (sudo apt install xdg-utils libglib2.0-bin)')
         elif platform.system() != 'Darwin':
             missing.append('macOS, Windows or Linux (this release supports these three)')
         elif not Path('/usr/bin/trash').is_file():

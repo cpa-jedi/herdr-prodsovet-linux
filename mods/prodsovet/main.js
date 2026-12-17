@@ -21,7 +21,7 @@ import { GitHub } from "./github.js";
 import { mini, word, artFrame, artPath, ART_FRAMES, ART_KINDS } from "./creatures.js";
 import { agency, accentOf, railFrames, glitchy, icon, settled, watchBackground } from "./agency.js";
 
-import { workspace, newTerminal, tilde, thisComputer, safeTheme, contrastText } from "./filesystem.js";
+import { workspace, newTerminal, tilde, thisComputer, safeTheme, contrastText, processClipboardRestore } from "./filesystem.js";
 import Tabs from "./file-tabs.js";
 import NewMenu from "./file-new-menu.js";
 import TabMenu from "./file-tab-menu.js";
@@ -311,6 +311,7 @@ export default class ProdSovet extends View {
     // The layout's toast gets {title, body, level, overlay} without a role.
     const pr = props() ?? {};
     const role = pr.role ?? (pr.pane ? "pane" : pr.overlay && "title" in pr ? "toast" : "brand");
+    this.role = role;
     this.impl = new (ROLES[role] ?? Brand)();
     this.impl.init?.(p, cx);
     if (role === "status") {
@@ -331,6 +332,7 @@ export default class ProdSovet extends View {
     }
   }
   render(cx) {
+    if (this.role === "status") processClipboardRestore(cx);
     const f = focused();
     if (f?.terminal && f?.space) {
       const agents = shared("files.agents") ?? {};

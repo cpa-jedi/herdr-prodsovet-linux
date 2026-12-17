@@ -5,7 +5,7 @@ import { appearance, fontSize, metric, radius, style, labelFont, L } from "./app
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, props, exec, watchFolder, theme, window, nextCommand, notify, run, shared, settings } from "herdr";
-import { location, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, shortcut, fileGlyph, fileKind, kindColor, alpha, safeTheme } from "./filesystem.js";
+import { location, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, processClipboardRestore, shortcut, fileGlyph, fileKind, kindColor, alpha, safeTheme } from "./filesystem.js";
 import { FileMenu, FileDialog } from "./dialogs.js";
 const PER_FOLDER = 500, TOTAL = 5000;
 async function directory(path, on) {
@@ -85,7 +85,7 @@ export default class Files extends View {
     const term = (shared("files.agents") ?? {})[s?.id] || panes().find(p => tabs.has(p.tab) && p.terminal)?.terminal;
     if (!term) return notify({ title: L("No terminal", "Нет терминала"), body: L("Open a terminal in this space", "Откройте терминал в этом пространстве"), level: "warning" });
     const abs = join(this.root, path), text = (/\s/.test(abs) ? `"${abs}"` : `@${abs}`) + " ";
-    await pasteInto(term, text);
+    await pasteInto(term, text, null, cx);
   }
   key(e, cx) {
     const k = e.keystroke;
@@ -195,6 +195,7 @@ export default class Files extends View {
   }
   render(cx) {
     if (this.impl) return this.impl.render(cx);
+    processClipboardRestore(cx);
     if (this.where() !== this.context?.key || this.revision !== shared("files.revision")) { this.revision = shared("files.revision"); this.refresh(cx); }
     const t = safeTheme(theme()), rows = this.collect();
     this.flat = this.query ? rows.filter(r => r.path.toLowerCase().includes(this.query)) : rows;

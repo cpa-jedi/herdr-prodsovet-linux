@@ -8,7 +8,7 @@ import { appearance, fontSize, metric, radius, L, style, labelFont } from "./app
 // Ctrl+Up: search the parent folder, Esc: close.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, hc, run, theme, settings, props, closeOverlay, notify, shared } from "herdr";
+import { spaces, panes, focused, exec, hc, run, theme, settings, props, closeOverlay, notify, shared, layout } from "herdr";
 
 const MODES = [
   { id: "files", get label() { return L("Files", "Файлы"); }, get hint() { return L("file name, in parts too: pa news 11", "имя файла, можно частями: pa news 11"); } },
@@ -17,7 +17,7 @@ const MODES = [
 ];
 const MAX_ROWS = 200, TERM_LINES = 3000;
 
-import { openFile, location, fileGlyph, fileKind, kindColor, join, parent, samePath, isWindowsPath, tilde, onWindows, onMac, openExternal, pasteInto, shortcut, alpha, safeTheme } from "./filesystem.js";
+import { openFile, location, fileGlyph, fileKind, kindColor, join, parent, samePath, isWindowsPath, tilde, onWindows, onMac, openExternal, pasteInto, hasPersistentRestoreHost, shortcut, alpha, safeTheme } from "./filesystem.js";
 // ripgrep prints "\" on Windows; the lists and labels here use "/" relative paths.
 const RG_SEP = () => onWindows() ? ["--path-separator", "/"] : [];
 
@@ -185,12 +185,12 @@ export default class Find extends View {
       // Closing this popup ends its mod copy and cancels what it still awaits
       // (on Windows the clipboard helper takes ~0.3 s), so close only when the
       // clipboard is ready; pasteInto starts the rest at once.
-      await pasteInto(term, text, () => this.close()).catch((e) => { this.close(); notify({ title: L("Not sent", "Не отправлено"), body: String(e.message ?? e), level: "error" }); });
+      await pasteInto(term, text, () => this.close(), cx, { persistent: hasPersistentRestoreHost(layout()) }).catch((e) => { this.close(); notify({ title: L("Not sent", "Не отправлено"), body: String(e.message ?? e), level: "error" }); });
       return;
     }
     if (how === "app") {
       if (this.on) return notify({ title: L("File on another machine", "Файл на другой машине"), body: L("Only local files open in an app", "Открыть в приложении можно только локальные файлы"), level: "warning" });
-      await openExternal(abs).catch((e) => notify({ title: L("Not opened", "Не открылось"), body: String(e.message ?? e), level: "error" }));
+      await openExternal(abs, cx).catch((e) => notify({ title: L("Not opened", "Не открылось"), body: String(e.message ?? e), level: "error" }));
       this.close();
       return;
     }
@@ -203,7 +203,7 @@ export default class Find extends View {
   render(cx) {
     const t = safeTheme(theme()), rows = this.rows(), q = this.query.trim();
     if (this.at >= rows.length) this.at = Math.max(0, rows.length - 1);
-    const home = (s) => isWindowsPath(s) ? tilde(s) : s?.replace(/^\/Users\/[^/]+/, "~") ?? "";
+    const homeLabel = (s) => !s ? "" : this.on ? (isWindowsPath(s) ? tilde(s) : s.replace(/^\/(?:Users|home)\/[^/]+/, "~")) : (tilde(s) ?? "");
     // Cmd on macOS, Ctrl elsewhere (there the platform key is the Windows key).
     const primary = (m) => onMac() ? m?.platform : m?.control;
 
@@ -263,7 +263,7 @@ export default class Find extends View {
         .child(div().flex_1())
         .child(div().id("fd-up").px(6).py(2).rounded(radius(5)).text_size(fontSize("find.meta")).text_color(t.dim).cursor_pointer().truncate().max_w(260)
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.up(cx))
-          .child((this.on ? `${this.on}:` : "") + home(this.root)))
+          .child((this.on ? `${this.on}:` : "") + homeLabel(this.root)))
         .child(div().id("fd-esc").px(6).py(2).rounded(radius(5)).text_size(fontSize("find.meta")).text_color(t.dim).cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(h_flex().h(metric("find.input")).flex_none().px(10).gap(8).items_center().rounded(radius(9)).border_1().border_color(t.accent).bg(t.background)

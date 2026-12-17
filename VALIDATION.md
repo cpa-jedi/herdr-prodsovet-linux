@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Linux / Wayland built-in clipboard, `open_url`, and desktop fixes (2026-12-17)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies (`file-tab`, `find`, `prodsovet`, `session_fork` synced from `mods/my-files/filesystem.js`), privacy scan, hardcoded JS color literal guard, 105 Python unit tests (99 passed, 6 skipped Windows/macOS-only, including `tests/test_system_linux.py` for `xdg-open`/`gio open` fallback and `tests/test_install.py` for Linux dependencies without `xclip`/`xsel`/`wl-clipboard`), and all 19 Node suites passed (`7` tests in `tests/test_wayland_linux.mjs` covering `copyText`, `readClipboard`, `pasteInto`, persistent `shared("clipboard.restore")` handoff after `Find` popup close, non-clobbering guard on user clipboard changes, `cx.open_url` for `https://`, `system.py` for local/app links, Linux Trash confirmation text, and `home()`/`/home/<user>` `~` shortening).
+- `herdr-app check` passed on all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: interactive X11/Wayland desktop clipboard, browser `open_url`, and `gio open` inside a live Herdr GUI window (manual check list provided in report; assessed after merge and install).
+
 ## Unreleased: Pixel Codex mascot from OpenAI knot GIFs (2026-12-16)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

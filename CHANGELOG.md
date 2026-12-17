@@ -6,6 +6,13 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Linux / Wayland built-in clipboard, `open_url`, and desktop fixes (`filesystem.js`, `my-files`, `find`, `file-tab`, `prodsovet`, `system.py`, `install.py`):
+  - Switched Linux `copyText`, `readClipboard`, `copyPath`, and `pasteInto` from external `wl-clipboard`/`xclip`/`xsel` calls in `system.py` to Herdr's built-in `cx.write_to_clipboard` and `cx.read_from_clipboard` APIs (working seamlessly on both Wayland and X11 without external clipboard tools). For popups that close immediately after paste (such as `find`), `pasteInto` hands off the 700 ms clipboard restore via `shared("clipboard.restore")` to the persistent `prodsovet` `status` / `my-files` root views (keeping `system.py` delayed restore only as fallback when no persistent view is in the layout), and restores the previous clipboard only if it still holds the pasted text so user copies within 700 ms are never overwritten.
+  - Opened `https://` links (GitHub PRs, runs, issues, repo links) on Linux through Herdr's built-in `cx.open_url(url)`, while local files and `vscode://`/`obsidian://` links continue through `system.py` `open` (`xdg-open`) with automatic `gio open` fallback when `xdg-open` is missing or exits non-zero.
+  - Removed the `xclip`/`xsel`/`wl-clipboard` dependency check on Linux in `install.py` (`dependencies()` now accepts `xdg-open` or `gio` alongside Trash helpers).
+  - Updated the Linux Trash confirmation text in `mods/my-files/dialogs.js` to omit `"macOS"` (`"moved to the Trash"` / `"в корзину"`), and updated `mods/find/main.js` and `mods/file-tab/main.js` to shorten the real local Linux `home()` (and remote `/home/<user>` paths) to `~`.
+  - Added tests in `tests/test_wayland_linux.mjs`, `tests/test_system_linux.py`, and `tests/test_install.py`.
+
 ## 0.7.0-linux.4 (2026-12-16)
 
 - Pixel Codex mascot (`mods/prodsovet/art/creatures/codex-{idle,working,blocked,done}.png`, `NOTICE`, `tests/test_projects.mjs`): replaced the Codex sprite strips with crisp `2x` nearest-neighbor pixel-art adaptations of the OpenAI logo knot (`2048×128` RGBA, `16` frames × `128×128`), unified resting knot anchor across all four states, neutral `#5c6072` 1-art-pixel contour for visibility on both dark and light themes, GIF-synchronized `100 ms` frame timing (`8×2` for `idle`/`blocked`/`done`, uniform `1+2×7+1` stretch for `working`), and continuous `done` loop coverage in `tests/test_projects.mjs`.

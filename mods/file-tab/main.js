@@ -378,7 +378,8 @@ export default class FileTab extends View {
       .text_color(active ? t.foreground : t.muted).when(active, (el) => el.bg(t.selected))
       .when(style("agency"), (el) => el.font_family(appearance().fonts.mono))
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(on).child(label);
-    const dir = !this.file ? "" : isWindowsPath(this.file) ? tilde(parent(this.file)) : this.file.slice(0, this.file.lastIndexOf("/")).replace(/^\/Users\/[^/]+/, "~");
+    const rawDir = this.file ? parent(this.file) : "";
+    const dir = !rawDir ? "" : this.on ? (isWindowsPath(rawDir) ? tilde(rawDir) : rawDir.replace(/^\/(?:Users|home)\/[^/]+/, "~")) : (tilde(rawDir) ?? "");
 
     return v_flex().id("file-tab").relative().track_focus(this.h).size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(fontSize("fileTab.body"))
       .on_key_down((e, cx) => {

@@ -84,11 +84,12 @@ Linux поддерживается в этой редакции. Провере�
 запускались.
 
 Нужны [Herdr](https://herdr.dev/download/) (откройте его хотя бы раз), `git`,
-`python3`, `rg`, программа буфера обмена (`xclip` или `xsel` на X11,
-`wl-clipboard` на Wayland), `gio` и `xdg-open`. На Debian, Ubuntu и Mint:
+`python3`, `rg`, `gio` и `xdg-open` (буфер обмена и ссылки `https://` работают
+через встроенный API Herdr, отдельные утилиты вроде `xclip`/`wl-clipboard` не
+нужны). На Debian, Ubuntu и Mint:
 
 ```sh
-sudo apt install git ripgrep xclip   # на Wayland wl-clipboard вместо xclip
+sudo apt install git ripgrep
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
 git checkout v0.7.0-linux.4                  # тег релиза
@@ -99,6 +100,7 @@ herdr-app do layout.switch --name PA-Advanced
 `gio` (пакет `libglib2.0-bin`) и `xdg-open` (`xdg-utils`) обычно уже стоят;
 установщик назовёт всё, чего не хватает. На Linux:
 
+- буфер обмена и ссылки `https://` работают через встроенный API Herdr (без `wl-copy`/`xclip` в раскладке без `prodsovet`-статуса и `my-files` возврат прежнего буфера после вставки из всплывающего окна пропускается);
 - клавиши как на Windows, но без Ctrl+T: его используют оболочка и fzf в
   терминале, новый терминал — Ctrl+Shift+T;
 - удаление идёт в обычную Корзину (`gio trash`), файл можно восстановить;
@@ -221,8 +223,10 @@ Markdown), **find** (поиск через ripgrep), **session_fork** (форк 
 
 Буфер обмена, Корзина, файловый менеджер и открытие файлов системные. На Mac
 это `pbcopy`, `trash` и `open`, на Windows — Windows API через
-`mods/my-files/system.py` и `file-ops.py`, на Linux — через те же скрипты
-`xclip`/`xsel`/`wl-clipboard`, `gio trash`, `xdg-open` и D-Bus файлового менеджера. Моды запускают программы и работают с
+`mods/my-files/system.py` и `file-ops.py`, на Linux — встроенный буфер обмена и
+`open_url` Herdr, а для локальных файлов, `vscode://`/`obsidian://`, корзины и
+файлового менеджера те же скрипты используют `gio trash`, `xdg-open` (с запасным
+`gio open`) и D-Bus файлового менеджера. Моды запускают программы и работают с
 вашими файлами; что именно и куда — в [ACCESS.md](ACCESS.md).
 
 ## Подробнее
