@@ -768,7 +768,7 @@ export class ArchiveView {
     }
     archive.shown();
     const now = Date.now();
-    const sessionNames = herdr.shared?.(SESSION_NAMES_KEY);
+    const sessionNames = herdr.shared?.(SESSION_NAMES_KEY) ?? {};
     const ui = {
       rScale: radius(1),
       fBody: fontSize("agents.body"),

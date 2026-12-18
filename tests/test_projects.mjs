@@ -2103,16 +2103,20 @@ try {
        try { inst.render(cx); } finally { hostCallHook=null;setSharedHook=null; }
        return counts;
      };
-     for(const withRoots of [true,false]){
-       for(const view of ['projects','sessions','archive']){
-         const c=measure(view,withRoots);
-         assert.equal(c.spaces,1,`${view} (roots=${withRoots}) spaces`);
-         assert.equal(c.panes,1,`${view} (roots=${withRoots}) panes`);
-         assert.equal(c.terminals,1,`${view} (roots=${withRoots}) terminals`);
-         assert.equal(c.agents,1,`${view} (roots=${withRoots}) agents`);
-         assert.ok(c.machines<=(view==='projects'?1:0),`${view} (roots=${withRoots}) machines`);
-         assert.equal(c.sessionNames,1,`${view} (roots=${withRoots}) sessionNames`);
-         assert.equal(c.setShared,0,`${view} (roots=${withRoots}) setShared in render`);
+     for(const withNames of [true,false]){
+       if(withNames)state.set('prodsovet.sessionNames.v1',{'snap-a-0-0':'Custom Zero'});
+       else state.delete('prodsovet.sessionNames.v1');
+       for(const withRoots of [true,false]){
+         for(const view of ['projects','sessions','archive']){
+           const c=measure(view,withRoots);
+           assert.equal(c.spaces,1,`${view} (roots=${withRoots}, names=${withNames}) spaces`);
+           assert.equal(c.panes,1,`${view} (roots=${withRoots}, names=${withNames}) panes`);
+           assert.equal(c.terminals,1,`${view} (roots=${withRoots}, names=${withNames}) terminals`);
+           assert.equal(c.agents,1,`${view} (roots=${withRoots}, names=${withNames}) agents`);
+           assert.ok(c.machines<=(view==='projects'?1:0),`${view} (roots=${withRoots}, names=${withNames}) machines`);
+           assert.equal(c.sessionNames,1,`${view} (roots=${withRoots}, names=${withNames}) sessionNames`);
+           assert.equal(c.setShared,0,`${view} (roots=${withRoots}, names=${withNames}) setShared in render`);
+         }
        }
      }
      await inst.close(cx);
@@ -2157,11 +2161,21 @@ try {
      inst.render(tcx);
      notifies=0;const t0=inst.tick;
      spriteTimer.fn(tcx);
-     assert.equal(notifies,1);assert.equal(inst.tick,t0+1);
-     // 2) Hidden window, hidden sidebar, narrow sidebar, reduced motion -> no notify.
+     assert.equal(notifies,1);assert.equal(inst.tick,t0+2,'working advances 2 frames on first 250 ms tick (2.5 avg)');
+     spriteTimer.fn(tcx);
+     assert.equal(notifies,2);assert.equal(inst.tick,t0+5,'working alternates +2/+3 frames');
+     // Full working cycle preserves 1600 ms per 16 frames (32 ticks * 250 ms = 8000 ms = 5 * 16 = 80 frames).
+     inst.tick=0;inst.spriteAcc=0;
+     for(let i=0;i<32;i++)spriteTimer.fn(tcx);
+     assert.equal(inst.tick,80,'working covers 80 frames (5 cycles) in 8000 ms => 1600 ms/cycle');
+     // 2) Hidden window, hidden/missing sidebar, narrow sidebar, reduced motion -> no notify.
      windowNow=()=>({active:true,visible:false,platform:'linux'});
      notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'hidden window');
      windowNow=()=>({active:true,visible:true,platform:'linux'});
+     layoutNow=()=>({id:'root',children:[]});
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'missing sidebar node');
+     layoutNow=()=>null;
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'null layout');
      layoutNow=()=>({id:'sidebar',size:{px:340},visible:false});
      notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'hidden sidebar');
      layoutNow=()=>({id:'sidebar',size:{px:100}});
@@ -2182,12 +2196,13 @@ try {
      inst.render(tcx);
      notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'all projects folded');
      inst.projects.folded.clear();
-     // 5) Idle-only -> 1/3 rate (notifies every 3rd tick).
+     // 5) Idle-only -> 1/3 redraw rate and preserves 4800 ms per 16 frames (96 ticks * 250 ms = 24000 ms = 5 * 16 = 80 frames).
      ag[0].status='idle';ps[0].status='idle';ts[0].status='idle';
      inst.render(tcx);
-     inst.beat=0;notifies=0;
-     spriteTimer.fn(tcx);spriteTimer.fn(tcx);spriteTimer.fn(tcx);
-     assert.equal(notifies,1,'idle breathes at 1/3 rate');
+     inst.beat=0;inst.tick=0;inst.spriteAcc=0;notifies=0;
+     for(let i=0;i<96;i++)spriteTimer.fn(tcx);
+     assert.equal(notifies,32,'idle breathes at 1/3 rate (32 redraws per 96 ticks)');
+     assert.equal(inst.tick,80,'idle covers 80 frames (5 cycles) in 24000 ms => 4800 ms/cycle');
      // 6) Large list (> threshold): active/working animate, unfocused idle/done stay static.
      const total=SPRITE_ACTIVE_ONLY_THRESHOLD+4;
      sp=[];ps=[];ts=[];ag=[];
@@ -2225,6 +2240,60 @@ try {
      if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
      if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
      if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     tree=owner.render(cx);
+   }
+ });
+
+ await test('A46: ARCHIVE updates lastAgentBySpace on real agent focus so returning to PROJECTS on a file tab highlights the focused agent',async()=>{
+   const saved=[sp,ps,ts,ag,pr];
+   const savedFocus=focusNow,savedView=state.get('projects.view.v1'),savedLayout=state.get('layout'),savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1'),savedFilesAgents=state.get('files.agents');
+   const isCurrent=row=>row?.attrs?.bg==='#7777771a';
+   try {
+     state.set('layout','PA-Advanced');
+     pr={role:'projects'};
+     sp=[{id:'hs',name:'proj',named:true,machine:null,folder:'/hs',active:true,tabs:[{id:'ta',name:'A',named:true,index:0},{id:'tb',name:'B',named:true,index:1},{id:'tf',name:'notes.md',named:true,index:2}]}];
+     ps=[
+       {pane:'pa',tab:'ta',terminal:'aa',cwd:'/hs',program:{agent:true,key:'codex',name:'Codex'},status:'idle'},
+       {pane:'pb',tab:'tb',terminal:'ab',cwd:'/hs',program:{agent:true,key:'claude',name:'Claude'},status:'idle'},
+       {pane:'pf',tab:'tf',mod:'file-tab'},
+     ];
+     ts=[
+       {address:'aa',state:'live',program:{agent:true,key:'codex',name:'Codex'},parent:null,status:'idle',cwd:'/hs'},
+       {address:'ab',state:'live',program:{agent:true,key:'claude',name:'Claude'},parent:null,status:'idle',cwd:'/hs'},
+     ];
+     ag=[
+       {address:'aa',pane:'pa',space:'hs',space_name:'proj',tab:'ta',status:'idle',program:{agent:true,key:'codex',name:'Codex'},pinned:false},
+       {address:'ab',pane:'pb',space:'hs',space_name:'proj',tab:'tb',status:'idle',program:{agent:true,key:'claude',name:'Claude'},pinned:false},
+     ];
+     state.set('files.workspace-roots',{hs:'/hs'});
+     state.set('projects.checkouts.v1',{[pathKey(null,'/hs')]:{repo:'/hs/.git',main:'/hs',root:'/hs',linked:false}});
+     state.delete('files.agents');
+     const inst=new mod.namespace.Agents();inst.init({},cx);
+     inst.projects.checked.set(pathKey(null,'/hs'),Date.now());
+     // 1) PROJECTS focused on A -> remembers A.
+     state.set('projects.view.v1','projects');
+     focusNow=()=>({space:'hs',terminal:'aa',pane:'pa',tab:'ta',agent:'aa'});
+     inst.render(cx);
+     assert.equal(inst.lastAgentBySpace.get('hs'),'aa');
+     // 2) Switch to ARCHIVE and focus B (even while stale agent:'aa') -> updates lastAgentBySpace to B.
+     state.set('projects.view.v1','archive');
+     focusNow=()=>({space:'hs',terminal:'ab',pane:'pb',tab:'tb',agent:'aa'});
+     inst.render(cx);
+     assert.equal(inst.lastAgentBySpace.get('hs'),'ab');
+     // 3) Switch back to PROJECTS while focusing file-tab (Herdr reports focused().agent as first item 'aa') -> B stays highlighted.
+     state.set('projects.view.v1','projects');
+     focusNow=()=>({space:'hs',pane:'pf',tab:'tf',agent:'aa'});
+     const rendered=inst.render(cx);
+     assert.equal(isCurrent(byId(rendered,'ag-aa')),false,'stale agent A must not be highlighted');
+     assert.equal(isCurrent(byId(rendered,'ag-ab')),true,'agent B focused during ARCHIVE must be highlighted');
+     await inst.close(cx);
+   } finally {
+     focusNow=savedFocus;[sp,ps,ts,ag,pr]=saved;
+     if(savedLayout===undefined)state.delete('layout');else state.set('layout',savedLayout);
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     if(savedFilesAgents===undefined)state.delete('files.agents');else state.set('files.agents',savedFilesAgents);
      tree=owner.render(cx);
    }
  });

@@ -34,7 +34,7 @@ function find(node, id) {
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 const sidebarUnavailable = () => {
   const node = find(layout(), "sidebar");
-  return (node?.size?.px ?? Infinity) < 160 || node?.visible === false || node?.hidden === true;
+  return !node || (node.size?.px ?? Infinity) < 160 || node.visible === false || node.hidden === true;
 };
 const animationsDisabled = () => {
   const s = typeof settings === "function" ? settings() : null;
@@ -189,7 +189,11 @@ export class Agents {
     probe(cx);
     cx.timer.every(60000, probe);
     // The sprite clock: ~4 fps max, only while visible characters are animating.
+    // 250 ms covers 2.5 legacy 100 ms frames (and 750 ms idle covers 2.5 legacy
+    // 300 ms frames); alternating +2/+3 keeps the 16-frame period at 1600 ms
+    // (working) and 4800 ms (idle).
     this.tick = 0;
+    this.spriteAcc = 0;
     this.hasAnimatedSprites = true;
     cx.timer.every(SPRITE_INTERVAL_MS, (cx) => {
       if (!this.hasArt || !this.drawn || this.hasAnimatedSprites === false) return;
@@ -197,7 +201,10 @@ export class Agents {
       // All asleep: a third of the rate, the breathing is slow anyway.
       this.beat = (this.beat ?? 0) + 1;
       if (!this.busy && this.beat % 3) return;
-      this.tick = (this.tick + 1) % (ART_FRAMES * 1000);
+      this.spriteAcc = (this.spriteAcc ?? 0) + 5;
+      const delta = this.spriteAcc >> 1;
+      this.spriteAcc &= 1;
+      this.tick = (this.tick + delta) % (ART_FRAMES * 1000);
       cx.notify();
     });
   }
@@ -594,6 +601,10 @@ export class Agents {
     list = list.filter((a) => (!this.projects && a.pinned) || !nested.has(a.address));
     const snapshot = this.projects ? { view: projectView, spaces: spaceList, panes: allPanes, panesByTab, live, spaceInfo, hasPendingRoots } : null;
     if (isArchive) {
+      const now_focus = focused();
+      if (now_focus?.shown || now_focus?.terminal || now_focus?.pane) {
+        this.resolveActiveSession(list, live, allPanes, now_focus, collapsed, paneById, panesByTab);
+      }
       this.drawn = false;
       this.busy = false;
       this.hasAnimatedSprites = false;
