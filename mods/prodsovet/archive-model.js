@@ -1048,12 +1048,49 @@ export function deferResolver(j, req, now, ms = 300000) {
 
 // ---------------------------------------------------------------- cards
 
+const compareCards = (a, b) => endOf(b) - endOf(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+function topCards(items, limit) {
+  if (limit <= 0) return [];
+  if (items.length <= limit) return items.slice().sort(compareCards);
+  if (items.length <= limit * 2) return items.slice().sort(compareCards).slice(0, limit);
+  const heap = items.slice(0, limit);
+  const siftDown = i => {
+    while (true) {
+      const l = i * 2 + 1, r = l + 1;
+      let worst = i;
+      if (l < heap.length && compareCards(heap[l], heap[worst]) > 0) worst = l;
+      if (r < heap.length && compareCards(heap[r], heap[worst]) > 0) worst = r;
+      if (worst === i) break;
+      const tmp = heap[i]; heap[i] = heap[worst]; heap[worst] = tmp;
+      i = worst;
+    }
+  };
+  for (let i = (heap.length >> 1) - 1; i >= 0; i--) siftDown(i);
+  for (let i = limit; i < items.length; i++) {
+    if (compareCards(items[i], heap[0]) < 0) {
+      heap[0] = items[i];
+      siftDown(0);
+    }
+  }
+  return heap.sort(compareCards);
+}
+
 // Closed root cards for the list: newest first.
 // view "main": no mark; "hidden": hidden or resumed.
 export function cards(j, now, view = "main") {
-  const liveConversations = new Set(Object.values(j.entries).filter(e => e.state === "live").map(conversationKey).filter(Boolean));
+  const entries = Object.values(j.entries);
+  let liveConversations = null;
+  if (view === "main") {
+    liveConversations = new Set();
+    for (const e of entries) {
+      if (e.state !== "live") continue;
+      const ck = conversationKey(e);
+      if (ck) liveConversations.add(ck);
+    }
+  }
   const out = [];
-  for (const e of Object.values(j.entries)) {
+  for (const e of entries) {
     if (e.state !== "closed" || e.rootKey || now - endOf(e) > RETENTION_MS) continue;
     const mark = j.marks[e.key];
     const resumed = isObj(mark) && mark.resumedBy;
@@ -1062,17 +1099,90 @@ export function cards(j, now, view = "main") {
     if (view === "hidden" && !hidden && !resumed) continue;
     out.push(e);
   }
-  out.sort((a, b) => endOf(b) - endOf(a) || (a.key < b.key ? -1 : 1));
+  out.sort(compareCards);
   return out;
+}
+
+// Count closed root cards for `view` without sorting or allocating a result list.
+export function countCards(j, now, view = "main") {
+  const entries = Object.values(j.entries);
+  let liveConversations = null;
+  if (view === "main") {
+    liveConversations = new Set();
+    for (const e of entries) {
+      if (e.state !== "live") continue;
+      const ck = conversationKey(e);
+      if (ck) liveConversations.add(ck);
+    }
+  }
+  let count = 0;
+  for (const e of entries) {
+    if (e.state !== "closed" || e.rootKey || now - endOf(e) > RETENTION_MS) continue;
+    const mark = j.marks[e.key];
+    const resumed = isObj(mark) && mark.resumedBy;
+    const hidden = mark === "hidden";
+    if (view === "main" && (hidden || resumed || liveConversations.has(conversationKey(e)))) continue;
+    if (view === "hidden" && !hidden && !resumed) continue;
+    count++;
+  }
+  return count;
+}
+
+// Build a `rootKey -> entries[]` index once per render so helper lookup avoids scanning `j.entries`.
+export function buildHelpersIndex(j) {
+  const byRoot = new Map();
+  for (const e of Object.values(j.entries)) {
+    if (!e?.rootKey) continue;
+    let bucket = byRoot.get(e.rootKey);
+    if (!bucket) { bucket = []; byRoot.set(e.rootKey, bucket); }
+    bucket.push(e);
+  }
+  return byRoot;
+}
+
+// Single-pass archive view data: top `limit` sorted cards for `view`, total count,
+// hidden count (computed without sorting), and the `rootKey -> entries[]` helper index.
+export function cardsPage(j, now, view = "main", limit = Infinity) {
+  const entries = Object.values(j.entries);
+  const liveConversations = view === "main" ? new Set() : null;
+  if (liveConversations) {
+    for (const e of entries) {
+      if (e.state !== "live") continue;
+      const ck = conversationKey(e);
+      if (ck) liveConversations.add(ck);
+    }
+  }
+  const matched = [];
+  const helpersByRoot = new Map();
+  let hiddenCount = 0;
+  for (const e of entries) {
+    if (e?.rootKey) {
+      let bucket = helpersByRoot.get(e.rootKey);
+      if (!bucket) { bucket = []; helpersByRoot.set(e.rootKey, bucket); }
+      bucket.push(e);
+      continue;
+    }
+    if (e.state !== "closed" || now - endOf(e) > RETENTION_MS) continue;
+    const mark = j.marks[e.key];
+    const resumed = isObj(mark) && mark.resumedBy;
+    const hidden = mark === "hidden";
+    if (hidden || resumed) hiddenCount++;
+    if (view === "main" && (hidden || resumed || liveConversations.has(conversationKey(e)))) continue;
+    if (view === "hidden" && !hidden && !resumed) continue;
+    matched.push(e);
+  }
+  return { items: topCards(matched, limit), total: matched.length, hiddenCount, helpersByRoot };
 }
 
 export const closedAt = e => endOf(e);
 
-export function helpers(j, key) {
-  const all = Object.values(j.entries);
+export function helpers(j, key, byRoot = null) {
+  const index = byRoot ?? buildHelpersIndex(j);
   const out = [], seen = new Set([key]);
   const walk = k => {
-    for (const h of all.filter(x => x.rootKey === k)) {
+    const kids = index.get(k);
+    if (!kids) return;
+    for (const h of kids) {
       if (seen.has(h.key)) continue;
       seen.add(h.key);
       if (h.state === "closed") out.push(h);

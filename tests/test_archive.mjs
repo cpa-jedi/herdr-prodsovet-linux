@@ -866,4 +866,80 @@ await test('H2-7: UTF-8 byte trim drops unmarked, old indexes, then marked; reco
   assert.equal(M.displayName({tabName:snapEntry.tabName,title:'Ignored title',lastCwd:'/tmp/p'}),'Renamed Review');
  });
 
+ await test('A46: countCards, cardsPage, and buildHelpersIndex match cards/helpers without sorting hidden set or full list before slice', ()=>{
+  const {j}=fresh();
+  const now=1_800_000_000_000;
+  const uuid=i=>`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`;
+  // 250 main closed cards (with ties every 5 entries), 5 shadowed by live conversations.
+  for(let i=0;i<250;i++){
+   const k=`/m-${String(i).padStart(3,'0')}/1/1/1`;
+   const end=now-Math.floor(i/5)*1000;
+   j.entries[k]={key:k,tk:`/m-${i}/1/1`,gen:1,address:`m-${i}`,kind:'claude',state:'closed',machine:null,rootKey:null,sessionId:i<5?uuid(i):null,createdMs:end-500,agentEndedMs:end,terminalClosedMs:end};
+  }
+  for(let i=0;i<5;i++){
+   const k=`/live-${i}/1/1/1`;
+   j.entries[k]={key:k,tk:`/live-${i}/1/1`,gen:1,address:`live-${i}`,kind:'claude',state:'live',machine:null,rootKey:null,sessionId:uuid(i),createdMs:now-100};
+  }
+  // 120 hidden + 30 resumed cards.
+  for(let i=0;i<150;i++){
+   const k=`/h-${String(i).padStart(3,'0')}/1/1/1`;
+   const end=now-i*500;
+   j.entries[k]={key:k,tk:`/h-${i}/1/1`,gen:1,address:`h-${i}`,kind:'claude',state:'closed',machine:null,rootKey:null,createdMs:end-500,agentEndedMs:end,terminalClosedMs:end};
+   j.marks[k]=i<120?'hidden':{resumedBy:`/r-${i}/1/1/1`,at:now-10};
+  }
+  // 10 expired cards (> retention).
+  for(let i=0;i<10;i++){
+   const k=`/old-${i}/1/1/1`;
+   const end=now-91*M.DAY-i*1000;
+   j.entries[k]={key:k,tk:`/old-${i}/1/1`,gen:1,address:`old-${i}`,kind:'claude',state:'closed',machine:null,rootKey:null,createdMs:end-500,agentEndedMs:end,terminalClosedMs:end};
+  }
+  // Nested helpers (including closed grandchild under live intermediate) and a cycle.
+  const root='/m-010/1/1/1';
+  j.entries['/hk-1']={key:'/hk-1',rootKey:root,state:'closed',agentEndedMs:now-200,terminalClosedMs:now-200};
+  j.entries['/hk-mid']={key:'/hk-mid',rootKey:root,state:'live',createdMs:now-300};
+  j.entries['/hk-2']={key:'/hk-2',rootKey:'/hk-mid',state:'closed',agentEndedMs:now-100,terminalClosedMs:now-100};
+  j.entries['/cyc-a']={key:'/cyc-a',rootKey:'/cyc-b',state:'closed',agentEndedMs:now-10,terminalClosedMs:now-10};
+  j.entries['/cyc-b']={key:'/cyc-b',rootKey:'/cyc-a',state:'closed',agentEndedMs:now-20,terminalClosedMs:now-20};
+
+  const fullMain=M.cards(j,now,'main');
+  const fullHidden=M.cards(j,now,'hidden');
+  assert.equal(fullMain.length,245);
+  assert.equal(fullHidden.length,150);
+
+  // Spy on Array.prototype.sort to verify countCards never sorts and cardsPage avoids full sort before slice.
+  const origSort=Array.prototype.sort;
+  let sortCalls=0,maxSortedLen=0;
+  Array.prototype.sort=function(...args){
+   sortCalls++;
+   if(this.length>maxSortedLen)maxSortedLen=this.length;
+   return origSort.apply(this,args);
+  };
+  let mainCount,hiddenCount,pageMain,pageHidden;
+  try {
+   mainCount=M.countCards(j,now,'main');
+   hiddenCount=M.countCards(j,now,'hidden');
+   assert.equal(sortCalls,0,'countCards must not call Array.prototype.sort');
+   pageMain=M.cardsPage(j,now,'main',20);
+   assert.ok(maxSortedLen<=20,`cardsPage(main, 20) must not sort full set (maxSortedLen=${maxSortedLen})`);
+   maxSortedLen=0;
+   pageHidden=M.cardsPage(j,now,'hidden',15);
+   assert.ok(maxSortedLen<=15,`cardsPage(hidden, 15) must not sort full set (maxSortedLen=${maxSortedLen})`);
+  } finally {
+   Array.prototype.sort=origSort;
+  }
+  assert.equal(mainCount,245);
+  assert.equal(hiddenCount,150);
+  assert.equal(pageMain.total,245);
+  assert.equal(pageMain.hiddenCount,150);
+  assert.deepEqual(pageMain.items.map(e=>e.key),fullMain.slice(0,20).map(e=>e.key));
+  assert.equal(pageHidden.total,150);
+  assert.equal(pageHidden.hiddenCount,150);
+  assert.deepEqual(pageHidden.items.map(e=>e.key),fullHidden.slice(0,15).map(e=>e.key));
+  // Helpers index matches standalone helpers() and handles cycles.
+  const idx=M.buildHelpersIndex(j);
+  assert.deepEqual(M.helpers(j,root,idx).map(e=>e.key),['/hk-2','/hk-1']);
+  assert.deepEqual(M.helpers(j,root,pageMain.helpersByRoot).map(e=>e.key),M.helpers(j,root).map(e=>e.key));
+  assert.deepEqual(M.helpers(j,'/cyc-a',idx).map(e=>e.key),['/cyc-b']);
+ });
+
 console.log(`1..${n}`);

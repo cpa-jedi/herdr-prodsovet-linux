@@ -9,17 +9,17 @@ import { word, artFrame, artPath, artKind, ART_FRAMES } from "./creatures.js";
 import { conversationTitle } from "./antigravity-titles.js";
 import { customSessionName, manualTabName } from "./session-names.js";
 import { readSessionNames, openSessionMenu } from "./session-rename.js";
-import { spaceLabel, syncWorkspaceRoots, alpha, safeTheme } from "./filesystem.js";
+import { workspace, syncWorkspaceRoots, alpha, safeTheme, samePath, basename } from "./filesystem.js";
 import { syncSpaceColors } from "./space-colors.js";
-import { ProjectTree } from "./projects.js";
+import { ProjectTree, VIEW as PROJECTS_VIEW } from "./projects.js";
 import { archive } from "./archive.js";
 import { roles } from "./roles.js";
 import { NeedsYouTooltip } from "./needs-tooltip.js";
 import { PermissionActions } from "./permission-actions.js";
 import { userConfig } from "./user-config.js";
-import { agency, accentOf, activitySpinner, googleActivityColor, current, onRail, hovered, glitchy, halftone, typed, px, icon as assetIcon, settled } from "./agency.js";
+import { agency, accentOf, activitySpinner, googleActivityColor, current, onRail, hovered, glitchy, halftone, typed, px, icon as assetIcon, settled, readBackgroundTurns } from "./agency.js";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, appHome, exec } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, appHome, exec, settings, home } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -32,6 +32,37 @@ function find(node, id) {
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const sidebarUnavailable = () => {
+  const node = find(layout(), "sidebar");
+  return !node || (node.size?.px ?? Infinity) < 160 || node.visible === false || node.hidden === true;
+};
+const animationsDisabled = () => {
+  const s = typeof settings === "function" ? settings() : null;
+  return s?.reduced_motion === true || s?.reducedMotion === true || s?.animations === false;
+};
+
+// Max sprite redraw rate (~4 fps, down from 10 fps) and card-count cutoff above
+// which only active/hovered/working/blocked mascots advance frames.
+export const SPRITE_INTERVAL_MS = 250;
+export const SPRITE_ACTIVE_ONLY_THRESHOLD = 16;
+
+// Index live terminals by parent address, preserving input order.
+export function buildChildrenIndex(all) {
+  const byParent = new Map();
+  for (const k of all) {
+    if (k.state !== "live" || !k.parent) continue;
+    let bucket = byParent.get(k.parent);
+    if (!bucket) { bucket = []; byParent.set(k.parent, bucket); }
+    bucket.push(k);
+  }
+  return byParent;
+}
+
+export function labelFromSpaceRoot(space, root, homePath = home()) {
+  if (!space || space.named) return space?.name ?? "";
+  if (!root) return space.name;
+  return !space.machine && samePath(root, homePath) ? "~" : basename(root) || space.name;
+}
 
 // To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
 function toggleSidebar() {
@@ -92,8 +123,8 @@ function title(tab, l, terminal, customName = null) {
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
-const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? settled(k.status, k.address);
+const kidStatus = (k, listed, byAddr = null, bgTurns = null) => {
+  const s = listed.get(k.address) ?? settled(k.status, k.address, byAddr, bgTurns);
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
 const showChildStatus = status => status === "working" || status === "blocked";
@@ -157,14 +188,23 @@ export class Agents {
     });
     probe(cx);
     cx.timer.every(60000, probe);
-    // The sprite clock: 10 fps, only while characters are on screen.
+    // The sprite clock: ~4 fps max, only while visible characters are animating.
+    // 250 ms covers 2.5 legacy 100 ms frames (and 750 ms idle covers 2.5 legacy
+    // 300 ms frames); alternating +2/+3 keeps the 16-frame period at 1600 ms
+    // (working) and 4800 ms (idle).
     this.tick = 0;
-    cx.timer.every(100, (cx) => {
-      if (!this.hasArt || narrow() || !this.drawn) return;
+    this.spriteAcc = 0;
+    this.hasAnimatedSprites = true;
+    cx.timer.every(SPRITE_INTERVAL_MS, (cx) => {
+      if (!this.hasArt || !this.drawn || this.hasAnimatedSprites === false) return;
+      if (sidebarUnavailable() || window?.()?.visible === false || animationsDisabled()) return;
       // All asleep: a third of the rate, the breathing is slow anyway.
       this.beat = (this.beat ?? 0) + 1;
       if (!this.busy && this.beat % 3) return;
-      this.tick = (this.tick + 1) % (ART_FRAMES * 1000);
+      this.spriteAcc = (this.spriteAcc ?? 0) + 5;
+      const delta = this.spriteAcc >> 1;
+      this.spriteAcc &= 1;
+      this.tick = (this.tick + delta) % (ART_FRAMES * 1000);
       cx.notify();
     });
   }
@@ -255,39 +295,63 @@ export class Agents {
     run("terminal.peek", { terminal: addr });
   }
 
-  // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
-  tree(all, addr, lead = [], origin = this.projectSpaces?.get(addr)) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live"
+  _walkTree(byParent, addr, lead, origin, seen) {
+    if (seen.has(addr)) return [];
+    seen.add(addr);
+    const raw = byParent.get(addr);
+    if (!raw || !raw.length) return [];
+    const kids = raw.filter((k) => !seen.has(k.address)
       && (!this.projects || !this.projectSpaces?.has(k.address) || this.projectSpaces.get(k.address) === origin));
-    return kids.flatMap((k, i) => {
+    const out = [];
+    for (let i = 0; i < kids.length; i++) {
+      const k = kids[i];
       const last = i === kids.length - 1;
-      return [
-        { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"], origin),
-      ];
-    });
+      out.push({ t: k, lines: [...lead, last ? "└" : "├"] });
+      const sub = this._walkTree(byParent, k.address, [...lead, last ? "" : "│"], origin, seen);
+      for (let j = 0; j < sub.length; j++) out.push(sub[j]);
+    }
+    return out;
   }
 
-  subRow(t, s, shown, compact, live) {
+  // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
+  tree(all, addr, lead = [], origin = this.projectSpaces?.get(addr)) {
+    const indexed = this._childrenAll === all ? this._childrenIndex : null;
+    const topCall = lead.length === 0 && origin === this.projectSpaces?.get(addr);
+    if (topCall && indexed) {
+      const hit = this._treeCache?.get(addr);
+      if (hit) return hit;
+    }
+    const byParent = indexed ?? buildChildrenIndex(all);
+    const out = this._walkTree(byParent, addr, lead, origin, new Set());
+    if (topCall && indexed) this._treeCache?.set(addr, out);
+    return out;
+  }
+
+  subRow(t, s, shown, compact, live, namesMap = null, bgTurns = null, ui = null) {
     const k = s.t;
-    const st = kidStatus(k, this.listed);
+    const st = kidStatus(k, this.listed, live, bgTurns);
     const google = st === "working" ? googleActivityColor(k, live, t) : null;
-    const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
+    const isAgency = ui ? ui.isAgency : agency();
+    const rScale = ui ? ui.rScale : radius(1);
+    const monoFont = ui ? ui.monoFont : appearance().fonts.mono;
+    const compactRowH = ui ? ui.mCompactRow : metric("agents.compactRow");
+    const compactFont = ui ? ui.fCompact : fontSize("agents.compact");
+    const resolvedNames = namesMap ?? readSessionNames();
     return h_flex()
       .id(`sub-${k.address}`)
       .pl(39)
       .pr(8)
-      .rounded(radius(8))
-      .h(metric("agents.compactRow"))
+      .rounded(8 * rScale)
+      .h(compactRowH)
       .flex_none()
       .gap(0)
       .items_center()
-      .text_size(fontSize("agents.compact"))
-      .when(on && !agency(), (el) => el.bg(t.raised))
-      .when(on && agency(), (el) => (this.rail ? onRail : current)(el, t))
-      .when(!on && !agency(), (el) => el.hover((s) => s.bg(t.hover)))
-      .when(!on && agency(), (el) => hovered(el, t))
+      .text_size(compactFont)
+      .when(on && !isAgency, (el) => el.bg(t.raised))
+      .when(on && isAgency, (el) => (this.rail ? onRail : current)(el, t))
+      .when(!on && !isAgency, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(!on && isAgency, (el) => hovered(el, t))
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.subMenu(k.address); })
       .on_hover((over, cx) => {
@@ -295,14 +359,14 @@ export class Agents {
         else if (this.hoveredSub === k.address) this.hoveredSub = null;
         cx.notify();
       })
-      .when(!agency(), el => el.children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+      .when(!isAgency, el => el.children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
-        .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(radius(6))))))
+        .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6 * rScale)))))
       // Agency: the tree in box-drawing text; a working branch lights in the agent's color.
-      .when(agency(), el => el.child(div().flex_none().mr(5).font_family(appearance().fonts.mono)
+      .when(isAgency, el => el.child(div().flex_none().mr(5).font_family(monoFont)
         .text_color(st === "working" ? google ?? accentOf(k.program, t) : t.input)
         .child(s.lines.map((l, i) => (i === s.lines.length - 1 ? `${l}─` : l ? `${l} ` : "  ")).join(""))))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(customSessionName(readSessionNames(), k.address) || k.name || conversationTitle(k, k) || k.template || k.program?.name || k.address))
+      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(customSessionName(resolvedNames, k.address) || k.name || conversationTitle(k, k) || k.template || k.program?.name || k.address))
       .when(this.hoveredSub === k.address, el => el.child(this.subMenuButton(t, k)))
       .when(showChildStatus(st), el => el.child(this.status(t, {
         ...k,
@@ -357,7 +421,7 @@ export class Agents {
   // Resolves the currently active agent/sub-agent address in PA-Advanced
   // without treating focused().agent as proof of focus (Herdr sets it to the
   // first navigation item whenever a non-agent pane has focus).
-  resolveActiveSession(list, live, allPanes, now_focus, collapsed) {
+  resolveActiveSession(list, live, allPanes, now_focus, collapsed, paneById = null, panesByTab = null) {
     if (!now_focus) return null;
     this.lastAgentBySpace ??= new Map();
     const byAddr = new Map(list.map((a) => [a.address, a]));
@@ -390,7 +454,7 @@ export class Agents {
     if (now_focus.shown && rootOf(now_focus.shown)) directAddr = now_focus.shown;
     else if (now_focus.terminal && rootOf(now_focus.terminal)) directAddr = now_focus.terminal;
     else if (now_focus.pane) {
-      const hitPane = byPane.get(now_focus.pane) ?? allPanes.find((p) => p.pane === now_focus.pane);
+      const hitPane = byPane.get(now_focus.pane) ?? (paneById ? paneById.get(now_focus.pane) : allPanes.find((p) => p.pane === now_focus.pane));
       const paneTerm = hitPane?.address ?? hitPane?.terminal;
       if (paneTerm && rootOf(paneTerm)) directAddr = paneTerm;
     }
@@ -414,7 +478,8 @@ export class Agents {
         if (a.space === spaceId && a.tab === now_focus.tab) tabMatches.push({ address: a.address, focused: Boolean(a.focused) });
       }
       if (!collapsed) {
-        for (const p of allPanes) {
+        const tabPanes = panesByTab ? (panesByTab.get(now_focus.tab) ?? []) : allPanes;
+        for (const p of tabPanes) {
           if (p.tab !== now_focus.tab || !p.terminal || byAddr.has(p.terminal)) continue;
           if (rootOf(p.terminal)?.space === spaceId) tabMatches.push({ address: p.terminal, focused: Boolean(p.focused) });
         }
@@ -432,18 +497,55 @@ export class Agents {
     userConfig.refreshOnFocus(cx);
     this.needsTip?.clearIfDragging(Boolean(this.projects?.pressed));
     const collapsed = narrow();
-    const sort = sortOf();
+    const chosenView = this.projects ? shared(PROJECTS_VIEW) : null;
+    const projectView = this.projects ? (chosenView === "sessions" ? "sessions" : chosenView === "archive" && !collapsed ? "archive" : "projects") : null;
+    const isArchive = projectView === "archive";
+    const sort = this.projects ? null : sortOf();
     const all = terminals();
     const allPanes = panes();
+    const spaceList = spaces();
     let list = agents();
+    // Single-pass indices for this render; cleared in finally so later mutations
+    // to `all` never observe stale tree results.
+    const live = new Map();
+    const allByAddr = new Map();
+    const parents = new Set();
+    const childrenIndex = new Map();
+    for (const term of all) {
+      if (!allByAddr.has(term.address)) allByAddr.set(term.address, term);
+      if (term.state !== "live") continue;
+      live.set(term.address, term);
+      if (term.parent) {
+        parents.add(term.parent);
+        let bucket = childrenIndex.get(term.parent);
+        if (!bucket) { bucket = []; childrenIndex.set(term.parent, bucket); }
+        bucket.push(term);
+      }
+    }
+    this._childrenAll = all;
+    this._childrenIndex = childrenIndex;
+    this._treeCache = new Map();
+    try {
     // Core may lose the report while the agent and its child terminals stay live.
     // Keep that pane in the workshop; a missing report is an unknown status.
     const listed = new Set(list.map(a => a.address));
-    const live = new Map(all.filter(t => t.state === "live").map(t => [t.address, t]));
-    const parents = new Set([...live.values()].filter(t => t.parent).map(t => t.parent));
-    const spaceList = spaces();
-    const locations = new Map(spaceList.flatMap(s => s.tabs.map(tab => [tab.id, { s, tab }])));
+    const locations = new Map();
+    const tabs = new Map();
+    for (const s of spaceList) {
+      for (const tab of s.tabs) {
+        locations.set(tab.id, { s, tab });
+        tabs.set(tab.id, tab);
+      }
+    }
+    const paneById = new Map();
+    const panesByTab = new Map();
     for (const p of allPanes) {
+      if (p.pane) paneById.set(p.pane, p);
+      if (p.tab) {
+        let bucket = panesByTab.get(p.tab);
+        if (!bucket) { bucket = []; panesByTab.set(p.tab, bucket); }
+        bucket.push(p);
+      }
       const terminal = live.get(p.terminal);
       const location = locations.get(p.tab);
       if (!terminal || !location || listed.has(p.terminal)) continue;
@@ -459,57 +561,110 @@ export class Agents {
       listed.add(p.terminal);
     }
     // A finished turn with only background work left is done until seen, then idle.
-    list = list.map(a => ({ ...a, status: settled(a.status, a.address, all) }));
+    const bgTurns = readBackgroundTurns();
+    list = list.map(a => ({ ...a, status: settled(a.status, a.address, allByAddr, bgTurns) }));
     // PA-Advanced has no pinning: existing pins are left alone in core but ignored here.
     if (this.projects) list = list.filter(a => a.program?.agent || a.status != null).map(a => ({ ...a, pinned: false }));
     this.projectSpaces = this.projects ? new Map(list.map(a => [a.address, a.space])) : null;
-    // Spaces read as in the Spaces list: a project root rather than "~".
-    const spaceById = new Map(spaceList.map((s) => [s.id, s]));
-    list = list.map((a) => (spaceById.has(a.space) ? { ...a, space_name: spaceLabel(spaceById.get(a.space), { persist: false, spaces: spaceList, panes: allPanes }) } : a));
+    // Resolve each space's root and display label once per render.
+    const savedRoots = shared("files.workspace-roots") ?? {};
+    const homePath = home();
+    const spaceInfo = new Map();
+    let hasPendingRoots = false;
+    for (const s of spaceList) {
+      const cur = savedRoots[s.id];
+      const needsPanes = !cur || (!s.machine && samePath(cur, homePath));
+      const root = needsPanes
+        ? workspace(s.id, { persist: false, spaces: [s], panes: s.tabs.flatMap(tab => panesByTab.get(tab.id) ?? []) }).cwd
+        : cur;
+      if (root && root !== cur) hasPendingRoots = true;
+      spaceInfo.set(s.id, { space: s, root, cwd: root || s.folder, label: labelFromSpaceRoot(s, root, homePath) });
+    }
+    if (!isArchive) {
+      list = list.map((a) => (spaceInfo.has(a.space) ? { ...a, space_name: spaceInfo.get(a.space).label } : a));
+    }
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     if (this.needsTip?.hoveredKey) {
       const k = this.needsTip.hoveredKey;
       const addr = k.slice(k.indexOf(":") + 1);
       const stillBlocked = k.startsWith("card:")
         ? this.listed.get(addr) === "blocked"
-        : live.has(addr) && kidStatus(live.get(addr), this.listed) === "blocked";
+        : live.has(addr) && kidStatus(live.get(addr), this.listed, allByAddr, bgTurns) === "blocked";
       if (!stillBlocked) this.needsTip.clear();
     }
     this.migratePins(all);
-    const now_focus = focused();
     const now = Date.now();
     this.track(list, now);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
     list = list.filter((a) => (!this.projects && a.pinned) || !nested.has(a.address));
-    const shown = this.projects ? this.resolveActiveSession(list, live, allPanes, now_focus, collapsed) : now_focus?.agent;
+    const snapshot = this.projects ? { view: projectView, spaces: spaceList, panes: allPanes, panesByTab, live, spaceInfo, hasPendingRoots } : null;
+    if (isArchive) {
+      const now_focus = focused();
+      if (now_focus?.shown || now_focus?.terminal || now_focus?.pane) {
+        this.resolveActiveSession(list, live, allPanes, now_focus, collapsed, paneById, panesByTab);
+      }
+      this.drawn = false;
+      this.busy = false;
+      this.hasAnimatedSprites = false;
+      return this.projects.render(cx, this, list, null, collapsed, t, all, snapshot);
+    }
+    const now_focus = focused();
+    const shown = this.projects ? this.resolveActiveSession(list, live, allPanes, now_focus, collapsed, paneById, panesByTab) : now_focus?.agent;
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = !this.projects && sort.id === "priority";
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
-    const rankOf = (a) => urgency.get(a.address);
-    if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
-    const pinned = list.filter((a) => a.pinned);
-    const rest = list.filter((a) => !a.pinned);
-    list = [...pinned, ...rest];
-    setAgentOrder(list.map((a) => a.address));
+    let rankOf = null, pinned = [], rest = list;
+    if (!this.projects) {
+      const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed, allByAddr, bgTurns)] ?? 0))]));
+      rankOf = (a) => urgency.get(a.address);
+      if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+      pinned = list.filter((a) => a.pinned);
+      rest = list.filter((a) => !a.pinned);
+      list = [...pinned, ...rest];
+      setAgentOrder(list.map((a) => a.address));
+    }
+    const noAnim = animationsDisabled();
+    const manyCards = list.length > SPRITE_ACTIVE_ONLY_THRESHOLD;
     this.drawn = !collapsed && list.length > 0;
-    this.busy = list.some((a) => a.status !== "idle");
+    this.busy = false;
+    this.hasAnimatedSprites = false;
     if (!collapsed) this.permActions?.syncBlocked(cx, list.filter((a) => a.status === "blocked"), live);
+
+    const app = appearance();
+    const ui = {
+      isAgency: agency(),
+      rScale: radius(1),
+      monoFont: app.fonts.mono,
+      fBody: fontSize("agents.body"),
+      fSecondary: fontSize("agents.secondary"),
+      fMeta: fontSize("agents.meta"),
+      fCompact: fontSize("agents.compact"),
+      mRow: metric("agents.row"),
+      mCompactRow: metric("agents.compactRow"),
+      lblFont: labelFont(),
+      selBar: style("selectionBar"),
+    };
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, live))];
+      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, live, namesMap, bgTurns, ui))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {
-      const sts = subs.map((s) => kidStatus(s.t, this.listed));
-      const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+      let top = null, topRank = 0;
       const open = !this.folded.has(a.address);
+      if (!open) {
+        for (const s of subs) {
+          const st = kidStatus(s.t, this.listed, allByAddr, bgTurns);
+          const rk = RANK[st] ?? 0;
+          if (rk > topRank) { topRank = rk; top = st; }
+        }
+      }
       return div()
         .id(`fold-${a.address}`)
         .h(18)
@@ -517,8 +672,8 @@ export class Agents {
         .gap(3)
         .flex()
         .items_center()
-        .rounded(radius(4))
-        .text_size(fontSize("agents.meta"))
+        .rounded(4 * ui.rScale)
+        .text_size(ui.fMeta)
         .text_color(open ? t.dim : (t[top] ?? t.dim))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -535,9 +690,8 @@ export class Agents {
     // A row reads "space \u00b7 detail": the detail is a tab someone named or the
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
-    // Read the pane snapshot once: every host read copies the whole list into JS.
+    // Reuse the single pane and space snapshot taken at the start of render().
     const leads = leadPanes(allPanes);
-    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const fallback = (a) => {
       const live = clean(codexName(a.title));
       return (live && !sameId(live, a) ? live : "") || a.program?.name || "";
@@ -588,11 +742,11 @@ export class Agents {
       const on = this.projects ? a.address === shown : a.focused;
       const idle = a.status === "idle" && !on;
       const isPinned = a.pinned;
-      const pin = div()
+      const pin = this.projects ? null : div()
         .id(`pin-${a.address}`)
         .flex_none()
         .p(2)
-        .rounded(radius(4))
+        .rounded(4 * ui.rScale)
         .text_color(t.dim)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -605,29 +759,36 @@ export class Agents {
           this.hovered = null;
           cx.notify();
         })
-        .child(svg(chrome(isPinned ? "pin-off" : "pin")).size(agency() ? 15 : 13));
+        .child(svg(chrome(isPinned ? "pin-off" : "pin")).size(ui.isAgency ? 15 : 13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || (isPinned && !this.projects);
       const raw = more ?? label(a);
       const name = full ? a.space_name || label(a) : /^\d+$/.test(raw) ? (a.program?.name ? (more ? `${a.program.name} ${more}` : a.program.name) : raw) : raw;
-      const art = this.hasArt && (!this.projects || artKind(a.program?.key) !== "other");
+      const canArt = !this.projects || artKind(a.program?.key) !== "other";
+      const art = this.hasArt && canArt;
+      const animate = !noAnim && (!manyCards || on || this.hovered === a.address || a.status === "working" || a.status === "blocked");
+      if (canArt && animate) {
+        this.hasAnimatedSprites = true;
+        if (a.status !== "idle") this.busy = true;
+      }
+      const frameTick = animate ? this.tick + i * 5 : i * 5;
       const tint = t[a.status] ?? t.dim;
-      const own = agency() ? accentOf(a.program, t) : t.accent;
+      const own = ui.isAgency ? accentOf(a.program, t) : t.accent;
       return h_flex()
         .id(`ag-${a.address}`)
         .px(6)
-        .h(metric("agents.row"))
+        .h(ui.mRow)
         .flex_none()
         .items_center()
         .gap(8)
-        .rounded(radius(8))
-        .when(on && !agency(), (el) => el.bg(t.selected).when(style("selectionBar"), (e) => e.border_l(2).border_color(own).pl(4)))
-        .when(on && agency(), (el) => (this.rail ? onRail : current)(el, t))
-        .when(agency(), (el) => el.relative())
+        .rounded(8 * ui.rScale)
+        .when(on && !ui.isAgency, (el) => el.bg(t.selected).when(ui.selBar, (e) => e.border_l(2).border_color(own).pl(4)))
+        .when(on && ui.isAgency, (el) => (this.rail ? onRail : current)(el, t))
+        .when(ui.isAgency, (el) => el.relative())
         .cursor_pointer()
-        .when(!agency(), (el) => el.hover((s) => s.bg(t.hover)))
-        .when(agency() && !on, (el) => hovered(el, t))
+        .when(!ui.isAgency, (el) => el.hover((s) => s.bg(t.hover)))
+        .when(ui.isAgency && !on, (el) => hovered(el, t))
         .on_hover((on, cx) => {
           if (on) this.hovered = a.address;
           else if (this.hovered === a.address) this.hovered = null;
@@ -665,12 +826,12 @@ export class Agents {
           .when(!art && Boolean(pic), el => el.child(pic))
           .when(art, el => el.child(div().size(44).flex_none().relative().overflow_hidden()
             .child(image(artPath(a.program?.key, a.status)).absolute().top(0)
-              .left(-44 * artFrame(a.program?.key, a.status, this.tick + i * 5)).w(44 * ART_FRAMES).h(44)))))
+              .left(-44 * artFrame(a.program?.key, a.status, frameTick)).w(44 * ART_FRAMES).h(44)))))
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(h_flex().min_w(0).gap(5).items_center()
-            .child(div().min_w(0).max_w(this.projects ? 1000 : full && more ? 100 : 180).truncate().text_size(fontSize("agents.body")).text_color(idle ? t.muted : t.foreground).when(Boolean(this.projects), el => el.tooltip(name)).child(name))
-            .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_size(fontSize("agents.secondary")).text_color(t.dim).child(`\u00b7 ${more}`))))
-          .child(h_flex().min_w(0).gap(6).items_center().text_size(fontSize("agents.meta")).text_color(t.dim)
+            .child(div().min_w(0).max_w(this.projects ? 1000 : full && more ? 100 : 180).truncate().text_size(ui.fBody).text_color(idle ? t.muted : t.foreground).when(Boolean(this.projects), el => el.tooltip(name)).child(name))
+            .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_size(ui.fSecondary).text_color(t.dim).child(`\u00b7 ${more}`))))
+          .child(h_flex().min_w(0).gap(6).items_center().text_size(ui.fMeta).text_color(t.dim)
             .when(a.status === "blocked", el => {
               const cardSince = a.since ?? live.get(a.address)?.status_ms ?? null;
               const badge = div().id(`needs-card-trig-${a.address}`).flex_none().text_color(tint).child(word("blocked"));
@@ -733,7 +894,7 @@ export class Agents {
         .when(!this.projects && this.hovered === a.address, el => el.child(pin));
     };
 
-    if (this.projects) return this.projects.render(cx, this, list, withKids, collapsed, t, all);
+    if (this.projects) return this.projects.render(cx, this, list, withKids, collapsed, t, all, snapshot);
 
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
     // space are next to each other in agents(), so neighbours make a group.
@@ -853,5 +1014,10 @@ export class Agents {
             ),
         ),
       );
+    } finally {
+      this._childrenIndex = null;
+      this._childrenAll = null;
+      this._treeCache = null;
+    }
   }
 }

@@ -28,11 +28,16 @@ export function backgroundOnly(terminal) {
   return typeof msg === "string" && BACKGROUND.test(msg);
 }
 const BACKGROUND_TURNS = "prodsovet.backgroundTurns.v1";
-export function settled(status, address, all = terminals()) {
+export function readBackgroundTurns() {
+  return shared(BACKGROUND_TURNS) ?? {};
+}
+export function settled(status, address, all = null, bgTurns = null) {
   if (status !== "working" || !address) return status;
-  const t = all.find(x => x.address === address);
+  const t = all instanceof Map
+    ? all.get(address)
+    : (all ?? terminals()).find(x => x.address === address);
   if (!backgroundOnly(t)) return status;
-  const seen = (shared(BACKGROUND_TURNS) ?? {})[address];
+  const seen = (bgTurns ?? shared(BACKGROUND_TURNS) ?? {})[address];
   return seen && seen.turn === (t.turn ?? null) && !seen.seen ? "done" : "idle";
 }
 

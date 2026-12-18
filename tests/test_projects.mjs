@@ -13,7 +13,8 @@ const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
 let execFixture=null;
 let focusNow=()=>({space:'main',agent:'a1'});
-let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null, setSharedHook=null;
+let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null, setSharedHook=null, hostCallHook=null;
+let settingsNow=()=>({dark:true}), windowNow=()=>({active:true,visible:true,platform:process.platform==='win32'?'windows':'macos'}), layoutNow=()=>({id:'sidebar',size:{px:width}});
 const rolesDisk=new Map();
 function element(type='div') {
  const node={type,_children:[],events:{},attrs:{}};
@@ -35,9 +36,9 @@ function element(type='div') {
 }
 const theme=()=>new Proxy({}, {get:()=> '#777777'});
 const host={
- spaces:()=>sp,panes:()=>ps,terminals:()=>ts,agents:()=>ag.map(a=>({...a})),props:()=>pr,
- machines:()=>machineList,focused:()=>focusNow(),
- shared:k=>state.get(k),setShared:(k,v)=>{if(setSharedHook)setSharedHook(k,v);state.set(k,v);},home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
+ spaces:()=>{if(hostCallHook)hostCallHook('spaces');return sp;},panes:()=>{if(hostCallHook)hostCallHook('panes');return ps;},terminals:()=>{if(hostCallHook)hostCallHook('terminals');return ts;},agents:()=>{if(hostCallHook)hostCallHook('agents');return ag.map(a=>({...a}));},props:()=>pr,
+ machines:()=>{if(hostCallHook)hostCallHook('machines');return machineList;},focused:()=>focusNow(),
+ shared:k=>{if(hostCallHook)hostCallHook('shared',k);return state.get(k);},setShared:(k,v)=>{if(setSharedHook)setSharedHook(k,v);state.set(k,v);},home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
  checking:()=>!rolesStorageOn,
  readTextFile:async p=>{if(rolesReadHook)await rolesReadHook(p);return rolesDisk.has(p)?rolesDisk.get(p):null;},
  writeTextFile:async(p,text,expected)=>{
@@ -48,8 +49,8 @@ const host={
    if(cur!==expected)throw Error('CAS conflict');
    rolesDisk.set(p,text);return null;
  },
- settings:()=>({dark:true}),window:()=>({active:true,platform:process.platform==='win32'?'windows':'macos'}),theme,
- layout:()=>({id:'sidebar',size:{px:width}}),setAgentOrder:x=>order=x,
+ settings:()=>settingsNow(),window:()=>windowNow(),theme,
+ layout:()=>{if(hostCallHook)hostCallHook('layout');return layoutNow();},setAgentOrder:x=>order=x,
  run:(name,args)=>calls.push({name,args}),notify:n=>calls.push({notify:n}),playSound:x=>calls.push({sound:x}),openOverlay:p=>calls.push({overlay:p}),closeOverlay:id=>calls.push({close:id}),
  knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
  hc:args=>host.exec('hc',args),watchFolder:()=>Object.assign(new Promise(()=>{}),{cancel(){}}),
@@ -2009,6 +2010,291 @@ try {
      if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
      if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
      calls.length=0;
+   }
+ });
+
+ await test('A46: indexed tree matches legacy tree across shapes and cross-space boundaries, and terminates on cycles',()=>{
+   const {buildChildrenIndex}=mod.namespace;
+   const legacyTree=(all,addr,lead=[],origin=null,projectSpaces=null)=>{
+     const kids=all.filter(k=>k.parent===addr&&k.state==='live'&&(!projectSpaces||!projectSpaces.has(k.address)||projectSpaces.get(k.address)===origin));
+     return kids.flatMap((k,i)=>{
+       const last=i===kids.length-1;
+       return [{t:k,lines:[...lead,last?'└':'├']},...legacyTree(all,k.address,[...lead,last?'':'│'],origin,projectSpaces)];
+     });
+   };
+   const shape=rows=>plain(rows.map(r=>({addr:r.t.address,lines:r.lines})));
+   const a=new mod.namespace.Agents();
+   const shapes=[
+     // Leaf / empty
+     [{address:'r',state:'live',parent:null}],
+     // Flat siblings + dead child ignored
+     [{address:'r',state:'live',parent:null},{address:'c1',state:'live',parent:'r'},{address:'dead',state:'finished',parent:'r'},{address:'c2',state:'live',parent:'r'}],
+     // Multi-branch deep tree
+     [{address:'r',state:'live',parent:null},{address:'a',state:'live',parent:'r'},{address:'b',state:'live',parent:'r'},{address:'a1',state:'live',parent:'a'},{address:'a2',state:'live',parent:'a'},{address:'a2x',state:'live',parent:'a2'},{address:'b1',state:'live',parent:'b'}],
+   ];
+   for(const list of shapes){
+     assert.deepEqual(shape(a.tree(list,'r')),shape(legacyTree(list,'r')));
+   }
+   // Cross-space boundary respected when projects mode is active.
+   const cross=[{address:'r',state:'live',parent:null},{address:'same',state:'live',parent:'r'},{address:'other',state:'live',parent:'r'},{address:'unlisted',state:'live',parent:'r'}];
+   a.projects={};
+   a.projectSpaces=new Map([['r','sp1'],['same','sp1'],['other','sp2']]);
+   assert.deepEqual(shape(a.tree(cross,'r')),shape(legacyTree(cross,'r',[],'sp1',a.projectSpaces)));
+   assert.equal(buildChildrenIndex(cross).get('r').length,3);
+   // Self-loop, 2-cycle, and 3-cycle terminate without duplicating nodes or dangling connectors.
+   a.projects=null;a.projectSpaces=null;
+   assert.deepEqual(shape(a.tree([{address:'s',state:'live',parent:'s'}],'s')),[]);
+   assert.deepEqual(shape(a.tree([{address:'x',state:'live',parent:'y'},{address:'y',state:'live',parent:'x'}],'x')),[{addr:'y',lines:['└']}]);
+   const tri=[{address:'r',state:'live',parent:null},{address:'a',state:'live',parent:'r'},{address:'b',state:'live',parent:'a'},{address:'c',state:'live',parent:'b'},{address:'d',state:'live',parent:'r'}];
+   tri[1].parent='c'; // cycle a -> b -> c -> a detached from r; test starting from a
+   assert.deepEqual(shape(a.tree(tri,'a')),[{addr:'b',lines:['└']},{addr:'c',lines:['','└']}]);
+   // Per-render cache is cleared after render() so in-place mutation of `ts` is visible on next render.
+   assert.equal(owner._childrenIndex,null);
+   assert.equal(owner._treeCache,null);
+ });
+
+ await test('A46: render reads spaces, panes, terminals, and sessionNames at most once across PROJECTS, SESSIONS, and ARCHIVE',async()=>{
+   const saved=[sp,ps,ts,ag,pr];
+   const savedView=state.get('projects.view.v1'),savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   const arc=archiveModule.namespace.archive;
+   const A=await load(path.join(root,'mods/prodsovet/archive-model.js'));await A.evaluate();
+   const savedArcDisabled=arc.disabled,savedArcLoaded=arc.loaded,savedArcJournal=arc.journal;
+   try {
+     sp=[];ps=[];ts=[];ag=[];pr={role:'projects'};
+     const checkouts={};
+     for(let p=0;p<5;p++){
+       const sid=`snap-sp-${p}`,folder=`/snap/proj-${p}`,tabs=[];
+       checkouts[pathKey(null,folder)]={repo:`${folder}/.git`,main:folder,root:folder,linked:false,branch:`b-${p}`};
+       for(let i=0;i<3;i++){
+         const tid=`snap-t-${p}-${i}`,addr=`snap-a-${p}-${i}`,pid=`snap-p-${p}-${i}`;
+         const prog={agent:true,key:i%2?'codex':'claude',name:i%2?'Codex':'Claude'};
+         const status=i===0?'working':i===1?'idle':'done';
+         tabs.push({id:tid,name:`S${i}`,named:true,index:i});
+         ps.push({pane:pid,tab:tid,terminal:addr,cwd:folder,program:prog,status,title:`T${i}`});
+         ts.push({address:addr,state:'live',program:prog,parent:null,status,cwd:folder,created_ms:1000+p*10+i});
+         ag.push({address:addr,pane:pid,space:sid,space_name:`proj-${p}`,tab:tid,status,program:prog,title:`T${i}`,pinned:false,seq:p*10+i});
+         for(let h=0;h<2;h++){
+           ts.push({address:`${addr}-h${h}`,state:'live',program:{agent:true,key:'claude',name:'Claude'},parent:addr,status:h===0?'working':'idle',cwd:folder,created_ms:2000});
+         }
+       }
+       sp.push({id:sid,name:`proj-${p}`,named:false,machine:null,folder,active:p===0,tabs});
+     }
+     state.set('projects.checkouts.v1',checkouts);
+     state.set('prodsovet.sessionNames.v1',{'snap-a-0-0':'Custom Zero'});
+     const inst=new mod.namespace.Agents();inst.init({},cx);
+     const now=Date.now();
+     for(let p=0;p<5;p++)inst.projects.checked.set(pathKey(null,`/snap/proj-${p}`),now);
+     arc.disabled=false;arc.loaded=true;arc.journal=A.namespace.emptyJournal();
+     for(let i=0;i<15;i++){
+       const k=`/arc-${i}/1000/1/1`;
+       arc.journal.entries[k]={key:k,tk:`/arc-${i}/1000/1`,gen:1,address:`arc-${i}`,kind:'claude',state:'closed',machine:null,rootKey:null,launchCwd:'/snap/proj-0',lastCwd:'/snap/proj-0',createdMs:now-5000-i,agentEndedMs:now-100-i,terminalClosedMs:now-100-i,tabName:`Closed ${i}`,reason:'exit'};
+       if(i>=10)arc.journal.marks[k]='hidden';
+     }
+     const measure=(view,withRoots)=>{
+       if(withRoots)state.set('files.workspace-roots',Object.fromEntries(sp.map(s=>[s.id,s.folder])));
+       else state.delete('files.workspace-roots');
+       state.set('projects.view.v1',view);
+       const counts={spaces:0,panes:0,terminals:0,agents:0,machines:0,sessionNames:0,setShared:0};
+       hostCallHook=(fn,arg)=>{
+         if(fn in counts)counts[fn]++;
+         else if(fn==='shared'&&arg==='prodsovet.sessionNames.v1')counts.sessionNames++;
+       };
+       setSharedHook=()=>{counts.setShared++;};
+       try { inst.render(cx); } finally { hostCallHook=null;setSharedHook=null; }
+       return counts;
+     };
+     for(const withNames of [true,false]){
+       if(withNames)state.set('prodsovet.sessionNames.v1',{'snap-a-0-0':'Custom Zero'});
+       else state.delete('prodsovet.sessionNames.v1');
+       for(const withRoots of [true,false]){
+         for(const view of ['projects','sessions','archive']){
+           const c=measure(view,withRoots);
+           assert.equal(c.spaces,1,`${view} (roots=${withRoots}, names=${withNames}) spaces`);
+           assert.equal(c.panes,1,`${view} (roots=${withRoots}, names=${withNames}) panes`);
+           assert.equal(c.terminals,1,`${view} (roots=${withRoots}, names=${withNames}) terminals`);
+           assert.equal(c.agents,1,`${view} (roots=${withRoots}, names=${withNames}) agents`);
+           assert.ok(c.machines<=(view==='projects'?1:0),`${view} (roots=${withRoots}, names=${withNames}) machines`);
+           assert.equal(c.sessionNames,1,`${view} (roots=${withRoots}, names=${withNames}) sessionNames`);
+           assert.equal(c.setShared,0,`${view} (roots=${withRoots}, names=${withNames}) setShared in render`);
+         }
+       }
+     }
+     await inst.close(cx);
+   } finally {
+     hostCallHook=null;setSharedHook=null;
+     arc.disabled=savedArcDisabled;arc.loaded=savedArcLoaded;arc.journal=savedArcJournal;
+     [sp,ps,ts,ag,pr]=saved;
+     state.delete('prodsovet.sessionNames.v1');
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     tree=owner.render(cx);
+   }
+ });
+
+ await test('A46: mascot sprite clock runs at <= 4 fps, pauses when hidden/archive/reduced-motion/folded, and limits animation on large lists',async()=>{
+   const {SPRITE_INTERVAL_MS,SPRITE_ACTIVE_ONLY_THRESHOLD}=mod.namespace;
+   assert.ok(SPRITE_INTERVAL_MS>=250,'sprite clock must not exceed 4 fps');
+   const saved=[sp,ps,ts,ag,pr,width];
+   const savedSettings=settingsNow,savedWindow=windowNow,savedLayout=layoutNow,savedFocus=focusNow;
+   const savedView=state.get('projects.view.v1'),savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   try {
+     pr={role:'projects'};
+     const timers=[];
+     let notifies=0;
+     const tcx={notify(){notifies++;},stop_propagation(){},timer:{every(ms,fn){timers.push({ms,fn});},after(){}},focus_handle:()=>({focus(){}}),spawn:cx.spawn};
+     // 1) Visible, working card -> advances every tick.
+     sp=[{id:'m1',name:'m1',named:true,machine:null,folder:'/m1',active:true,tabs:[{id:'mt1',name:'1',named:false,index:0}]}];
+     ps=[{pane:'mp1',tab:'mt1',terminal:'ma1',cwd:'/m1',program:{agent:true,key:'codex',name:'Codex'},status:'working',focused:true}];
+     ts=[{address:'ma1',state:'live',program:{agent:true,key:'codex',name:'Codex'},parent:null,status:'working',cwd:'/m1'}];
+     ag=[{address:'ma1',pane:'mp1',space:'m1',space_name:'m1',tab:'mt1',status:'working',program:{agent:true,key:'codex',name:'Codex'},pinned:false,focused:true}];
+     state.set('files.workspace-roots',{m1:'/m1'});
+     state.set('projects.checkouts.v1',{[pathKey(null,'/m1')]:{repo:'/m1/.git',main:'/m1',root:'/m1',linked:false}});
+     state.set('projects.view.v1','projects');
+     const inst=new mod.namespace.Agents();inst.init({},tcx);
+     assert.ok(!timers.some(t=>t.ms===100),'legacy 100 ms sprite timer must be gone');
+     const spriteTimer=timers.find(t=>t.ms===SPRITE_INTERVAL_MS);
+     assert.ok(spriteTimer,'250 ms sprite timer registered');
+     inst.hasArt=true;
+     inst.projects.checked.set(pathKey(null,'/m1'),Date.now());
+     focusNow=()=>({space:'m1',terminal:'ma1',agent:'ma1'});
+     inst.render(tcx);
+     notifies=0;const t0=inst.tick;
+     spriteTimer.fn(tcx);
+     assert.equal(notifies,1);assert.equal(inst.tick,t0+2,'working advances 2 frames on first 250 ms tick (2.5 avg)');
+     spriteTimer.fn(tcx);
+     assert.equal(notifies,2);assert.equal(inst.tick,t0+5,'working alternates +2/+3 frames');
+     // Full working cycle preserves 1600 ms per 16 frames (32 ticks * 250 ms = 8000 ms = 5 * 16 = 80 frames).
+     inst.tick=0;inst.spriteAcc=0;
+     for(let i=0;i<32;i++)spriteTimer.fn(tcx);
+     assert.equal(inst.tick,80,'working covers 80 frames (5 cycles) in 8000 ms => 1600 ms/cycle');
+     // 2) Hidden window, hidden/missing sidebar, narrow sidebar, reduced motion -> no notify.
+     windowNow=()=>({active:true,visible:false,platform:'linux'});
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'hidden window');
+     windowNow=()=>({active:true,visible:true,platform:'linux'});
+     layoutNow=()=>({id:'root',children:[]});
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'missing sidebar node');
+     layoutNow=()=>null;
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'null layout');
+     layoutNow=()=>({id:'sidebar',size:{px:340},visible:false});
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'hidden sidebar');
+     layoutNow=()=>({id:'sidebar',size:{px:100}});
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'narrow sidebar');
+     layoutNow=()=>({id:'sidebar',size:{px:340}});
+     settingsNow=()=>({dark:true,reduced_motion:true});
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'reduced_motion');
+     settingsNow=()=>({dark:true,animations:false});
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'animations:false');
+     settingsNow=()=>({dark:true});
+     // 3) ARCHIVE tab -> no notify.
+     state.set('projects.view.v1','archive');
+     inst.render(tcx);
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'archive tab');
+     state.set('projects.view.v1','projects');
+     // 4) All projects folded -> no notify.
+     inst.projects.folded.add(`project-${pathKey(null,'/m1/.git')}`);
+     inst.render(tcx);
+     notifies=0;spriteTimer.fn(tcx);assert.equal(notifies,0,'all projects folded');
+     inst.projects.folded.clear();
+     // 5) Idle-only -> 1/3 redraw rate and preserves 4800 ms per 16 frames (96 ticks * 250 ms = 24000 ms = 5 * 16 = 80 frames).
+     ag[0].status='idle';ps[0].status='idle';ts[0].status='idle';
+     inst.render(tcx);
+     inst.beat=0;inst.tick=0;inst.spriteAcc=0;notifies=0;
+     for(let i=0;i<96;i++)spriteTimer.fn(tcx);
+     assert.equal(notifies,32,'idle breathes at 1/3 rate (32 redraws per 96 ticks)');
+     assert.equal(inst.tick,80,'idle covers 80 frames (5 cycles) in 24000 ms => 4800 ms/cycle');
+     // 6) Large list (> threshold): active/working animate, unfocused idle/done stay static.
+     const total=SPRITE_ACTIVE_ONLY_THRESHOLD+4;
+     sp=[];ps=[];ts=[];ag=[];
+     const checkouts={},roots={};
+     for(let i=0;i<total;i++){
+       const sid=`big-${i}`,folder=`/big/${i}`,tid=`bt-${i}`,addr=`ba-${i}`,pid=`bp-${i}`;
+       const status=i===1?'working':i===2?'done':'idle';
+       sp.push({id:sid,name:`big-${i}`,named:true,machine:null,folder,active:i===0,tabs:[{id:tid,name:'1',named:false,index:0}]});
+       ps.push({pane:pid,tab:tid,terminal:addr,cwd:folder,program:{agent:true,key:'codex',name:'Codex'},status,focused:i===0});
+       ts.push({address:addr,state:'live',program:{agent:true,key:'codex',name:'Codex'},parent:null,status,cwd:folder});
+       ag.push({address:addr,pane:pid,space:sid,space_name:`big-${i}`,tab:tid,status,program:{agent:true,key:'codex',name:'Codex'},pinned:false,focused:i===0});
+       roots[sid]=folder;checkouts[pathKey(null,folder)]={repo:`${folder}/.git`,main:folder,root:folder,linked:false};
+       inst.projects.checked.set(pathKey(null,folder),Date.now());
+     }
+     state.set('files.workspace-roots',roots);
+     state.set('projects.checkouts.v1',checkouts);
+     inst.projects.cache={...checkouts};
+     focusNow=()=>({space:'big-0',terminal:'ba-0',agent:'ba-0'});
+     const leftOf=(rendered,id)=>nodes(byId(rendered,id)).find(n=>n.attrs.path?.includes('codex-')).attrs.left;
+     inst.tick=0;const r0=inst.render(tcx);
+     inst.tick=3;const r3=inst.render(tcx);
+     assert.notEqual(leftOf(r0,'ag-ba-0'),leftOf(r3,'ag-ba-0'),'focused card animates on large list');
+     assert.notEqual(leftOf(r0,'ag-ba-1'),leftOf(r3,'ag-ba-1'),'working card animates on large list');
+     assert.equal(leftOf(r0,'ag-ba-2'),leftOf(r3,'ag-ba-2'),'unfocused done card stays static on large list');
+     assert.equal(leftOf(r0,'ag-ba-5'),leftOf(r3,'ag-ba-5'),'unfocused idle card stays static on large list');
+     // Reduced motion freezes even the focused card.
+     settingsNow=()=>({dark:true,reduced_motion:true});
+     inst.tick=0;const rm0=inst.render(tcx);
+     inst.tick=4;const rm4=inst.render(tcx);
+     assert.equal(leftOf(rm0,'ag-ba-0'),leftOf(rm4,'ag-ba-0'),'reduced_motion freezes focused card');
+     await inst.close(tcx);
+   } finally {
+     settingsNow=savedSettings;windowNow=savedWindow;layoutNow=savedLayout;focusNow=savedFocus;
+     [sp,ps,ts,ag,pr,width]=saved;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     tree=owner.render(cx);
+   }
+ });
+
+ await test('A46: ARCHIVE updates lastAgentBySpace on real agent focus so returning to PROJECTS on a file tab highlights the focused agent',async()=>{
+   const saved=[sp,ps,ts,ag,pr];
+   const savedFocus=focusNow,savedView=state.get('projects.view.v1'),savedLayout=state.get('layout'),savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1'),savedFilesAgents=state.get('files.agents');
+   const isCurrent=row=>row?.attrs?.bg==='#7777771a';
+   try {
+     state.set('layout','PA-Advanced');
+     pr={role:'projects'};
+     sp=[{id:'hs',name:'proj',named:true,machine:null,folder:'/hs',active:true,tabs:[{id:'ta',name:'A',named:true,index:0},{id:'tb',name:'B',named:true,index:1},{id:'tf',name:'notes.md',named:true,index:2}]}];
+     ps=[
+       {pane:'pa',tab:'ta',terminal:'aa',cwd:'/hs',program:{agent:true,key:'codex',name:'Codex'},status:'idle'},
+       {pane:'pb',tab:'tb',terminal:'ab',cwd:'/hs',program:{agent:true,key:'claude',name:'Claude'},status:'idle'},
+       {pane:'pf',tab:'tf',mod:'file-tab'},
+     ];
+     ts=[
+       {address:'aa',state:'live',program:{agent:true,key:'codex',name:'Codex'},parent:null,status:'idle',cwd:'/hs'},
+       {address:'ab',state:'live',program:{agent:true,key:'claude',name:'Claude'},parent:null,status:'idle',cwd:'/hs'},
+     ];
+     ag=[
+       {address:'aa',pane:'pa',space:'hs',space_name:'proj',tab:'ta',status:'idle',program:{agent:true,key:'codex',name:'Codex'},pinned:false},
+       {address:'ab',pane:'pb',space:'hs',space_name:'proj',tab:'tb',status:'idle',program:{agent:true,key:'claude',name:'Claude'},pinned:false},
+     ];
+     state.set('files.workspace-roots',{hs:'/hs'});
+     state.set('projects.checkouts.v1',{[pathKey(null,'/hs')]:{repo:'/hs/.git',main:'/hs',root:'/hs',linked:false}});
+     state.delete('files.agents');
+     const inst=new mod.namespace.Agents();inst.init({},cx);
+     inst.projects.checked.set(pathKey(null,'/hs'),Date.now());
+     // 1) PROJECTS focused on A -> remembers A.
+     state.set('projects.view.v1','projects');
+     focusNow=()=>({space:'hs',terminal:'aa',pane:'pa',tab:'ta',agent:'aa'});
+     inst.render(cx);
+     assert.equal(inst.lastAgentBySpace.get('hs'),'aa');
+     // 2) Switch to ARCHIVE and focus B (even while stale agent:'aa') -> updates lastAgentBySpace to B.
+     state.set('projects.view.v1','archive');
+     focusNow=()=>({space:'hs',terminal:'ab',pane:'pb',tab:'tb',agent:'aa'});
+     inst.render(cx);
+     assert.equal(inst.lastAgentBySpace.get('hs'),'ab');
+     // 3) Switch back to PROJECTS while focusing file-tab (Herdr reports focused().agent as first item 'aa') -> B stays highlighted.
+     state.set('projects.view.v1','projects');
+     focusNow=()=>({space:'hs',pane:'pf',tab:'tf',agent:'aa'});
+     const rendered=inst.render(cx);
+     assert.equal(isCurrent(byId(rendered,'ag-aa')),false,'stale agent A must not be highlighted');
+     assert.equal(isCurrent(byId(rendered,'ag-ab')),true,'agent B focused during ARCHIVE must be highlighted');
+     await inst.close(cx);
+   } finally {
+     focusNow=savedFocus;[sp,ps,ts,ag,pr]=saved;
+     if(savedLayout===undefined)state.delete('layout');else state.set('layout',savedLayout);
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     if(savedFilesAgents===undefined)state.delete('files.agents');else state.set('files.agents',savedFilesAgents);
+     tree=owner.render(cx);
    }
  });
 
