@@ -123,6 +123,7 @@ export class Agents {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    this.lastAgentBySpace = new Map();
     this.needsTip = new NeedsYouTooltip();
     this.permActions = new PermissionActions();
     this.configCx = cx;
@@ -349,6 +350,78 @@ export class Agents {
     return div().size(7).mx(3).flex_none().rounded(radius(4)).bg(a.status === "done" ? color : alpha(t.dim, "00"));
   }
 
+  // Resolves the currently active agent/sub-agent address in PA-Advanced
+  // without treating focused().agent as proof of focus (Herdr sets it to the
+  // first navigation item whenever a non-agent pane has focus).
+  resolveActiveSession(list, live, allPanes, now_focus, collapsed) {
+    if (!now_focus) return null;
+    this.lastAgentBySpace ??= new Map();
+    const byAddr = new Map(list.map((a) => [a.address, a]));
+    const byPane = new Map();
+    for (const a of list) if (a.pane) byPane.set(a.pane, a);
+
+    // Resolve a top-level agent or live sub-agent to its root card in `list`
+    // in O(depth) using the existing snapshots (no tree() re-scans).
+    const rootOf = (addr) => {
+      if (!addr) return null;
+      const directRoot = byAddr.get(addr);
+      if (directRoot) return directRoot;
+      let cur = live.get(addr);
+      const chain = [];
+      const seen = new Set();
+      while (cur?.parent && !seen.has(cur.address)) {
+        seen.add(cur.address);
+        chain.push(cur.address);
+        const parent = byAddr.get(cur.parent);
+        if (parent) {
+          if (chain.some((id) => this.projectSpaces?.has(id) && this.projectSpaces.get(id) !== parent.space)) return null;
+          return parent;
+        }
+        cur = live.get(cur.parent);
+      }
+      return null;
+    };
+
+    let directAddr = null;
+    if (now_focus.shown && rootOf(now_focus.shown)) directAddr = now_focus.shown;
+    else if (now_focus.terminal && rootOf(now_focus.terminal)) directAddr = now_focus.terminal;
+    else if (now_focus.pane) {
+      const hitPane = byPane.get(now_focus.pane) ?? allPanes.find((p) => p.pane === now_focus.pane);
+      const paneTerm = hitPane?.address ?? hitPane?.terminal;
+      if (paneTerm && rootOf(paneTerm)) directAddr = paneTerm;
+    }
+    if (directAddr) {
+      const space = rootOf(directAddr)?.space;
+      if (space) this.lastAgentBySpace.set(space, directAddr);
+      return directAddr;
+    }
+
+    const spaceId = now_focus.space || null;
+    if (!spaceId) return null;
+    const inSpace = (addr) => Boolean(addr && rootOf(addr)?.space === spaceId && (byAddr.has(addr) || !collapsed));
+    const lastAddr = this.lastAgentBySpace.get(spaceId);
+    if (inSpace(lastAddr)) return lastAddr;
+    const sharedAddr = (shared("files.agents") ?? {})[spaceId];
+    if (inSpace(sharedAddr)) return sharedAddr;
+
+    if (now_focus.tab) {
+      const tabMatches = [];
+      for (const a of list) {
+        if (a.space === spaceId && a.tab === now_focus.tab) tabMatches.push({ address: a.address, focused: Boolean(a.focused) });
+      }
+      if (!collapsed) {
+        for (const p of allPanes) {
+          if (p.tab !== now_focus.tab || !p.terminal || byAddr.has(p.terminal)) continue;
+          if (rootOf(p.terminal)?.space === spaceId) tabMatches.push({ address: p.terminal, focused: Boolean(p.focused) });
+        }
+      }
+      if (tabMatches.length === 1) return tabMatches[0].address;
+      const focusedTabMatches = tabMatches.filter((m) => m.focused);
+      if (focusedTabMatches.length === 1) return focusedTabMatches[0].address;
+    }
+    return null;
+  }
+
   render(cx) {
     const t = safeTheme(theme());
     if (props()?.sortMenu) return this.sortMenu(t);
@@ -357,6 +430,7 @@ export class Agents {
     const collapsed = narrow();
     const sort = sortOf();
     const all = terminals();
+    const allPanes = panes();
     let list = agents();
     // Core may lose the report while the agent and its child terminals stay live.
     // Keep that pane in the workshop; a missing report is an unknown status.
@@ -364,7 +438,7 @@ export class Agents {
     const live = new Map(all.filter(t => t.state === "live").map(t => [t.address, t]));
     const parents = new Set([...live.values()].filter(t => t.parent).map(t => t.parent));
     const locations = new Map(spaces().flatMap(s => s.tabs.map(tab => [tab.id, { s, tab }])));
-    for (const p of panes()) {
+    for (const p of allPanes) {
       const terminal = live.get(p.terminal);
       const location = locations.get(p.tab);
       if (!terminal || !location || listed.has(p.terminal)) continue;
@@ -397,7 +471,6 @@ export class Agents {
       if (!stillBlocked) this.needsTip.clear();
     }
     this.migratePins(all);
-    const shown = focused()?.agent;
     const now_focus = focused();
     const now = Date.now();
     this.track(list, now);
@@ -405,6 +478,7 @@ export class Agents {
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
     list = list.filter((a) => (!this.projects && a.pinned) || !nested.has(a.address));
+    const shown = this.projects ? this.resolveActiveSession(list, live, allPanes, now_focus, collapsed) : now_focus?.agent;
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = !this.projects && sort.id === "priority";
@@ -457,7 +531,7 @@ export class Agents {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
+    const leads = leadPanes(allPanes);
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
     const fallback = (a) => {
       const live = clean(codexName(a.title));
@@ -506,7 +580,7 @@ export class Agents {
       }
       const when = this.since(a);
       // PA-Advanced: only the session that really has the window's focus is current.
-      const on = this.projects ? Boolean(now_focus && (a.pane === now_focus.pane || a.address === now_focus.terminal || a.address === now_focus.agent)) : a.focused;
+      const on = this.projects ? a.address === shown : a.focused;
       const idle = a.status === "idle" && !on;
       const isPinned = a.pinned;
       const pin = div()
@@ -543,7 +617,7 @@ export class Agents {
         .items_center()
         .gap(8)
         .rounded(radius(8))
-        .when(a.focused && !agency(), (el) => el.bg(t.selected).when(style("selectionBar"), (e) => e.border_l(2).border_color(own).pl(4)))
+        .when(on && !agency(), (el) => el.bg(t.selected).when(style("selectionBar"), (e) => e.border_l(2).border_color(own).pl(4)))
         .when(on && agency(), (el) => (this.rail ? onRail : current)(el, t))
         .when(agency(), (el) => el.relative())
         .cursor_pointer()
