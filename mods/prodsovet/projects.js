@@ -3,14 +3,15 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { isRecord, listOr } from "./storage.js";
-import { spaces, machines, shared, setShared, exec, run, openOverlay, home, window, setAgentOrder, notify } from "herdr";
-import { workspace, spaceLabel, join, within, native, thisComputer, shortcut, alpha } from "./filesystem.js";
+import { spaces, panes, machines, shared, setShared, exec, run, openOverlay, home, window, setAgentOrder, notify } from "herdr";
+import { workspace, spaceLabel, syncWorkspaceRoots, hasPendingWorkspaceRoots, join, within, native, thisComputer, shortcut, alpha } from "./filesystem.js";
+import { syncSpaceColors, hasPendingSpaceColors } from "./space-colors.js";
 import { appearance, fontSize, labelFont, L, radius } from "./appearance.js";
 import { px, current, hovered, glitchy, typed } from "./agency.js";
 import { mono, projectTile } from "./project-ui.js";
 import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-context.js";
 import { pathKey, leaf, inspectCheckout, projectGroups } from "./project-model.js";
-import { archive, ArchiveView } from "./archive.js";
+import { ArchiveView } from "./archive.js";
 import { roles } from "./roles.js";
 import { normalizeAgentType } from "./roles-model.js";
 
@@ -46,28 +47,93 @@ const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 export class ProjectTree {
   init(cx) {
     const cache = shared(CACHE);
-    this.cache = isRecord(cache) ? cache : {};
+    this.cache = isRecord(cache) ? { ...cache } : {};
     this.folded = new Set(listOr(shared(FOLDS)));
     this.pending = new Set();
+    this.pendingCache = new Map();
+    this.publishScheduled = false;
     this.queue = new Map();
     this.workers = 0;
     this.checked = new Map();
     this.pressed = null; // { kind, id, scope, moved } while a row is being dragged
     this.archiveView = new ArchiveView();
     this.over = null;
+    this.publishShared();
     this.sync(cx);
-    cx.timer.every(15000, cx => { if (window().active) this.sync(cx); });
+    cx.timer.every(15000, cx => { if (window().active) { this.publishShared(); this.sync(cx); } });
   }
 
-  entries(list = []) {
-    return spaces().map(space => {
-      const cwd = workspace(space.id).cwd || space.folder;
-      return { space, cwd, label: spaceLabel(space), meta: this.cache[pathKey(space.machine, cwd)], members: list.filter(a => a.space === space.id) };
+  entries(list = [], { persist = false } = {}) {
+    const spaceList = spaces();
+    const allPanes = panes();
+    return spaceList.map(space => {
+      const cwd = workspace(space.id, { persist, spaces: spaceList, panes: allPanes }).cwd || space.folder;
+      return {
+        space,
+        cwd,
+        label: spaceLabel(space, { persist, spaces: spaceList, panes: allPanes }),
+        meta: this.cache[pathKey(space.machine, cwd)],
+        members: list.filter(a => a.space === space.id),
+      };
+    });
+  }
+
+  inferManaged(entries) {
+    // Recover only Herdr's managed path convention, with one unambiguous local
+    // repository. Cached Git identity takes precedence; never match arbitrary basenames.
+    const updates = new Map();
+    for (const e of entries) {
+      if (e.space.machine || !e.meta?.unavailable || e.meta.repo) continue;
+      const managed = join(join(home(), ".herdr"), "worktrees");
+      if (!within(e.cwd, managed) || within(managed, e.cwd)) continue;
+      const parts = native(e.cwd).slice(native(managed).length + 1).split(/[/\\]/);
+      if (parts.length !== 2) continue;
+      const candidates = new Map(entries.filter(x => !x.space.machine && x.meta?.repo && !x.meta.linked && leaf(x.meta.main) === parts[0]).map(x => [x.meta.repo, x.meta]));
+      if (candidates.size === 1) {
+        const main = [...candidates.values()][0];
+        const nextMeta = { ...e.meta, repo: main.repo, main: main.main, root: e.cwd, linked: true, inferred: true };
+        e.meta = nextMeta;
+        const key = pathKey(null, e.cwd);
+        this.cache[key] = nextMeta;
+        updates.set(key, nextMeta);
+      }
+    }
+    return updates;
+  }
+
+  publishShared() {
+    syncWorkspaceRoots();
+    syncSpaceColors();
+    const inferred = this.inferManaged(this.entries([], { persist: false }));
+    for (const [key, meta] of inferred) this.pendingCache.set(key, meta);
+    if (!this.pendingCache.size) return;
+    const saved = shared(CACHE) ?? {};
+    let next = null;
+    for (const [key, meta] of this.pendingCache) {
+      if (JSON.stringify(saved[key]) !== JSON.stringify(meta)) {
+        if (!next) next = { ...saved };
+        next[key] = meta;
+      }
+    }
+    this.pendingCache.clear();
+    if (next) setShared(CACHE, next);
+  }
+
+  schedulePublish(cx) {
+    if (this.publishScheduled || !cx?.spawn) return;
+    this.publishScheduled = true;
+    cx.spawn(async () => {
+      try {
+        await Promise.resolve();
+        this.publishShared();
+      } finally {
+        this.publishScheduled = false;
+      }
     });
   }
 
   sync(cx) {
-    for (const e of this.entries()) {
+    for (const e of this.entries([], { persist: false })) {
       const on = e.space.machine ?? null, key = pathKey(on, e.cwd);
       if (!e.cwd || this.pending.has(key) || Date.now() - (this.checked.get(key) ?? 0) < 60000) continue;
       this.queue.set(key, { cwd: e.cwd, on });
@@ -139,25 +205,12 @@ export class ProjectTree {
 
   render(cx, owner, list, withKids, collapsed, t, all) {
     this.sync(cx);
-    const entries = this.entries(list);
-    // The archive watches every live terminal once per render (it throttles itself).
-    archive.observe(cx, all, entries);
-    // Recover only Herdr's managed path convention, with one unambiguous local
-    // repository. Cached Git identity takes precedence; never match arbitrary basenames.
-    for (const e of entries) {
-      if (e.space.machine || !e.meta?.unavailable || e.meta.repo) continue;
-      const managed = join(join(home(), ".herdr"), "worktrees");
-      if (!within(e.cwd, managed) || within(managed, e.cwd)) continue;
-      const parts = native(e.cwd).slice(native(managed).length + 1).split(/[/\\]/);
-      if (parts.length !== 2) continue;
-      const candidates = new Map(entries.filter(x => !x.space.machine && x.meta?.repo && !x.meta.linked && leaf(x.meta.main) === parts[0]).map(x => [x.meta.repo, x.meta]));
-      if (candidates.size === 1) {
-        const main = [...candidates.values()][0];
-        e.meta = { ...e.meta, repo: main.repo, main: main.main, root: e.cwd, linked: true, inferred: true };
-        const key = pathKey(null, e.cwd);
-        this.cache[key] = e.meta;
-        setShared(CACHE, { ...(shared(CACHE) ?? {}), [key]: e.meta });
-      }
+    const entries = this.entries(list, { persist: false });
+    const inferred = this.inferManaged(entries);
+    for (const [key, meta] of inferred) this.pendingCache.set(key, meta);
+    const spaceList = entries.map(e => e.space);
+    if (this.pendingCache.size || hasPendingWorkspaceRoots(spaceList) || hasPendingSpaceColors(spaceList)) {
+      this.schedulePublish(cx);
     }
     const projects = byOrder(projectGroups(entries), p => p.key, listOr(shared(PROJECT_ORDER)));
     const sessionOrder = listOr(shared(SESSION_ORDER));

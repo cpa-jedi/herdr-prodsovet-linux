@@ -72,7 +72,7 @@ export class Picker {
           const working = mine.find(a => a.status === "working" && a.focused) ?? mine.find(a => a.status === "working");
           return { w, ctx, displayName, mine, google: googleActivityColor(working ?? mine[0], byAddress, t), team: teamOf(mine.map((a) => a.address)) };
         })
-        .filter((c) => !f || [spaceLabel(w), c.displayName, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
+        .filter((c) => !f || [spaceLabel(w, { persist: false }), c.displayName, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
       return { w, ctxs };
     });
     const busy = groups.filter((p) => p.w.status && p.ctxs.length);
@@ -158,8 +158,8 @@ export class Picker {
           .font_semibold()
           .font_family(labelFont() ?? appearance().fonts.mono)
           .text_color(t.dim)
-          .child(h_flex().size(18).bg(spaceColor(t, r.w)).items_center().justify_center().font_family(appearance().fonts.mono).text_size(10.5).font_bold().text_color(contrastText(t, spaceColor(t, r.w))).child([...spaceLabel(r.w)][0]?.toUpperCase() ?? "?"))
-          .child(spaceLabel(r.w).toUpperCase());
+          .child(h_flex().size(18).bg(spaceColor(t, r.w)).items_center().justify_center().font_family(appearance().fonts.mono).text_size(10.5).font_bold().text_color(contrastText(t, spaceColor(t, r.w))).child([...spaceLabel(r.w, { persist: false })][0]?.toUpperCase() ?? "?"))
+          .child(spaceLabel(r.w, { persist: false }).toUpperCase());
       }
       if (r.kind === "earlier") {
         return h_flex()

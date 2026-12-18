@@ -13,7 +13,7 @@ const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
 let execFixture=null;
 let focusNow=()=>({space:'main',agent:'a1'});
-let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null;
+let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null, setSharedHook=null;
 const rolesDisk=new Map();
 function element(type='div') {
  const node={type,_children:[],events:{},attrs:{}};
@@ -37,7 +37,7 @@ const theme=()=>new Proxy({}, {get:()=> '#777777'});
 const host={
  spaces:()=>sp,panes:()=>ps,terminals:()=>ts,agents:()=>ag.map(a=>({...a})),props:()=>pr,
  machines:()=>machineList,focused:()=>focusNow(),
- shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
+ shared:k=>state.get(k),setShared:(k,v)=>{if(setSharedHook)setSharedHook(k,v);state.set(k,v);},home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
  checking:()=>!rolesStorageOn,
  readTextFile:async p=>{if(rolesReadHook)await rolesReadHook(p);return rolesDisk.has(p)?rolesDisk.get(p):null;},
  writeTextFile:async(p,text,expected)=>{
@@ -52,6 +52,7 @@ const host={
  layout:()=>({id:'sidebar',size:{px:width}}),setAgentOrder:x=>order=x,
  run:(name,args)=>calls.push({name,args}),notify:n=>calls.push({notify:n}),playSound:x=>calls.push({sound:x}),openOverlay:p=>calls.push({overlay:p}),closeOverlay:id=>calls.push({close:id}),
  knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
+ hc:args=>host.exec('hc',args),watchFolder:()=>Object.assign(new Promise(()=>{}),{cancel(){}}),
  exec:async(cmd,args,opts)=>{
    if(execFixture)return execFixture(cmd,args,opts);
    if(cmd==='hc'&&args[0]==='get'){
@@ -84,6 +85,9 @@ const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));awa
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
 const renameModule=await load(path.join(root,'mods/prodsovet/session-rename.js'));await renameModule.evaluate();
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
+const archiveModule=await load(path.join(root,'mods/prodsovet/archive.js'));await archiveModule.evaluate();
+const spacesModule=await load(path.join(root,'mods/prodsovet/spaces.js'));await spacesModule.evaluate();
+const pickerModule=await load(path.join(root,'mods/prodsovet/picker.js'));await pickerModule.evaluate();
 const allViewTasks=[];
 const spawnWithCancel=(fn,opts,viewTasks=null)=>{
  let done=false,cancelled=false,resolveFlush;
@@ -443,13 +447,14 @@ try {
    assert.equal(metadata.repo,main.repo);assert.ok(byId(tree,`checkout-${pathKey(null,metadata.root)}`));
    sp.pop();
  });
- await test('legacy missing managed checkout is grouped once and retains provenance',()=>{
+ await test('legacy missing managed checkout is grouped once and retains provenance',async()=>{
    const missing='/home/test/.herdr/worktrees/project/old';
    sp.push({id:'old',name:'old',machine:null,folder:missing,tabs:[]});
    owner.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true};
    owner.projects.checked.set(pathKey(null,missing),Date.now());
    tree=owner.render(cx);assert.ok(byId(tree,`checkout-${pathKey(null,missing)}`));
    assert.ok(text(tree).includes('Папка недоступна'));
+   await flush();
    assert.equal(state.get('projects.checkouts.v1')[pathKey(null,missing)].inferred,true);
    sp.pop();
  });
@@ -1414,6 +1419,221 @@ try {
      state.set('projects.view.v1',savedView??'projects');
      if(savedFilesAgents===undefined)state.delete('files.agents');else state.set('files.agents',savedFilesAgents);
      sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;focusNow=savedFocus;calls.length=0;
+   }
+ });
+
+ await test('A45: render never calls cx.notify or setShared across views and batches pending shared updates',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedView=state.get('projects.view.v1');
+   const savedRoots=state.get('files.workspace-roots'),savedColors=state.get('space.colors'),savedCheckouts=state.get('projects.checkouts.v1');
+   const savedChecking=rolesStorageOn;
+   const missing='/home/test/.herdr/worktrees/project/render-old';
+   const dirA=path.join(temp,'render-a'),dirB=path.join(temp,'render-b');
+   fs.mkdirSync(dirA,{recursive:true});fs.mkdirSync(dirB,{recursive:true});
+   let inRender=false;
+   const sharedWrites=[];
+   const renderCx={
+     notify(){if(inRender)throw Error('cx.notify called during render');},
+     stop_propagation(){},
+     timer:{every(){},after(){}},
+     focus_handle:()=>({focus(){}}),
+     spawn:(fn,opts)=>spawnWithCancel(fn,opts,null),
+   };
+   const guardRender=fn=>{inRender=true;try{return fn();}finally{inRender=false;}};
+   let inst,spacesView,pickerView,newMenuView;
+   try {
+     rolesStorageOn=true;
+     state.delete('files.workspace-roots');
+     state.delete('space.colors');
+     state.set('projects.checkouts.v1',{[pathKey(null,repo)]:main});
+     sp=[
+       {id:'rMain',name:'main',machine:null,folder:repo,active:true,tabs:[{id:'tMain',name:'1'}]},
+       {id:'rCold',name:'cold',machine:null,folder:'/home/test',active:false,tabs:[{id:'tCold',name:'1'}]},
+     ];
+     ps=[
+       {pane:'pMain',tab:'tMain',terminal:'aMain',cwd:repo,program:{agent:true,key:'claude',name:'Claude'}},
+       {pane:'pCold',tab:'tCold',terminal:'aCold',cwd:dirA,program:{agent:true,key:'codex',name:'Codex'}},
+     ];
+     ts=[
+       {address:'aMain',state:'live',cwd:repo,program:{agent:true,key:'claude',name:'Claude'}},
+       {address:'aCold',state:'live',cwd:dirA,program:{agent:true,key:'codex',name:'Codex'}},
+     ];
+     ag=[
+       {address:'aMain',pane:'pMain',space:'rMain',space_name:'main',tab:'tMain',status:'idle',program:{agent:true,key:'claude',name:'Claude'},pinned:false},
+       {address:'aCold',pane:'pCold',space:'rCold',space_name:'cold',tab:'tCold',status:'idle',program:{agent:true,key:'codex',name:'Codex'},pinned:false},
+     ];
+     pr={role:'projects'};
+     inst=new mod.namespace.Agents();inst.init({},renderCx);await flush();
+     inst.projects.checked.set(pathKey(null,repo),Date.now());
+     inst.projects.checked.set(pathKey(null,dirA),Date.now());
+     spacesView=new spacesModule.namespace.Spaces();spacesView.init({},renderCx);
+     pickerView=new pickerModule.namespace.Picker();pickerView.init({},renderCx);
+     pr={role:'new-menu',space:'rMain'};
+     newMenuView=new menu.namespace.default();newMenuView.init({},renderCx);
+     pr={role:'projects'};
+
+     // Introduce a new cold space + stale space color + missing managed worktree after init.
+     sp.push({id:'rLate',name:'late',machine:null,folder:'/home/test',active:false,tabs:[{id:'tLate',name:'1'}]});
+     sp.push({id:'rMiss',name:'old',machine:null,folder:missing,active:false,tabs:[]});
+     ps.push({pane:'pLate',tab:'tLate',terminal:'aLate',cwd:dirB,program:{agent:true,key:'codex',name:'Codex'}});
+     ts.push({address:'aLate',state:'live',cwd:dirB,program:{agent:true,key:'codex',name:'Codex'}});
+     ag.push({address:'aLate',pane:'pLate',space:'rLate',space_name:'late',tab:'tLate',status:'idle',program:{agent:true,key:'codex',name:'Codex'},pinned:false});
+     inst.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true};
+     inst.projects.checked.set(pathKey(null,dirB),Date.now());
+     inst.projects.checked.set(pathKey(null,missing),Date.now());
+     state.set('space.colors',{stale:'ansi1'});
+
+     setSharedHook=(k,v)=>{
+       if(inRender)throw Error(`setShared(${k}) called during render`);
+       sharedWrites.push(k);
+     };
+     for (const view of ['projects','sessions','archive']) {
+       state.set('projects.view.v1',view);
+       guardRender(()=>inst.render(renderCx));
+     }
+     guardRender(()=>spacesView.render(renderCx));
+     guardRender(()=>pickerView.render(renderCx));
+     pr={role:'new-menu',space:'rLate'};
+     guardRender(()=>newMenuView.render(renderCx));
+     pr={role:'projects'};
+
+     // Before async flush: nothing written to shared during render.
+     assert.deepEqual(sharedWrites,[]);
+     await flush();
+
+     // Batched updates: at most once per dirty key, and second render emits none.
+     assert.equal(sharedWrites.filter(k=>k==='files.workspace-roots').length,1);
+     assert.equal(sharedWrites.filter(k=>k==='space.colors').length,1);
+     assert.equal(sharedWrites.filter(k=>k==='projects.checkouts.v1').length,1);
+     assert.equal(state.get('files.workspace-roots').rLate,dirB);
+     assert.ok(state.get('space.colors').rLate && !state.get('space.colors').stale);
+     assert.equal(state.get('projects.checkouts.v1')[pathKey(null,missing)].inferred,true);
+
+     sharedWrites.length=0;
+     for (const view of ['projects','sessions','archive']) {
+       state.set('projects.view.v1',view);
+       guardRender(()=>inst.render(renderCx));
+     }
+     await flush();
+     assert.deepEqual(sharedWrites,[]);
+   } finally {
+     setSharedHook=null;
+     if(inst)await inst.close(renderCx);
+     archiveModule.namespace.archive.disabled=true;
+     archiveModule.namespace.archive.owner=null;
+     archiveModule.namespace.archive.loaded=false;
+     archiveModule.namespace.archive.journal=null;
+     rolesStorageOn=savedChecking;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedColors===undefined)state.delete('space.colors');else state.set('space.colors',savedColors);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
+   }
+ });
+
+ await test('A45: archive observes and updates journal only from owner timer, notifying only on real changes',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedView=state.get('projects.view.v1');
+   const savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   const savedChecking=rolesStorageOn;
+   const arc=archiveModule.namespace.archive;
+   let inRender=false;
+   const makeObsCx=()=>{
+     const timers=[];
+     let notifyCount=0;
+     const c={
+       get notifyCount(){return notifyCount;},
+       resetNotify(){notifyCount=0;},
+       get timers(){return timers;},
+       notify(){if(inRender)throw Error('cx.notify called during render');notifyCount++;},
+       stop_propagation(){},
+       timer:{every:(ms,fn)=>{const entry={ms,fn};timers.push(entry);return {cancel(){}};},after(){}},
+       focus_handle:()=>({focus(){}}),
+       spawn:(fn,opts)=>spawnWithCancel(fn,opts,null),
+     };
+     return c;
+   };
+   const cx1=makeObsCx(),cx2=makeObsCx();
+   let copy1,copy2;
+   try {
+     rolesStorageOn=true;
+     arc.owner=null;arc.loaded=false;arc.loading=false;arc.journal=null;arc.text=null;arc.readOnly=false;arc.note=null;arc.dirty=false;arc.urgent=false;arc.lastObserve=0;arc.mem={seen:new Set()};arc.lastSeen=new Map();arc.coreAt=Infinity;
+     const arcDir=path.join(temp,'arc-proj');
+     fs.mkdirSync(arcDir,{recursive:true});
+     git(arcDir,'init','-q');
+     git(arcDir,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init');
+     git(arcDir,'checkout','-qb','feat/a45');
+     sp=[{id:'spArc',name:'arc-proj',machine:null,folder:arcDir,active:true,tabs:[{id:'tbArc',name:'Claude task',named:true}]}];
+     ps=[{pane:'pArc',tab:'tbArc',terminal:'tArc',cwd:arcDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     ts=[{address:'tArc',pid:501,created_ms:1000,state:'live',cwd:arcDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:502,name:'claude',argv:['claude'],cwd:arcDir},argv:['claude'],labels:{'herdr.space':'spArc','herdr.tab':'tbArc'},title:'Claude task'}];
+     ag=[{address:'tArc',pane:'pArc',space:'spArc',space_name:'arc-proj',tab:'tbArc',status:'idle',program:{key:'claude',agent:true,name:'Claude'},pinned:false}];
+     state.set('files.workspace-roots',{spArc:arcDir});
+     state.delete('projects.checkouts.v1');
+     pr={role:'projects'};
+     setSharedHook=(k)=>{if(inRender)throw Error(`setShared(${k}) during render`);};
+
+     copy1=new mod.namespace.Agents();copy1.init({},cx1);
+     copy2=new mod.namespace.Agents();copy2.init({},cx2);
+     await flush();
+     assert.equal(arc.owner,copy1);
+     assert.equal(arc.loaded,true);
+     const timer1=cx1.timers.find(t=>t.ms===1000);
+     const timer2=cx2.timers.find(t=>t.ms===1000);
+     assert.ok(timer1&&timer2);
+
+     // Steady-state owner timer tick does not notify when nothing changed.
+     cx1.resetNotify();cx2.resetNotify();
+     timer1.fn(cx1);await flush();
+     assert.equal(cx1.notifyCount,0);
+
+     // Terminal vanishes: render on projects/archive MUST NOT observe, close, or notify.
+     ps=[];ts=[];ag=[];
+     for (const view of ['projects','archive']) {
+       state.set('projects.view.v1',view);
+       inRender=true;
+       const rendered=copy1.render(cx1);
+       inRender=false;
+       assert.equal(nodes(rendered).filter(n=>String(n.attrs.id).startsWith('arc-tArc')).length,0);
+     }
+     assert.equal(cx1.notifyCount,0);
+
+     // Owner timer observes vanished terminal, closes and enriches entry, and notifies.
+     timer1.fn(cx1);await flush();
+     assert.equal(cx1.notifyCount,1);
+     const closedEntry=Object.values(arc.journal.entries).find(e=>e.address==='tArc');
+     assert.equal(closedEntry?.state,'closed');
+     assert.equal(closedEntry?.project,'arc-proj');
+     assert.equal(closedEntry?.branch,'feat/a45');
+     inRender=true;
+     const arcTree=copy1.render(cx1);
+     inRender=false;
+     assert.ok(byId(arcTree,`arc-${closedEntry.key}`));
+
+     // Non-owner copy's timer stays idle while owner lives, then takes over after owner closes.
+     ts=[{address:'tArc2',pid:601,created_ms:2000,state:'live',cwd:arcDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:602,name:'claude',argv:['claude'],cwd:arcDir},argv:['claude'],labels:{'herdr.space':'spArc','herdr.tab':'tbArc'},title:'Second'}];
+     ps=[{pane:'pArc2',tab:'tbArc',terminal:'tArc2',cwd:arcDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     cx2.resetNotify();
+     timer2.fn(cx2);await flush();
+     assert.equal(cx2.notifyCount,0);
+     assert.equal(Object.values(arc.journal.entries).some(e=>e.address==='tArc2'),false);
+
+     await copy1.close(cx1);
+     assert.equal(arc.owner,null);
+     timer2.fn(cx2);await flush();
+     assert.equal(arc.owner,copy2);
+     assert.equal(cx2.notifyCount,1);
+     assert.equal(Object.values(arc.journal.entries).some(e=>e.address==='tArc2'),true);
+   } finally {
+     setSharedHook=null;
+     if(copy1)await copy1.close(cx1);
+     if(copy2)await copy2.close(cx2);
+     arc.disabled=true;arc.owner=null;arc.loaded=false;arc.journal=null;
+     rolesStorageOn=savedChecking;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
    }
  });
 

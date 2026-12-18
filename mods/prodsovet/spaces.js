@@ -13,8 +13,8 @@ import { appearance, fontSize, radius, labelFont, L } from "./appearance.js";
 
 import { div, svg } from "gpui-kit";
 import { selected, glitchy, px } from "./agency.js";
-import { spaceLabel, contrastText, safeTheme } from "./filesystem.js";
-import { spaceColor, spaceColors } from "./space-colors.js";
+import { spaceLabel, syncWorkspaceRoots, contrastText, safeTheme } from "./filesystem.js";
+import { spaceColor, syncSpaceColors } from "./space-colors.js";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
@@ -77,6 +77,8 @@ export class Spaces {
       else delete this.reconnecting[name];
     }
     this.folded = new Set(stored("machines.folded", []));
+    syncWorkspaceRoots();
+    syncSpaceColors();
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`).
@@ -86,8 +88,11 @@ export class Spaces {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
+    const ps = panes();
+    syncWorkspaceRoots(sp, ps);
+    syncSpaceColors(sp);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
-    const due = this.due(now, sp, panes());
+    const due = this.due(now, sp, ps);
     if (due.size) this.refreshGit(due, cx);
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
   }
@@ -399,6 +404,7 @@ export class Spaces {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const fill = spaceColor(t, w);
+    const label = spaceLabel(w, { persist: false });
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -445,9 +451,9 @@ export class Spaces {
           .when(Boolean(tree), el => el.pl(22).child(svg(px("branch")).size(15).text_color(t.dim)))
           // A square letter tile, like the page's AGENCY chip: ink on the space's color.
           .when(!tree, el => el.child(h_flex().size(18).flex_none().bg(fill).items_center().justify_center()
-            .font_family(appearance().fonts.mono).text_size(10.5).font_weight(appearance().weights.bold).text_color(contrastText(t, fill)).child([...spaceLabel(w)][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(spaceLabel(w)))
-          .child(g ? this.gitTail(g, tree, spaceLabel(w), t) : div().flex_1()),
+            .font_family(appearance().fonts.mono).text_size(10.5).font_weight(appearance().weights.bold).text_color(contrastText(t, fill)).child([...label][0]?.toUpperCase() ?? "?")))
+          .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(label))
+          .child(g ? this.gitTail(g, tree, label, t) : div().flex_1()),
       );
   }
 
@@ -469,7 +475,6 @@ export class Spaces {
   render() {
     const t = safeTheme(theme());
     const collapsed = narrow();
-    spaceColors();
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(34).pl(16).pr(10).items_center().justify_between().text_size(fontSize("files.body")).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())

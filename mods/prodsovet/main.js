@@ -21,7 +21,8 @@ import { GitHub } from "./github.js";
 import { mini, word, artFrame, artPath, ART_FRAMES, ART_KINDS } from "./creatures.js";
 import { agency, accentOf, railFrames, glitchy, icon, settled, watchBackground } from "./agency.js";
 
-import { workspace, newTerminal, tilde, thisComputer, safeTheme, contrastText, processClipboardRestore } from "./filesystem.js";
+import { workspace, syncWorkspaceRoots, newTerminal, tilde, thisComputer, safeTheme, contrastText, processClipboardRestore } from "./filesystem.js";
+import { syncSpaceColors } from "./space-colors.js";
 import Tabs from "./file-tabs.js";
 import NewMenu from "./file-new-menu.js";
 import TabMenu from "./file-tab-menu.js";
@@ -305,6 +306,8 @@ class Zoo {
 
 const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, pane: PaneHead, status: Status, limits: LimitsView };
 
+let filesAgentsOwner = null;
+
 export default class ProdSovet extends View {
   init(p, cx) {
     // Pane headers get {pane, terminal} without a role.
@@ -312,10 +315,16 @@ export default class ProdSovet extends View {
     const pr = props() ?? {};
     const role = pr.role ?? (pr.pane ? "pane" : pr.overlay && "title" in pr ? "toast" : "brand");
     this.role = role;
+    this.syncFilesAgentsScheduled = false;
     this.impl = new (ROLES[role] ?? Brand)();
     this.impl.init?.(p, cx);
     if (role === "status") {
-      for (const s of spaces()) workspace(s.id);
+      if (!filesAgentsOwner) filesAgentsOwner = this;
+      this.syncStatusShared();
+      cx.timer.every(1000, () => {
+        if (!filesAgentsOwner) filesAgentsOwner = this;
+        if (filesAgentsOwner === this) this.syncStatusShared();
+      });
       cx.spawn(async cx => { for (;;) {
         const c = await nextCommand(), name = c?.name ?? c?.command ?? c;
         if (name === "new-terminal") newTerminal();
@@ -331,16 +340,42 @@ export default class ProdSovet extends View {
       } });
     }
   }
-  render(cx) {
-    if (this.role === "status") processClipboardRestore(cx);
+  syncFilesAgents() {
+    if (filesAgentsOwner !== this) return;
     const f = focused();
-    if (f?.terminal && f?.space) {
-      const agents = shared("files.agents") ?? {};
-      if (agents[f.space] !== f.terminal) setShared("files.agents", { ...agents, [f.space]: f.terminal });
+    if (!f?.terminal || !f?.space) return;
+    const agents = shared("files.agents") ?? {};
+    if (agents[f.space] !== f.terminal) setShared("files.agents", { ...agents, [f.space]: f.terminal });
+  }
+  syncStatusShared() {
+    if (filesAgentsOwner !== this) return;
+    syncWorkspaceRoots();
+    syncSpaceColors();
+    this.syncFilesAgents();
+  }
+  render(cx) {
+    if (this.role === "status") {
+      processClipboardRestore(cx);
+      if (!filesAgentsOwner) filesAgentsOwner = this;
+      if (filesAgentsOwner === this && !this.syncFilesAgentsScheduled) {
+        const f = focused();
+        if (f?.terminal && f?.space && (shared("files.agents") ?? {})[f.space] !== f.terminal && cx?.spawn) {
+          this.syncFilesAgentsScheduled = true;
+          cx.spawn(async () => {
+            try {
+              await Promise.resolve();
+              this.syncFilesAgents();
+            } finally {
+              this.syncFilesAgentsScheduled = false;
+            }
+          });
+        }
+      }
     }
     return this.impl.render(cx);
   }
   async close(cx) {
+    if (filesAgentsOwner === this) filesAgentsOwner = null;
     await this.impl.close?.(cx);
   }
 }

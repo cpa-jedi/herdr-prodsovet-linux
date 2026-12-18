@@ -9,7 +9,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import * as herdr from "herdr";
 import { appearance, fontSize, L, radius } from "./appearance.js";
-import { python } from "./filesystem.js";
+import { python, workspace, spaceLabel } from "./filesystem.js";
 import { pathKey } from "./project-model.js";
 import * as A from "./archive-model.js";
 import { SESSION_NAMES_KEY, customSessionName } from "./session-names.js";
@@ -83,13 +83,15 @@ class ArchiveService {
     if (this.owner !== copy) return;
     if (!this.loaded) { this.load(cx); return; }
     const j = this.journal, now = Date.now();
-    this.observe(cx, null, null, true);
-    if (A.confirmExits(j, now)) this.mark(true);
+    const obs = this.observe(cx, null, null, true, false);
+    const exited = A.confirmExits(j, now);
+    if (exited) this.mark(true);
     if (now - this.lastPrune > PRUNE_EVERY_MS) { this.lastPrune = now; if (A.prune(j, now)) this.mark(false); }
     if (herdr.window?.()?.visible !== false && now - this.lastCore > CORE_EVERY_MS) this.coreAt = Math.min(this.coreAt, now);
     if (now >= this.coreAt) this.core(cx);
     this.resolve(cx, now);
     if (this.urgent || (this.dirty && now - this.lastWrite > BATCH_MS)) this.flush(cx);
+    if (obs?.notify || exited) cx.notify();
   }
 
   mark(urgent) { this.dirty = true; if (urgent) this.urgent = true; }
@@ -120,50 +122,69 @@ class ArchiveService {
       this.loading = false;
       this.lastPrune = 0;
       this.coreAt = Date.now();
+      this.observe(cx, null, null, true, false);
       cx.notify();
     });
   }
 
+  refreshSpaceMeta(spaceList = herdr.spaces(), paneList = herdr.panes()) {
+    const cache = this.owner?.projects?.cache ?? herdr.shared?.("projects.checkouts.v1") ?? {};
+    this.spaceMeta = new Map(spaceList.map(space => {
+      const cwd = workspace(space.id, { persist: false, spaces: spaceList, panes: paneList }).cwd || space.folder;
+      const label = spaceLabel(space, { persist: false, spaces: spaceList, panes: paneList });
+      return [space.id, { space, cwd, label, meta: cache[pathKey(space.machine, cwd)] }];
+    }));
+  }
+
   // One snapshot of live terminals: generations, launches, enrichment.
-  observe(cx, all, entries, fromTimer = false) {
-    if (this.disabled || !this.loaded) return;
+  // Called only from owner timer/tasks (never during render).
+  observe(cx, all = null, entries = null, fromTimer = false, notifyUi = true) {
+    if (this.disabled || !this.loaded) return null;
     const now = Date.now();
-    if (entries) this.spaceMeta = new Map(entries.map(e => [e.space.id, e]));
-    if (!fromTimer && now - this.lastObserve < OBSERVE_MS) return;
+    if (!fromTimer && now - this.lastObserve < OBSERVE_MS) return null;
     this.lastObserve = now;
+    const spaceList = herdr.spaces();
+    const paneList = herdr.panes();
+    if (entries) this.spaceMeta = new Map(entries.map(e => [e.space.id, e]));
+    else this.refreshSpaceMeta(spaceList, paneList);
     const j = this.journal;
     const snap = A.snapshot({
       terminals: all ?? herdr.terminals(),
-      panes: herdr.panes(),
-      spaces: herdr.spaces(),
+      panes: paneList,
+      spaces: spaceList,
       machines: herdr.machines(),
       sessionNames: herdr.shared?.(SESSION_NAMES_KEY),
     });
     const r = A.observe(j, snap, now, this.mem);
     for (const o of snap.terms.values()) this.lastSeen.set(o.tk, now);
-    if (this.enrich()) this.mark(false);
-    for (const ev of A.checkLaunches(j, snap.terms, now)) {
+    const enriched = this.enrich();
+    const launches = A.checkLaunches(j, snap.terms, now);
+    for (const ev of launches) {
       this.busyKeys.delete(ev.key);
       if (!ev.ok) herdr.notify({ title: L("Could not resume", "Не удалось возобновить"), body: L("The program did not start in the new tab. The card stays in the archive.", "Программа не запустилась в новой вкладке. Карточка осталась в архиве."), level: "warning" });
       this.mark(true);
     }
     if (r.urgent) this.mark(true);
-    else if (r.changed) this.mark(false);
+    else if (r.changed || enriched.changed) this.mark(false);
     if (r.vanished.length) this.coreAt = Math.min(this.coreAt, now + 1000);
-    if (r.urgent && cx) cx.notify();
+    const shouldNotify = Boolean(r.urgent || launches.length || enriched.closedChanged);
+    if (notifyUi && shouldNotify && cx) cx.notify();
+    return { ...r, enriched: enriched.changed, closedChanged: enriched.closedChanged, notify: shouldNotify };
   }
 
   // Project, checkout and branch from the project tree's cache.
   // Live records track updates; closed records without metadata fill in once.
   enrich() {
-    let changed = false;
+    let changed = false, closedChanged = false;
     const apply = (e, m) => {
       const meta = m.meta ?? {};
       const root = meta.root ?? null, project = meta.repo ? meta.main?.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? null : m.label ?? null;
       const branch = meta.branch ?? null;
       if (e.checkoutRoot !== root || e.project !== project || e.branch !== branch) {
         e.checkoutRoot = root; e.project = project; e.branch = branch; changed = true;
+        return true;
       }
+      return false;
     };
     for (const cur of Object.values(this.journal.live)) {
       const e = cur.key ? this.journal.entries[cur.key] : null;
@@ -173,9 +194,9 @@ class ArchiveService {
     for (const e of Object.values(this.journal.entries)) {
       if (e.state !== "closed" || e.project !== null || e.checkoutRoot !== null || e.branch !== null) continue;
       const m = this.spaceMeta.get(e.space);
-      if (m) apply(e, m);
+      if (m && apply(e, m)) closedChanged = true;
     }
-    return changed;
+    return { changed, closedChanged };
   }
 
   ready(machine) {
@@ -191,10 +212,15 @@ class ArchiveService {
     const sentAt = Date.now();
     cx.spawn(async cx => {
       try {
+        const prevState = this.coreState;
         let res = null;
         try { res = await hcRun(["ls", "--all", "--json"]); } catch { res = null; }
         const list = A.parseCoreList(res);
-        if (!list) { this.coreState = "unknown"; return; }
+        if (!list) {
+          this.coreState = "unknown";
+          if (prevState !== "unknown") cx.notify();
+          return;
+        }
         this.coreState = "ok";
         const j = this.journal;
         const r = A.reconcile(j, list, { sentAt, now: Date.now(), ready: m => this.ready(m), seenSince: (tk, at) => (this.lastSeen.get(tk) ?? 0) > at });
@@ -202,9 +228,10 @@ class ArchiveService {
         for (const address of r.need) {
           try { const d = A.parseCoreTerminal(await hcRun(["get", address, "--json"])); if (d) details.push(d); } catch { /* next pass */ }
         }
-        if (A.applyDetails(j, details, Date.now()) || r.urgent) { this.mark(true); this.flush(cx); }
+        const applied = A.applyDetails(j, details, Date.now());
+        if (applied || r.urgent) { this.mark(true); this.flush(cx); }
         if (r.need.length >= A.DETAILS_PER_PASS) this.coreAgain = true;
-        cx.notify();
+        if (applied || r.urgent || prevState !== "ok") cx.notify();
       } finally {
         this.coreBusy = false;
         this.lastCore = Date.now();
@@ -238,8 +265,10 @@ class ArchiveService {
         const matched = Object.values(results).some(x => x.status === "matched");
         const settled = A.applyResolver(j, req, results, Date.now(), sent);
         this.mark(matched || settled);
-        if (matched || settled) this.flush(cx);
-        cx.notify();
+        if (matched || settled) {
+          this.flush(cx);
+          cx.notify();
+        }
       } finally { this.resolving = false; }
     });
   }
@@ -365,7 +394,7 @@ class ArchiveService {
       try { res = await herdr.exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 20000 }); }
       catch {
         A.launchUncertain(j, key, Date.now());
-        this.observe(cx, null, null, true);
+        this.observe(cx, null, null, true, false);
         this.mark(true);
         this.flush(cx);
         cx.notify();
@@ -374,7 +403,7 @@ class ArchiveService {
       const ans = A.parseDoResult(res);
       if (ans.error === "no-answer" || ans.error === "bad-answer") {
         A.launchUncertain(j, key, Date.now());
-        this.observe(cx, null, null, true);
+        this.observe(cx, null, null, true, false);
         this.mark(true);
         this.flush(cx);
         cx.notify();
