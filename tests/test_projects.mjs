@@ -2298,5 +2298,63 @@ try {
    }
  });
 
+ await test('A47: git project header uses main checkout space.named, keeps tooltip and worktree intact, and resets to folder name',()=>{
+   const namedEntry=(id,cwd,meta,{named=false,name='',label=id}={})=>({space:{id,machine:null,named,name,tabs:[]},cwd,meta,label,members:[]});
+   // Unnamed git project falls back to folder name.
+   assert.equal(projectGroups([namedEntry('m',repo,main,{named:false,name:'~'})])[0].name,'project');
+   assert.equal(projectGroups([entry('m',repo,main)])[0].name,'project');
+   // Named main checkout overrides folder name, regardless of entry order relative to worktree.
+   assert.equal(projectGroups([namedEntry('m',repo,main,{named:true,name:'My Project'})])[0].name,'My Project');
+   assert.equal(projectGroups([namedEntry('w',wt,linked,{named:true,name:'WT Label'}),namedEntry('m',repo,main,{named:true,name:'My Project'})])[0].name,'My Project');
+   // Multiple spaces in main checkout: skips unnamed, picks first named deterministically.
+   assert.equal(projectGroups([namedEntry('m1',repo,main,{named:false,name:'project'}),namedEntry('m2',repo,main,{named:true,name:'Second'})])[0].name,'Second');
+   assert.equal(projectGroups([namedEntry('m1',repo,main,{named:true,name:'First'}),namedEntry('m2',repo,main,{named:true,name:'Second'})])[0].name,'First');
+   // Reset (named: false or empty/whitespace name) restores folder name.
+   assert.equal(projectGroups([namedEntry('m',repo,main,{named:false,name:'My Project'})])[0].name,'project');
+   assert.equal(projectGroups([namedEntry('m',repo,main,{named:true,name:''})])[0].name,'project');
+   assert.equal(projectGroups([namedEntry('m',repo,main,{named:true,name:'   '})])[0].name,'project');
+   assert.equal(projectGroups([namedEntry('m1',repo,main,{named:true,name:'   '}),namedEntry('m2',repo,main,{named:true,name:'Real'})])[0].name,'Real');
+   // Worktree space name never overrides the git project name (with or without main checkout).
+   assert.equal(projectGroups([namedEntry('m',repo,main),namedEntry('w',wt,linked,{named:true,name:'WT Only'})])[0].name,'project');
+   assert.equal(projectGroups([namedEntry('w',wt,linked,{named:true,name:'WT Only'})])[0].name,'project');
+   // Non-git folder keeps e.label unchanged.
+   const folderMeta={cwd:'/tmp/notes',on:null,kind:'folder'};
+   assert.equal(projectGroups([namedEntry('f','/tmp/notes',folderMeta,{named:false,name:'notes',label:'notes'})])[0].name,'notes');
+   assert.equal(projectGroups([namedEntry('f','/tmp/notes',folderMeta,{named:true,name:'Custom Notes',label:'Custom Notes'})])[0].name,'Custom Notes');
+   assert.equal(projectGroups([namedEntry('f','/tmp/notes',undefined,{named:false,name:'~',label:'~'})])[0].name,'~');
+   // Rendered tree: header reflects renamed main space, tooltip keeps folder path, worktree header keeps branch.
+   const savedMain={named:sp[0].named,name:sp[0].name};
+   const savedWt={named:sp[1].named,name:sp[1].name};
+   const savedView=state.get('projects.view.v1');
+   try {
+     state.set('projects.view.v1','projects');
+     sp[0].named=true;sp[0].name='Renamed Project';
+     sp[1].named=true;sp[1].name='Renamed Worktree';
+     const rendered=owner.render(cx);
+     const projRow=byId(rendered,pid);
+     assert.ok(projRow);
+     assert.ok(text(projRow).includes('Renamed Project'));
+     const titleNode=nodes(projRow).find(n=>n.attrs.tooltip&&text(n)==='Renamed Project');
+     assert.ok(titleNode,'project title node with tooltip should exist');
+     assert.ok(String(titleNode.attrs.tooltip).includes(repo),'project header tooltip must still include folder path');
+     const wtRow=byId(rendered,cid);
+     assert.ok(wtRow);
+     assert.ok(text(wtRow).includes('feature/dashboard'));
+     assert.ok(!text(wtRow).includes('Renamed Worktree'));
+     assert.ok(!text(wtRow).includes('Renamed Project'));
+     // Reset via named=false restores folder name in rendered header.
+     sp[0].named=false;sp[0].name='~';
+     const resetTree=owner.render(cx);
+     const resetRow=byId(resetTree,pid);
+     assert.ok(text(resetRow).includes('project'));
+     assert.ok(!text(resetRow).includes('Renamed Project'));
+   } finally {
+     sp[0].named=savedMain.named;sp[0].name=savedMain.name;
+     sp[1].named=savedWt.named;sp[1].name=savedWt.name;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     tree=owner.render(cx);
+   }
+ });
+
  console.log(`${n} project tree tests passed`);
 } finally {fs.rmSync(temp,{recursive:true,force:true});}

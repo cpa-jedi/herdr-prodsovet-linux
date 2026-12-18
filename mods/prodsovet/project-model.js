@@ -59,6 +59,9 @@ export function projectGroups(entries) {
   }
   for (const p of projects.values()) {
     p.checkouts.sort((a, b) => Number(Boolean(a.meta.linked)) - Number(Boolean(b.meta.linked)));
+    const main = p.checkouts.find(c => c.meta.repo && !c.meta.linked);
+    const custom = main?.spaces.find(s => s.named && typeof s.name === "string" && s.name.trim())?.name;
+    if (custom) p.name = custom;
     for (const c of p.checkouts) c.members.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   }
   return [...projects.values()];
