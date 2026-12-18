@@ -170,13 +170,13 @@ export class Agents {
   }
 
   // The archive's journal: the owning copy writes what is still unsaved.
-  async close(_cx) {
+  async close(cx) {
     this.needsTip?.dispose();
     this.permActions?.dispose();
     userConfig.detach(this.configCx);
     if (this.projects) {
       roles.detach(this.rolesCx);
-      await archive.release(this);
+      await archive.release(this, cx);
     }
   }
 

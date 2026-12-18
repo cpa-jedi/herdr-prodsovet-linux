@@ -15,7 +15,7 @@ import { archive, ArchiveView } from "./archive.js";
 import { roles } from "./roles.js";
 import { normalizeAgentType } from "./roles-model.js";
 
-const isAuthoritative = m => Boolean(m) && !m.inferred && (!m.unavailable || Boolean(m.repo));
+const hasVerifiedIdentity = m => Boolean(m) && !m.inferred && (!m.unavailable || Boolean(m.repo));
 
 const CACHE = "projects.checkouts.v1";
 const FOLDS = "projects.folded.v1";
@@ -52,7 +52,8 @@ export class ProjectTree {
     this.cache = isRecord(cache) ? { ...cache } : {};
     this.folded = new Set(listOr(shared(FOLDS)));
     this.pending = new Set();
-    this.pendingCache = new Map();
+    this.pendingInferred = new Map();
+    this.pendingSyncCache = new Map();
     this.publishScheduled = false;
     this.queue = new Map();
     this.workers = 0;
@@ -86,7 +87,7 @@ export class ProjectTree {
     for (const e of entries) {
       if (e.space.machine || !e.meta?.unavailable || e.meta.repo) continue;
       const key = pathKey(null, e.cwd);
-      if (isAuthoritative(saved[key])) {
+      if (hasVerifiedIdentity(saved[key])) {
         e.meta = saved[key];
         this.cache[key] = saved[key];
         continue;
@@ -107,18 +108,18 @@ export class ProjectTree {
     return updates;
   }
 
-  flushCache() {
-    if (!this.pendingCache.size) return false;
+  flushInferredCache() {
+    if (!this.pendingInferred.size) return false;
     const saved = shared(CACHE) ?? {};
     let next = null;
-    for (const [key, meta] of this.pendingCache) {
+    for (const [key, meta] of this.pendingInferred) {
       const savedMeta = saved[key];
       const localMeta = this.cache[key];
-      if (!isAuthoritative(meta) && isAuthoritative(savedMeta)) {
+      if (hasVerifiedIdentity(savedMeta)) {
         this.cache[key] = savedMeta;
         continue;
       }
-      if (!isAuthoritative(meta) && isAuthoritative(localMeta)) {
+      if (hasVerifiedIdentity(localMeta)) {
         continue;
       }
       if (JSON.stringify(savedMeta) !== JSON.stringify(meta)) {
@@ -126,7 +127,28 @@ export class ProjectTree {
         next[key] = meta;
       }
     }
-    this.pendingCache.clear();
+    this.pendingInferred.clear();
+    if (!next) return false;
+    setShared(CACHE, next);
+    return true;
+  }
+
+  flushSyncCache() {
+    if (!this.pendingSyncCache.size) return false;
+    const saved = shared(CACHE) ?? {};
+    let next = null;
+    for (const [key, meta] of this.pendingSyncCache) {
+      const savedMeta = saved[key];
+      if (!meta.repo && meta.unavailable && savedMeta?.repo && !savedMeta?.inferred) {
+        this.cache[key] = savedMeta;
+        continue;
+      }
+      if (JSON.stringify(savedMeta) !== JSON.stringify(meta)) {
+        if (!next) next = { ...saved };
+        next[key] = meta;
+      }
+    }
+    this.pendingSyncCache.clear();
     if (!next) return false;
     setShared(CACHE, next);
     return true;
@@ -136,10 +158,8 @@ export class ProjectTree {
     syncWorkspaceRoots();
     syncSpaceColors();
     const inferred = this.inferManaged(this.entries([], { persist: false }));
-    for (const [key, meta] of inferred) {
-      if (!this.pendingCache.has(key)) this.pendingCache.set(key, meta);
-    }
-    this.flushCache();
+    for (const [key, meta] of inferred) this.pendingInferred.set(key, meta);
+    this.flushInferredCache();
   }
 
   schedulePublish(cx) {
@@ -172,11 +192,12 @@ export class ProjectTree {
             try {
               const next = await inspectCheckout(exec, cwd, on, this.cache[key]);
               const saved = shared(CACHE) ?? {};
-              if (!isAuthoritative(next) && isAuthoritative(saved[key])) {
+              if (!next.repo && next.unavailable && saved[key]?.repo && !saved[key]?.inferred) {
                 this.cache[key] = saved[key];
               } else {
                 this.cache[key] = next;
-                this.pendingCache.set(key, next);
+                this.pendingInferred.delete(key);
+                this.pendingSyncCache.set(key, next);
               }
             } finally {
               this.checked.set(key, Date.now());
@@ -186,7 +207,7 @@ export class ProjectTree {
         } finally {
           this.workers--;
           if (this.workers === 0 && !this.queue.size) {
-            this.flushCache();
+            this.flushSyncCache();
             cx.notify();
           }
         }
@@ -241,10 +262,8 @@ export class ProjectTree {
     archive.scheduleFromRender(all, spaceList, allPanes);
     const entries = this.entries(list, { persist: false, spaces: spaceList, panes: allPanes });
     const inferred = this.inferManaged(entries);
-    for (const [key, meta] of inferred) {
-      if (!this.pendingCache.has(key)) this.pendingCache.set(key, meta);
-    }
-    if (this.pendingCache.size || hasPendingWorkspaceRoots(spaceList, allPanes) || hasPendingSpaceColors(spaceList)) {
+    for (const [key, meta] of inferred) this.pendingInferred.set(key, meta);
+    if (this.pendingInferred.size || hasPendingWorkspaceRoots(spaceList, allPanes) || hasPendingSpaceColors(spaceList)) {
       this.schedulePublish(cx);
     }
     const projects = byOrder(projectGroups(entries), p => p.key, listOr(shared(PROJECT_ORDER)));

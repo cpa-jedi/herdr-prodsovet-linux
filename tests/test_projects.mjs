@@ -1652,7 +1652,7 @@ try {
    }
  });
 
- await test('V46: ProjectTree.sync batches Git checkouts and stale inferred never overwrites verified shared metadata',async()=>{
+ await test('V46: ProjectTree.sync batches staggered Git checkouts across renders, preserves plain-folder unavailable, and protects verified cache from inferred',async()=>{
    const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr;
    const savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
    const projectsMod=await load(path.join(root,'mods/prodsovet/projects.js'));
@@ -1670,12 +1670,13 @@ try {
        return {cancel(){},is_done:()=>done};
      },
    };
-   const d1=path.join(temp,'batch-1'),d2=path.join(temp,'batch-2'),d3=path.join(temp,'batch-3');
+   const d1=path.join(temp,'batch-1'),d2=path.join(temp,'batch-2'),d3=path.join(temp,'batch-3'),dPlain=path.join(temp,'batch-plain');
    for (const d of [d1,d2,d3]) {
      fs.mkdirSync(d,{recursive:true});
      git(d,'init','-q');
      git(d,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init');
    }
+   fs.mkdirSync(dPlain,{recursive:true});
    try {
      state.delete('projects.checkouts.v1');
      state.set('files.workspace-roots',{b1:d1,b2:d2,b3:d3});
@@ -1685,19 +1686,64 @@ try {
        {id:'b3',name:'b3',machine:null,folder:d3,tabs:[]},
      ];
      ps=[];ts=[];ag=[];
+     const resolvers=new Map();
+     execFixture=async (_cmd,args,opts)=>{
+       if(args.includes('--show-toplevel')){
+         await new Promise(resolve=>resolvers.set(opts.cwd,resolve));
+       }
+       const r=spawnSync('git',args,{cwd:opts.cwd,encoding:'utf8'});
+       return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??''};
+     };
      setSharedHook=(k)=>{if(k==='projects.checkouts.v1')sharedWrites.push(k);};
      proj.init(batchCx);
+     const fakeOwner={tree:()=>[],status:()=>element(),folded:new Set(),since:()=>0};
+     const waitUntil=async(pred)=>{for(let i=0;i<20&&!pred();i++)await new Promise(r=>setImmediate(r));assert.ok(pred());};
+     await waitUntil(()=>resolvers.size===3);
+
+     // Staggered worker responses with render() + publishShared() in between must NOT split the Git batch.
+     resolvers.get(d1)();
+     await waitUntil(()=>Boolean(proj.cache[pathKey(null,d1)]?.repo));
+     proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     await Promise.resolve();
+     assert.equal(sharedWrites.length,0,'worker 1 alone must not publish while worker 2 and 3 run');
+     assert.equal(notifyCount,0);
+
+     resolvers.get(d2)();
+     await waitUntil(()=>Boolean(proj.cache[pathKey(null,d2)]?.repo));
+     proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     await Promise.resolve();
+     assert.equal(sharedWrites.length,0,'worker 2 + intermediate render must still hold batch');
+     assert.equal(notifyCount,0);
+
+     resolvers.get(d3)();
      await flush();
-     assert.equal(sharedWrites.length,1,'3 checkouts publish in a single batched setShared');
+     assert.equal(sharedWrites.length,1,'all 3 staggered checkouts publish in a single batched setShared');
      assert.equal(notifyCount,1,'batch notifies once on completion');
 
+     // 4a) Plain folder transitioning from kind:"folder" to unavailable must NOT be suppressed.
+     execFixture=async ()=>({code:1,stdout:'',stderr:'permission denied'});
+     const plainKey=pathKey(null,dPlain);
+     sp.push({id:'bPlain',name:'plain',machine:null,folder:dPlain,tabs:[]});
+     state.set('files.workspace-roots',{...state.get('files.workspace-roots'),bPlain:dPlain});
+     state.set('projects.checkouts.v1',{...state.get('projects.checkouts.v1'),[plainKey]:{cwd:dPlain,on:null,kind:'folder'}});
+     proj.cache[plainKey]={cwd:dPlain,on:null,kind:'folder'};
+     proj.checked.delete(plainKey);
+     sharedWrites.length=0;
+     proj.sync(batchCx);
+     await flush();
+     assert.equal(proj.cache[plainKey].unavailable,true);
+     assert.equal(state.get('projects.checkouts.v1')[plainKey].unavailable,true);
+     const plainTree=proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     assert.ok(text(plainTree).includes('Папка недоступна'));
+     sp.pop();
+
      // Race: render stages inferred metadata, but verified Git identity arrives in shared before publish runs.
+     execFixture=null;
      const missing='/home/test/.herdr/worktrees/batch-1/feat-x';
      const missingKey=pathKey(null,missing);
      sp.push({id:'bMiss',name:'feat-x',machine:null,folder:missing,tabs:[]});
      proj.cache[missingKey]={cwd:missing,on:null,unavailable:true};
      proj.checked.set(missingKey,Date.now());
-     const fakeOwner={tree:()=>[],status:()=>element(),folded:new Set(),since:()=>0};
      proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
      assert.equal(proj.cache[missingKey].inferred,true);
 
@@ -1710,7 +1756,7 @@ try {
      assert.equal(state.get('projects.checkouts.v1')[missingKey].inferred,undefined);
      assert.equal(proj.cache[missingKey].branch,'real-verified');
    } finally {
-     setSharedHook=null;
+     execFixture=null;setSharedHook=null;
      sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
      if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
      if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
@@ -1730,7 +1776,7 @@ try {
      arc.writing=false;arc.writingPromise=null;arc.lastObserve=0;arc.mem={seen:new Set()};arc.lastSeen=new Map();arc.coreAt=Infinity;
      arc.copies.clear();arc.lastObservedTerms.clear();arc.pendingRenderSnapshots.length=0;arc.urgentObservePending=false;
      arc.loadState=null;arc.coreTask=null;arc.resolveTask=null;arc.writeState=null;arc.observeState=null;
-     arc.resolving=false;arc.coreBusy=false;
+     arc.resolving=false;arc.coreBusy=false;arc.resolverMissing=false;arc.resolverCheckedAt=0;
    };
    const makeObsCx=()=>{
      const timers=[];
@@ -1793,7 +1839,7 @@ try {
      assert.ok(cx1.notifyCount>=1);
      assert.equal(cx2.notifyCount,0,'non-owner must not observe or notify');
 
-     // 2) Stale resolver matched response (epoch changed) must NOT trigger notify or flush.
+     // 2) Stale resolver matched response (epoch bumped while awaiting resolver) must NOT trigger notify or flush.
      const liveTk='/tEpoch/1000/1';
      const liveKey='/tEpoch/1000/1/1';
      arc.journal.entries[liveKey]={
@@ -1803,14 +1849,24 @@ try {
      };
      const resolverPath=path.join(temp,'app','mods','prodsovet','sessions.py');
      rolesDisk.set(resolverPath,'# stub');
-     const fakeReq={version:A.namespace.VERSION,requestId:'r-stale',entries:[{entryId:liveKey,kind:'claude',cwd:fastDir,pid:801,createdMs:1000,startedMs:1000,endedMs:null,state:'live',profile:null}],taken:[]};
-     const sentCtx=A.namespace.resolverContext(arc.journal,fakeReq);
-     arc.journal.entries[liveKey].epoch=1; // recovery bumped epoch before response came back
-     execFixture=async(cmd)=>({code:0,stdout:JSON.stringify({version:A.namespace.VERSION,requestId:'r-stale',results:{[liveKey]:{status:'matched',sessionId:'0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab',evidence:'process'}}}),stderr:''});
+     arc.resolverMissing=false;arc.resolverCheckedAt=0;
+     let resolvedArgs=null;
+     execFixture=async(cmd,args)=>{
+       if(cmd==='python3'&&args[0]===resolverPath){
+         const req=JSON.parse(args[1]);
+         resolvedArgs=req;
+         assert.ok(req.entries.some(e=>e.entryId===liveKey),'real resolver request must include liveKey');
+         // Epoch bumps while resolver process is running.
+         arc.journal.entries[liveKey].epoch=1;
+         return {code:0,stdout:JSON.stringify({version:req.version,requestId:req.requestId,results:{[liveKey]:{status:'matched',sessionId:'0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab',evidence:'process'}}}),stderr:''};
+       }
+       return {code:0,stdout:'',stderr:''};
+     };
      const writesBefore=calls.filter(c=>c.write).length;
      cx1.resetNotify();
      arc.resolve(cx1,Date.now());
      await flush();
+     assert.ok(resolvedArgs,'resolver must have run');
      assert.equal(cx1.notifyCount,0,'stale matched response rejected by epoch must not notify');
      assert.equal(calls.filter(c=>c.write).length,writesBefore,'stale matched response must not flush');
      assert.equal(arc.journal.entries[liveKey].sessionId,undefined);
@@ -1861,6 +1917,54 @@ try {
      assert.equal(Object.values(arc.journal.entries).some(e=>e.address==='tAfter'),true);
      assert.ok(rolesDisk.has(path.join(temp,'app','data','prodsovet','archive.json')));
      releaseHungWrite?.();
+
+     // 5) Last copy closing while write is in flight and new dirty changes exist: bounded ~200ms final flush attempt.
+     const afterTimers=[];
+     const cxLast={
+       ...cx2,
+       timer:{every:cx2.timer.every,after:(ms,fn)=>{afterTimers.push({ms,fn});return {cancel(){}};}}
+     };
+     // Scenario A: first write finishes in time -> second dirty change is flushed before close resolves.
+     let releaseFirstWrite;
+     let writePhase=0;
+     rolesWriteHook=async(p)=>{
+       if(!p.endsWith('archive.json'))return;
+       if(++writePhase===1)await new Promise(r=>{releaseFirstWrite=r;});
+     };
+     arc.mark(true);
+     arc.flush(cxLast);
+     await new Promise(r=>setImmediate(r));
+     assert.equal(arc.writing,true);
+     arc.setHidden(urgentKey,true,cxLast);
+     assert.equal(arc.dirty,true);
+     const lastCloseA=copy2.close(cxLast);
+     assert.equal(arc.owner,null);
+     releaseFirstWrite();
+     await lastCloseA;
+     const savedJson=JSON.parse(rolesDisk.get(path.join(temp,'app','data','prodsovet','archive.json')));
+     assert.equal(savedJson.marks[urgentKey],'hidden','dirty change during in-flight write saved by last copy');
+
+     // Scenario B: hung write never resolves -> ~200ms timer bounds close() without hanging.
+     resetArc();
+     rolesWriteHook=null;
+     copy2=new mod.namespace.Agents();copy2.init({},cxLast);
+     await flush();
+     rolesWriteHook=async(p)=>{if(p.endsWith('archive.json'))await new Promise(()=>{});};
+     arc.mark(true);
+     arc.flush(cxLast);
+     await new Promise(r=>setImmediate(r));
+     arc.mark(true);
+     afterTimers.length=0;
+     let closedDone=false;
+     const lastCloseB=copy2.close(cxLast).then(()=>{closedDone=true;});
+     await new Promise(r=>setImmediate(r));
+     assert.equal(closedDone,false);
+     const deadline=afterTimers.find(t=>t.ms===200);
+     assert.ok(deadline,'last copy close must schedule ~200ms deadline');
+     deadline.fn();
+     await lastCloseB;
+     assert.equal(closedDone,true);
+     copy2=null;
    } finally {
      execFixture=null;rolesWriteHook=null;setSharedHook=null;
      if(copy1)await copy1.close(cx1);

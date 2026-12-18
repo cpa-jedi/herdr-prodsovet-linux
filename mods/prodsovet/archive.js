@@ -168,14 +168,38 @@ class ArchiveService {
     this.tick(cx, copy);
   }
 
-  async release(copy) {
+  async release(copy, cx = null) {
     this.copies.delete(copy);
     if (this.owner !== copy) return;
     this.owner = null;
     this.recoverCancelledTasks();
-    if (!this.writing && this.dirty && !this.readOnly && this.loaded && !this.disabled) {
-      await this.flushNow(null, { task: null, fromRelease: true, owner: copy, startedAt: Date.now() });
+    if (this.readOnly || !this.loaded || this.disabled) return;
+    const isLast = this.copies.size === 0;
+    const runBounded = async (work) => {
+      if (isLast && cx?.timer?.after) {
+        let settled = false;
+        await Promise.race([
+          work.finally(() => { settled = true; }),
+          new Promise(resolve => cx.timer.after(200, () => { if (!settled) resolve(); })),
+        ]);
+      } else {
+        await work;
+      }
+    };
+    if (!this.writing) {
+      if (this.dirty) {
+        await runBounded(this.flushNow(null, { task: null, fromRelease: true, owner: copy, startedAt: Date.now() }));
+      }
+      return;
     }
+    if (!isLast || !this.dirty) return;
+    await runBounded((async () => {
+      try { if (this.writingPromise) await this.writingPromise; } catch { /* handled by active flush */ }
+      this.recoverCancelledTasks();
+      if (!this.writing && this.dirty && !this.readOnly && !this.disabled) {
+        await this.flushNow(null, { task: null, fromRelease: true, owner: copy, startedAt: Date.now() });
+      }
+    })());
   }
 
   tick(cx, copy) {
