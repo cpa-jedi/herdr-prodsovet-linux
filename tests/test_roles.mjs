@@ -252,9 +252,35 @@ try {
     assert.ok(md.includes('**Удалить**'));
     assert.ok(md.includes('**Сохранить**'));
     assert.ok(md.includes('**Спросить пользователя**'));
+    // New team rules and sections (HPS-A48).
+    assert.ok(md.includes('отдельный `git worktree` и ветку'));
+    assert.ok(md.includes('новую сессию (новый терминал) на каждую задачу'));
+    assert.ok(md.includes('до 4 раундов ревью'));
+    assert.ok(md.includes('`git diff --stat`'));
+    assert.ok(md.includes('python3 -I /tmp/custom-herdr/mods/prodsovet/team/agent-limits.py <agent>'));
+    assert.ok(md.includes('`hc-approve.py`'));
+    assert.ok(md.includes('Работает только в выданном `worktree`'));
+    assert.ok(md.includes('Читает только дифф из задачи и названные файлы'));
+    assert.ok(md.includes('один раз за раунд, на проверяемом коммите'));
+    assert.ok(md.includes('40 шагов'));
+    assert.ok(md.includes('по сути исследование, а не ревью'));
+    assert.ok(md.includes('## Лимиты'));
+    assert.ok(md.includes('делят один лимит OpenAI'));
+    assert.ok(md.includes('## Инструменты'));
+    assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/hc-approve.py'));
+    assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/agent-limits.py'));
+    // Fallback and Windows tool paths.
+    const fallbackMd = M.renderRulesMarkdown({ dataDir: '/tmp/custom-other' });
+    assert.ok(fallbackMd.includes('~/.config/herdr-app/mods/prodsovet/team/hc-approve.py'));
+    assert.ok(fallbackMd.includes('~/.config/herdr-app/mods/prodsovet/team/agent-limits.py'));
+    const winMd = M.renderRulesMarkdown({ dataDir: 'C:\\Users\\dev\\.config\\herdr-app\\data\\prodsovet' });
+    assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\hc-approve.py'));
+    assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\agent-limits.py'));
+    const roleRulesOnly = md.slice(md.indexOf('## Правила ролей'), md.indexOf('## Уборка после задачи'));
+    assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini)`, 'i').test(roleRulesOnly));
     const rulesPart = md.slice(md.indexOf('## Правила ролей'));
     assert.ok(!rulesPart.includes('/home/'));
-    assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini|${'il' + 'ya'}|${'dan' + 'iel'})`, 'i').test(rulesPart));
+    assert.ok(!new RegExp(`(?:${'il' + 'ya'}|${'dan' + 'iel'})`, 'i').test(rulesPart));
     assert.ok(M.byteLength(md) < 16384);
   });
 

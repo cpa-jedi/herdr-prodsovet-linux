@@ -171,6 +171,36 @@ The Limits block reads `~/.config/herdr-app/data/prodsovet/limits-panel.json` (h
 - `agents`: ordered list of agent limit rows (`claude`, `codex`, `antigravity`), still gated by enabled sources in `limits.local.json`.
 - `providers`: ordered list of token/spending providers (`closerouter`, `hermes-local`). Set `"enabled": false` to hide one, rename via `"name"`, or pass `"path"` for `hermes-local` (defaults to `~/.hermes/state.db`). Unknown provider `type` values are safely skipped.
 
+## Agent team
+
+The PA-Advanced roles (OPEN PROJECT window, block 03 ROLES) are written to
+`roles.json`, and the mod keeps `roles-rules.md` next to it. Claude Code, Codex,
+Antigravity and Hermes read that file from their own global instructions, so the
+rules follow the role, not the agent: change who is orchestrator, helper or reviewer
+and the next task uses the new role. The file covers the task protocol
+(`ACK` / `DONE` / `BLOCKED`, task and report files), a worktree for every agent that
+writes code, short reviews (diff only, checks once per round, up to 4 rounds, a fresh
+reviewer session per task), usage limits and cleanup.
+
+Two helper programs ship in `mods/prodsovet/team/` for whoever orchestrates:
+
+- `agent-limits.py [agent]` shows Claude, Codex, Antigravity and Hermes limits (Claude
+  only from `claude-statusline.py`'s local file — never macOS Keychain or an OAuth
+  token; never CloseRouter or any API key; returns `NO DATA` when the file is absent;
+  Hermes prints the shared Codex/OpenAI windows alongside its verdict), lists which
+  Codex sessions used the shared OpenAI window and from which folders, and exits `0`
+  (give the agent work), `1` (do not) or `2` (no data).
+- `hc-approve.py <terminal>...` approves a helper's routine permission prompts once
+  (reads without secret patterns, `Write`/`Edit`/`trust` prompts inside safe roots, and
+  commands without risky patterns whose recognised absolute, `~/`, and relative
+  write/delete paths stay inside safe roots) and stops with exit code `3` on anything
+  risky (`sudo`, push, secrets, system paths, writes/deletes outside safe roots, or
+  unrecognised prompts) so you decide. Safe roots come from the watched terminals' Git
+  project and worktrees, `~/agent-handoff`, `/tmp`, `TMPDIR`, and `--root`, with
+  `HOME`, `/` (and their symlinks) excluded from every source; relative write/delete
+  paths are resolved against the terminal's `cwd` (and paths with `..` are rejected
+  when `cwd` is unknown).
+
 ## PA-Light
 
 The package also installs PA-Light, with the original look: separate Spaces and Workshop
