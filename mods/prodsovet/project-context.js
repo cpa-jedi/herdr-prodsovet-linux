@@ -11,10 +11,14 @@ export function checkoutIdentity(space) {
   return pathKey(space.machine, meta?.root || cwd);
 }
 
-export function preferredSpace(candidates) {
-  const all = panes();
-  return candidates.find(s => s.active)
-    ?? candidates.find(s => s.tabs.some(tab => all.some(p => p.tab === tab.id && p.program?.agent)))
+export function preferredSpace(candidates, allPanes = null, agentTabs = null) {
+  const active = candidates.find(s => s.active);
+  if (active) return active;
+  if (agentTabs) {
+    return candidates.find(s => s.tabs.some(tab => agentTabs.has(tab.id))) ?? candidates[0];
+  }
+  const all = allPanes ?? panes();
+  return candidates.find(s => s.tabs.some(tab => all.some(p => p.tab === tab.id && p.program?.agent)))
     ?? candidates[0];
 }
 

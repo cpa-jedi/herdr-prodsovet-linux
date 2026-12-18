@@ -13,15 +13,32 @@ const PROJECT_COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 function computeSpaceColors(spaceList = spaces()) {
   const prev = shared("space.colors") ?? {};
   const ids = new Set(spaceList.map((p) => p.id));
-  const kept = Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id)));
-  let changed = Object.keys(kept).length !== Object.keys(prev).length;
+  const kept = {};
+  const counts = {};
+  let prevLen = 0, keptLen = 0;
+  for (const [id, c] of Object.entries(prev)) {
+    prevLen++;
+    if (!ids.has(id)) continue;
+    kept[id] = c;
+    keptLen++;
+    counts[c] = (counts[c] ?? 0) + 1;
+  }
+  let changed = keptLen !== prevLen;
   for (const p of spaceList) {
     if (kept[p.id] || p.name === "~") continue;
-    const uses = (c) => Object.values(kept).filter((v) => v === c).length;
-    kept[p.id] = PROJECT_COLORS.reduce((best, c) => (uses(c) < uses(best) ? c : best));
+    let best = PROJECT_COLORS[0], bestCount = counts[best] ?? 0;
+    for (let i = 1; i < PROJECT_COLORS.length; i++) {
+      const c = PROJECT_COLORS[i], n = counts[c] ?? 0;
+      if (n < bestCount) { best = c; bestCount = n; }
+    }
+    kept[p.id] = best;
+    counts[best] = bestCount + 1;
     changed = true;
   }
   return { kept, changed };
+}
+export function inspectSpaceColors(spaceList = spaces()) {
+  return computeSpaceColors(spaceList);
 }
 export function spaceColors({ persist = false, spaces: spaceList } = {}) {
   const { kept, changed } = computeSpaceColors(spaceList);
@@ -34,9 +51,9 @@ export function hasPendingSpaceColors(spaceList) {
 export function syncSpaceColors(spaceList) {
   return spaceColors({ persist: true, spaces: spaceList });
 }
-export function spaceColor(t, p) {
+export function spaceColor(t, p, colors = null) {
   const st = safeTheme(t);
   if (p.name === "~") return st.dim;
-  const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
+  const c = (colors ?? spaceColors())[p.id] ?? PROJECT_COLORS[0];
   return c.startsWith("#") ? c : (st[c] ?? st.accent ?? st.muted);
 }

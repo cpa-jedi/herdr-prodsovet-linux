@@ -1,5 +1,15 @@
 # Validation record
 
+## Unreleased: Lighter sidebar render & throttled mascots (2026-12-18)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 109 Python unit tests (103 passed, 6 skipped Windows/macOS-only), and all 19 Node suites passed (`65` project-tree tests in `tests/test_projects.mjs` including indexed `tree()` vs. legacy + cycles, single `spaces`/`panes`/`terminals`/`agents`/`sessionNames` snapshot counts across `PROJECTS`/`SESSIONS`/`ARCHIVE` with `setShared === 0`, and mascot `250 ms` clock / pause guards / large-list active-only animation; `42` archive tests in `tests/test_archive.mjs` including `countCards` with 0 `.sort()` calls, `cardsPage` bounded top-K selection, and `buildHelpersIndex` + cycle handling).
+- `herdr-app check` passed on all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`).
+- Rough VM benchmark (30 projects × 4 agents × 3 helpers = 30 spaces, 120 agents, 360 helpers; `ARCHIVE` with 500 closed + 400 helpers + 200 hidden, `withRoots=true`, 20-iter mean): `PROJECTS` `28.92 ms → 12.26 ms/render` (`spaces` `34 → 1`, `panes` `33 → 1`, `terminals` `1081 → 1`, `shared` `11029 → 1067`), `SESSIONS` `60.16 ms → 14.18 ms/render` (`spaces` `124 → 1`, `panes` `33 → 1`, `terminals` `1081 → 1`, `shared` `12191 → 1774`), `ARCHIVE` `29.62 ms → 3.89 ms/render` (`spaces` `4 → 1`, `panes` `3 → 1`, `terminals` `361 → 1`, `shared` `3594 → 956`).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: interactive rendering inside a running Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Render-safe sidebar & single-owner shared state (2026-12-18)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

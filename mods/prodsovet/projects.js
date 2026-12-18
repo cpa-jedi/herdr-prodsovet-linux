@@ -4,8 +4,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { isRecord, listOr } from "./storage.js";
 import { spaces, panes, machines, shared, setShared, exec, run, openOverlay, home, window, setAgentOrder, notify } from "herdr";
-import { workspace, spaceLabel, syncWorkspaceRoots, hasPendingWorkspaceRoots, join, within, native, thisComputer, shortcut, alpha } from "./filesystem.js";
-import { syncSpaceColors, hasPendingSpaceColors } from "./space-colors.js";
+import { workspace, syncWorkspaceRoots, hasPendingWorkspaceRoots, join, within, native, thisComputer, shortcut, alpha, samePath, basename } from "./filesystem.js";
+import { syncSpaceColors, inspectSpaceColors } from "./space-colors.js";
 import { appearance, fontSize, labelFont, L, radius } from "./appearance.js";
 import { px, current, hovered, glitchy, typed } from "./agency.js";
 import { mono, projectTile } from "./project-ui.js";
@@ -29,9 +29,10 @@ const PROJECT_ORDER = "projects.order.v1";
 const SESSION_ORDER = "projects.sessionOrder.v1";
 const SESSIONS_MANUAL = "projects.sessionsManual.v1";
 
-// Stable sort by a stored order; unknown items keep their place after known ones.
+// Stable sort by a stored order (array or prebuilt key -> index Map); unknown items keep their place after known ones.
 function byOrder(items, key, order) {
-  const at = new Map(order.map((k, i) => [k, i]));
+  if (items.length <= 1) return items.slice();
+  const at = order instanceof Map ? order : new Map(order.map((k, i) => [k, i]));
   return items.map((x, i) => [x, at.get(key(x)) ?? Infinity, i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(x => x[0]);
 }
 // `list` with `from` moved onto `to`: after it when moving down, before it when moving up.
@@ -66,15 +67,44 @@ export class ProjectTree {
     cx.timer.every(15000, cx => { if (window().active) { this.publishShared(); this.sync(cx); } });
   }
 
-  entries(list = [], { persist = false, spaces: spaceList = spaces(), panes: allPanes = panes() } = {}) {
+  entries(list = [], { persist = false, spaces: spaceList = spaces(), panes: allPanes = null, panesByTab = null, spaceInfo = null } = {}) {
+    const membersBySpace = new Map();
+    for (const a of list) {
+      let bucket = membersBySpace.get(a.space);
+      if (!bucket) { bucket = []; membersBySpace.set(a.space, bucket); }
+      bucket.push(a);
+    }
+    let tabPanesMap = panesByTab;
+    let resolvedPanes = allPanes;
+    let homePath = null;
     return spaceList.map(space => {
-      const cwd = workspace(space.id, { persist, spaces: spaceList, panes: allPanes }).cwd || space.folder;
+      const info = spaceInfo?.get(space.id);
+      let cwd, label;
+      if (info) {
+        cwd = info.cwd;
+        label = info.label;
+      } else {
+        if (!tabPanesMap) {
+          if (!resolvedPanes) resolvedPanes = panes();
+          tabPanesMap = new Map();
+          for (const p of resolvedPanes) {
+            if (!p.tab) continue;
+            let bucket = tabPanesMap.get(p.tab);
+            if (!bucket) { bucket = []; tabPanesMap.set(p.tab, bucket); }
+            bucket.push(p);
+          }
+        }
+        if (homePath === null) homePath = home();
+        const root = workspace(space.id, { persist, spaces: [space], panes: space.tabs.flatMap(t => tabPanesMap.get(t.id) ?? []) }).cwd;
+        cwd = root || space.folder;
+        label = space.named ? (space.name ?? "") : (!root ? space.name : (!space.machine && samePath(root, homePath) ? "~" : basename(root) || space.name));
+      }
       return {
         space,
         cwd,
-        label: spaceLabel(space, { persist, spaces: spaceList, panes: allPanes }),
+        label,
         meta: this.cache[pathKey(space.machine, cwd)],
-        members: list.filter(a => a.space === space.id),
+        members: membersBySpace.get(space.id) ?? [],
       };
     });
   }
@@ -83,15 +113,19 @@ export class ProjectTree {
     // Recover only Herdr's managed path convention, with one unambiguous local
     // repository. Cached Git identity takes precedence; never match arbitrary basenames.
     const updates = new Map();
-    const saved = shared(CACHE) ?? {};
+    let saved = null, managed = null, managedNative = null;
     for (const e of entries) {
       if (e.space.machine || !e.meta?.unavailable || e.meta.repo) continue;
       const key = pathKey(null, e.cwd);
       if (this.pendingSyncCache.has(key)) continue;
-      const managed = join(join(home(), ".herdr"), "worktrees");
+      if (managed === null) {
+        managed = join(join(home(), ".herdr"), "worktrees");
+        managedNative = native(managed);
+      }
       if (!within(e.cwd, managed) || within(managed, e.cwd)) continue;
-      const parts = native(e.cwd).slice(native(managed).length + 1).split(/[/\\]/);
+      const parts = native(e.cwd).slice(managedNative.length + 1).split(/[/\\]/);
       if (parts.length !== 2) continue;
+      if (saved === null) saved = shared(CACHE) ?? {};
       if (hasVerifiedIdentity(saved[key])) {
         e.meta = saved[key];
         this.cache[key] = saved[key];
@@ -157,9 +191,10 @@ export class ProjectTree {
   }
 
   publishShared() {
-    syncWorkspaceRoots();
-    syncSpaceColors();
-    const inferred = this.inferManaged(this.entries([], { persist: false }));
+    const spaceList = spaces(), allPanes = panes();
+    syncWorkspaceRoots(spaceList, allPanes);
+    syncSpaceColors(spaceList);
+    const inferred = this.inferManaged(this.entries([], { persist: false, spaces: spaceList, panes: allPanes }));
     for (const [key, meta] of inferred) this.pendingInferred.set(key, meta);
     this.flushInferredCache();
   }
@@ -177,8 +212,8 @@ export class ProjectTree {
     });
   }
 
-  sync(cx) {
-    for (const e of this.entries([], { persist: false })) {
+  sync(cx, entries = null) {
+    for (const e of entries ?? this.entries([], { persist: false })) {
       const on = e.space.machine ?? null, key = pathKey(on, e.cwd);
       if (!e.cwd || this.pending.has(key) || Date.now() - (this.checked.get(key) ?? 0) < 60000) continue;
       this.queue.set(key, { cwd: e.cwd, on });
@@ -258,19 +293,25 @@ export class ProjectTree {
       });
   }
 
-  render(cx, owner, list, withKids, collapsed, t, all) {
-    this.sync(cx);
-    const spaceList = spaces(), allPanes = panes();
+  render(cx, owner, list, withKids, collapsed, t, all, snapshot = null) {
+    const spaceList = snapshot?.spaces ?? spaces();
+    const allPanes = snapshot?.panes ?? panes();
+    const panesByTab = snapshot?.panesByTab ?? null;
+    const spaceInfo = snapshot?.spaceInfo ?? null;
     archive.scheduleFromRender(all, spaceList, allPanes);
-    const entries = this.entries(list, { persist: false, spaces: spaceList, panes: allPanes });
+    const entries = this.entries(list, { persist: false, spaces: spaceList, panes: allPanes, panesByTab, spaceInfo });
+    this.sync(cx, entries);
     const inferred = this.inferManaged(entries);
     for (const [key, meta] of inferred) this.pendingInferred.set(key, meta);
-    if (this.pendingInferred.size || hasPendingWorkspaceRoots(spaceList, allPanes) || hasPendingSpaceColors(spaceList)) {
+    const colorState = inspectSpaceColors(spaceList);
+    const pendingRoots = snapshot ? snapshot.hasPendingRoots : hasPendingWorkspaceRoots(spaceList, allPanes);
+    if (this.pendingInferred.size || pendingRoots || colorState.changed) {
       this.schedulePublish(cx);
     }
     const projects = byOrder(projectGroups(entries), p => p.key, listOr(shared(PROJECT_ORDER)));
     const sessionOrder = listOr(shared(SESSION_ORDER));
-    for (const p of projects) for (const c of p.checkouts) c.members = byOrder(c.members, a => a.address, sessionOrder);
+    const sessionOrderMap = new Map(sessionOrder.map((k, i) => [k, i]));
+    for (const p of projects) for (const c of p.checkouts) c.members = byOrder(c.members, a => a.address, sessionOrderMap);
     // Agents that are on screen, in their shown order, with the drag applied.
     this.reorderAgents = (shown, from, to) => {
       const next = moved(shown, from, to);
@@ -280,12 +321,14 @@ export class ProjectTree {
     owner.dragEnd = () => this.release();
     owner.rail = false;
     // Folded to the rail there are no tabs: ARCHIVE shows the live navigation, and comes back unfolded.
-    const chosen = shared(VIEW);
-    const view = chosen === "sessions" ? "sessions" : chosen === "archive" && !collapsed ? "archive" : "projects";
+    let view = snapshot?.view ?? null;
+    if (!view) {
+      const chosen = shared(VIEW);
+      view = chosen === "sessions" ? "sessions" : chosen === "archive" && !collapsed ? "archive" : "projects";
+    }
     owner.caption = null;
     owner.roleBadge = null;
     owner.rail = view === "projects" && !collapsed;
-    if (view === "sessions") return this.sessions(cx, owner, projects, entries, withKids, collapsed, t, all);
     if (view === "archive") {
       // Live agents keep their navigation order; archived cards never join it, and no sprites run.
       const live = projects.flatMap(p => p.checkouts.flatMap(c => c.members));
@@ -293,14 +336,33 @@ export class ProjectTree {
       owner.drawn = false;
       return this.frame(this.archiveView.rows(t, cx), collapsed, t, "archive");
     }
+    const agentTabs = new Set();
+    for (const p of allPanes) if (p.tab && p.program?.agent) agentTabs.add(p.tab);
+    const colorMap = colorState.kept;
+    if (view === "sessions") {
+      return this.sessions(cx, owner, projects, entries, withKids, collapsed, t, all, {
+        allPanes,
+        agentTabs,
+        colorMap,
+        sessionOrder,
+        sessionOrderMap,
+        liveByAddr: snapshot?.live ?? null,
+      });
+    }
     const ordered = projects.flatMap(p => p.checkouts.flatMap(c => c.members));
     if (!collapsed) {
-      const checkoutOf = new Map(projects.flatMap(p => p.checkouts.flatMap(c => c.members.map(a => [a.address, c]))));
+      const checkoutOf = new Map();
+      for (const p of projects) {
+        for (const c of p.checkouts) {
+          const info = { key: c.key, addrs: c.members.map(m => m.address) };
+          for (const a of c.members) checkoutOf.set(a.address, info);
+        }
+      }
       const shownAll = ordered.map(a => a.address);
       owner.dragCard = (el, a) => {
-        const c = checkoutOf.get(a.address);
-        if (!c) return el;
-        return this.drag(el, t, "agent", a.address, c.key, c.members.map(m => m.address), (from, to) => this.reorderAgents(shownAll, from, to));
+        const info = checkoutOf.get(a.address);
+        if (!info) return el;
+        return this.drag(el, t, "agent", a.address, info.key, info.addrs, (from, to) => this.reorderAgents(shownAll, from, to));
       };
     }
     // Hidden descendants stay in navigation after their parent, once each.
@@ -312,15 +374,19 @@ export class ProjectTree {
     const button = (id, icon, hint, act, size = 14) => div().id(id).size(22).flex_none().flex().items_center().justify_center()
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(hint)
       .on_click((_e, cx) => { cx.stop_propagation(); this.release(); act(cx); }).child(svg(px(icon)).size(size));
+    const monoFont = mono();
+    const fBody = fontSize("agents.body");
+    const fMeta = fontSize("agents.meta");
+    const wSemi = appearance().weights.semibold;
     // Only an informative branch: the usual trunk names say nothing new.
     const TRUNK = new Set(["main", "master", "trunk", "develop", "dev"]);
     const branchMark = branch => h_flex().flex_none().max_w(96).gap(3).items_center().text_color(t.dim)
       .child(svg(px("branch")).size(12).flex_none())
-      .child(div().min_w(0).truncate().font_family(mono()).text_size(10).child(branch));
+      .child(div().min_w(0).truncate().font_family(monoFont).text_size(10).child(branch));
     const head = (id, name, members, active, space, nested, hint, detail) => {
       // Expanded, the agent cards below already show each status; folded, the
       // header carries the loudest one. Idle never adds a mark.
-      const folded = this.folded.has(id), loud = top(members), status = folded && loud && loud !== "idle" ? loud : null;
+      const folded = this.folded.has(id), loud = folded ? top(members) : null, status = loud && loud !== "idle" ? loud : null;
       return h_flex().id(id).h(nested ? 28 : 34).flex_none().gap(6).pl(2).pr(3).items_center()
         // No fill for the active project: the current session card is the one
         // selection. The active project only reads brighter; others are muted.
@@ -328,35 +394,39 @@ export class ProjectTree {
         .on_click(() => { if (space) run("space.select", { id: space.id }); })
         .when(Boolean(space), el => el.on_mouse_down("right", () => this.menu(space)))
         .child(button(`${id}-fold`, `fold-${folded ? "right" : "down"}`, folded ? L("Expand", "Развернуть") : L("Collapse", "Свернуть"), cx => this.toggle(id, cx), 16))
-        .child(nested ? svg(px("branch")).size(14).flex_none().text_color(active ? t.foreground : t.dim) : projectTile(t, space, name, 18).opacity(active ? 1 : 0.55))
-        .child(div().flex_1().min_w(0).truncate().text_size(nested ? 12 : fontSize("agents.body"))
-          .when(nested, el => el.font_family(mono()))
-          .when(!nested, el => el.font_weight(appearance().weights.semibold)).text_color(active ? t.foreground : t.muted).tooltip(hint || name).child(name))
+        .child(nested ? svg(px("branch")).size(14).flex_none().text_color(active ? t.foreground : t.dim) : projectTile(t, space, name, 18, colorMap).opacity(active ? 1 : 0.55))
+        .child(div().flex_1().min_w(0).truncate().text_size(nested ? 12 : fBody)
+          .when(nested, el => el.font_family(monoFont))
+          .when(!nested, el => el.font_weight(wSemi)).text_color(active ? t.foreground : t.muted).tooltip(hint || name).child(name))
         // A worktree says what it is in words, not only with the branch icon.
         .when(nested, el => el.child(div().flex_none().h(15).px(4).flex().items_center().border_1().border_color(t.border)
-          .font_family(mono()).text_size(9).text_color(t.dim).tooltip(hint).child("WORKTREE")))
+          .font_family(monoFont).text_size(9).text_color(t.dim).tooltip(hint).child("WORKTREE")))
         .when(Boolean(detail) && !TRUNK.has(detail), el => el.child(branchMark(detail)))
         .when(Boolean(status), el => el.child(owner.status(t, { status }, true)))
         .when(members.length > 0, el => el.child(div().min_w(16).h(16).px(3).flex().items_center().justify_center().border_1().border_color(t.border)
-          .font_family(mono()).text_size(10).text_color(t.dim).tooltip(L(`Agents: ${members.length}`, `Агентов: ${members.length}`)).child(String(members.length))))
+          .font_family(monoFont).text_size(10).text_color(t.dim).tooltip(L(`Agents: ${members.length}`, `Агентов: ${members.length}`)).child(String(members.length))))
         .when(Boolean(space), el => el.child(button(`${id}-add`, "plus", L("New session / worktree", "Новая сессия / worktree"), () => this.add(space))));
     };
     // The rail is a line drawn first, so a card's selection bar can cover it.
     const rail = el => el.relative().pl(5).child(div().absolute().left(0).top(0).bottom(0).w(1).bg(t.border));
     const rows = [];
-    const machineNames = [...new Set([...projects.map(p => p.machine), ...machines().map(m => m.name)])];
+    const machineList = machines();
+    const machineByName = new Map(machineList.map(m => [m.name, m]));
+    const machineNames = [...new Set([...projects.map(p => p.machine), ...machineList.map(m => m.name)])];
+    const allProjectKeys = projects.map(p => p.key);
     // One section per computer once any remote machine is known: this Mac first.
     const showMachines = machineNames.some(Boolean);
     machineNames.forEach((machine, at) => {
       const mine = projects.filter(p => p.machine === machine);
+      const peers = mine.map(p => p.key);
       if (showMachines && collapsed && at > 0) rows.push(div().h(1).mx(10).my(6).flex_none().bg(t.border));
       if (showMachines && !collapsed) {
-        const state = machine ? machines().find(m => m.name === machine)?.layout : "ready";
+        const state = machine ? machineByName.get(machine)?.layout : "ready";
         const away = state !== "ready";
         rows.push(h_flex().id(`projects-machine-${machine ?? "local"}`).h(28).mt(at > 0 ? 10 : 2).px(8).gap(7).items_center().flex_none()
-          .font_family(mono()).text_size(fontSize("agents.meta")).text_color(t.muted)
+          .font_family(monoFont).text_size(fMeta).text_color(t.muted)
           .child(svg(px(machine ? "server" : "monitor")).size(13).flex_none().text_color(away ? t.blocked : t.dim))
-          .child(div().flex_none().max_w(180).truncate().font_weight(appearance().weights.semibold).child(machine ? machine.toUpperCase() : thisComputer()))
+          .child(div().flex_none().max_w(180).truncate().font_weight(wSemi).child(machine ? machine.toUpperCase() : thisComputer()))
           .child(div().flex_1().h(1).bg(t.border))
           .when(away, el => el.child(div().text_size(10).text_color(t.blocked).child(state === "loading" ? L("connecting", "подключаю") : L("offline", "нет связи")))));
         if (!mine.length) rows.push(div().px(28).pb(4).text_size(11).text_color(t.dim).child(L("No open projects", "Нет открытых проектов")));
@@ -364,19 +434,18 @@ export class ProjectTree {
       for (const project of mine) {
         const id = `project-${project.key}`, members = project.checkouts.flatMap(c => c.members);
         const main = project.checkouts.find(c => !c.meta.linked);
-        const target = preferredSpace(main?.spaces ?? project.checkouts[0].spaces);
+        const target = preferredSpace(main?.spaces ?? project.checkouts[0].spaces, allPanes, agentTabs);
         const active = project.checkouts.some(c => c.spaces.some(s => s.active));
         if (collapsed) {
           rows.push(h_flex().id(id).h(34).flex_none().items_center().justify_center()
             .when(active, el => current(el, t)).when(!active, el => hovered(el, t)).tooltip(machine ? `${project.name} · ${machine}` : project.name)
-            .on_click(() => run("space.select", { id: target.id })).child(projectTile(t, target, project.name, 20)));
+            .on_click(() => run("space.select", { id: target.id })).child(projectTile(t, target, project.name, 20, colorMap)));
           rows.push(...members.flatMap(a => withKids(a, index.get(a.address))));
           continue;
         }
         const tip = [main?.root || project.main, main?.meta.branch && L(`Branch: ${main.meta.branch}`, `Ветка: ${main.meta.branch}`)].filter(Boolean).join("\n");
-        const peers = projects.filter(p => p.machine === machine).map(p => p.key);
         rows.push(this.drag(head(id, project.name, members, active, target, false, tip, main?.meta.branch), t, "project", project.key, JSON.stringify(machine), peers,
-          (from, to) => setShared(PROJECT_ORDER, moved(projects.map(p => p.key), from, to))));
+          (from, to) => setShared(PROJECT_ORDER, moved(allProjectKeys, from, to))));
         if (this.folded.has(id)) continue;
         // Everything a project owns hangs on one rail under its fold arrow: the
         // main checkout's sessions first, then each worktree in its own box.
@@ -384,7 +453,7 @@ export class ProjectTree {
         for (const c of project.checkouts) {
           const cid = `checkout-${c.key}`, nested = Boolean(c.meta.linked);
           const part = [];
-          if (nested) part.push(head(cid, c.meta.branch || leaf(c.root), c.members, c.spaces.some(s => s.active), preferredSpace(c.spaces), true, `${c.root}\n${L("Git worktree of this project", "Git worktree этого проекта")}`, null));
+          if (nested) part.push(head(cid, c.meta.branch || leaf(c.root), c.members, c.spaces.some(s => s.active), preferredSpace(c.spaces, allPanes, agentTabs), true, `${c.root}\n${L("Git worktree of this project", "Git worktree этого проекта")}`, null));
           if (!nested || !this.folded.has(cid)) {
             if (c.meta.unavailable) part.push(h_flex().pl(10).pb(4).gap(6).items_center().font_family(mono()).text_size(10).text_color(t.blocked)
               .child(div().size(5).flex_none().bg(t.blocked)).child(L("Folder unavailable", "Папка недоступна")));
@@ -405,23 +474,44 @@ export class ProjectTree {
 
   // Sessions tab: every agent in one list, most urgent and most recent first;
   // each card says which project (and worktree branch) it works in.
-  sessions(cx, owner, projects, entries, withKids, collapsed, t, all) {
+  sessions(cx, owner, projects, entries, withKids, collapsed, t, all, ctx = {}) {
     roles.refreshOnFocus(cx);
+    const { allPanes = null, agentTabs = null, colorMap = null } = ctx;
+    const monoFont = mono();
+    const rScale = radius(1);
     const home = new Map();
     for (const p of projects) {
       const main = p.checkouts.find(c => !c.meta.linked);
-      const tile = preferredSpace(main?.spaces ?? p.checkouts[0].spaces);
+      const tile = preferredSpace(main?.spaces ?? p.checkouts[0].spaces, allPanes, agentTabs);
       for (const c of p.checkouts) for (const s of c.spaces) home.set(s.id, { p, c, tile });
     }
     const cwdOf = new Map(entries.map(e => [e.space.id, e.cwd]));
-    const liveByAddr = new Map(all.map(x => [x.address, x]));
+    const liveByAddr = ctx.liveByAddr ?? new Map(all.map(x => [x.address, x]));
     const spaceById = new Map(entries.map(e => [e.space.id, e.space]));
-    const urgency = a => Math.max(ranks[a.status] ?? 0, ...owner.tree(all, a.address).map(s => ranks[owner.listed?.get(s.t.address) ?? s.t.status] ?? 0));
-    const manual = shared(SESSIONS_MANUAL) === true, order = listOr(shared(SESSION_ORDER));
+    const manual = shared(SESSIONS_MANUAL) === true;
+    const order = ctx.sessionOrder ?? listOr(shared(SESSION_ORDER));
+    const orderMap = ctx.sessionOrderMap ?? new Map(order.map((k, i) => [k, i]));
     const all2 = projects.flatMap(p => p.checkouts.flatMap(c => c.members));
-    const byUrgency = list => [...list].sort((x, y) => urgency(y) - urgency(x) || owner.since(y) - owner.since(x));
+    const urgencyMap = new Map();
+    for (const a of all2) {
+      let best = ranks[a.status] ?? 0;
+      for (const s of owner.tree(all, a.address)) {
+        const rk = ranks[owner.listed?.get(s.t.address) ?? s.t.status] ?? 0;
+        if (rk > best) best = rk;
+      }
+      urgencyMap.set(a.address, best);
+    }
+    const urgencyOf = a => urgencyMap.get(a.address) ?? 0;
+    const byUrgency = list => [...list].sort((x, y) => urgencyOf(y) - urgencyOf(x) || owner.since(y) - owner.since(x));
     // By hand: new sessions (not placed yet) come first, by urgency, then the placed ones.
-    const flat = manual ? [...byUrgency(all2.filter(a => !order.includes(a.address))), ...byOrder(all2.filter(a => order.includes(a.address)), a => a.address, order)] : byUrgency(all2);
+    let flat;
+    if (manual) {
+      const unplaced = [], placed = [];
+      for (const a of all2) (orderMap.has(a.address) ? placed : unplaced).push(a);
+      flat = [...byUrgency(unplaced), ...byOrder(placed, a => a.address, orderMap)];
+    } else {
+      flat = byUrgency(all2);
+    }
     if (!collapsed) {
       const shown = flat.map(a => a.address);
       owner.dragCard = (el, a) => this.drag(el, t, "agent", a.address, "sessions", shown, (from, to) => { this.reorderAgents(shown, from, to); setShared(SESSIONS_MANUAL, true); });
@@ -474,8 +564,8 @@ export class ProjectTree {
         const bgColor = res.role === "orchestrator" ? alpha(t.accent, "1a") : res.role === "reviewer" ? alpha(t.done ?? t.accent, "18") : res.role === "helper" ? t.surface : null;
         const textColor = badFile ? t.blocked : (res.role === "orchestrator" || res.role === "reviewer") ? t.foreground : res.role === "helper" ? t.muted : t.dim;
         owner.roleBadge.set(a.address, div().id(`role-${a.address}`).h(18).px(5).flex_none().flex().items_center().justify_center()
-          .rounded(radius(4)).border_1().border_color(borderColor).when(Boolean(bgColor), el => el.bg(bgColor))
-          .font_family(mono()).text_size(9).text_color(textColor).tooltip(tip)
+          .rounded(4 * rScale).border_1().border_color(borderColor).when(Boolean(bgColor), el => el.bg(bgColor))
+          .font_family(monoFont).text_size(9).text_color(textColor).tooltip(tip)
           .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.release(); })
           .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.release(); })
           .on_click((_e, cx) => {
@@ -511,9 +601,9 @@ export class ProjectTree {
       const name = where?.p.name ?? leaf(cwdOf.get(a.space) ?? "");
       const branch = where?.c.meta.linked ? where.c.meta.branch || leaf(where.c.root) : null;
       return [a.address, h_flex().min_w(0).gap(5).items_center().tooltip(where?.c.root || cwdOf.get(a.space) || name)
-        .child(projectTile(t, where?.tile, name, 13))
+        .child(projectTile(t, where?.tile, name, 13, colorMap))
         .child(div().min_w(0).truncate().text_color(t.muted).child(name))
-        .when(Boolean(branch), el => el.child(svg(px("branch")).size(11).flex_none()).child(div().min_w(0).max_w(90).truncate().font_family(mono()).text_size(10).child(branch)))];
+        .when(Boolean(branch), el => el.child(svg(px("branch")).size(11).flex_none()).child(div().min_w(0).max_w(90).truncate().font_family(monoFont).text_size(10).child(branch)))];
     }));
     // By status: the same sections as the Workshop (need you, done, working,
     // resting); each header folds its section. By hand: one flat list.
@@ -523,12 +613,19 @@ export class ProjectTree {
       rows.push(div().id("sessions-roles-error").mx(6).mb(4).px(8).py(5).rounded(radius(6)).border_1().border_color(alpha(t.blocked, "50")).bg(alpha(t.blocked, "14"))
         .text_size(fontSize("agents.meta")).text_color(t.blocked).child(rolesNotice));
     }
+    const sectionCounts = new Map();
+    if (!manual && !collapsed) {
+      for (const a of flat) {
+        const r = urgencyOf(a) || ranks.idle;
+        sectionCounts.set(r, (sectionCounts.get(r) ?? 0) + 1);
+      }
+    }
     let last = null;
     flat.forEach((a, i) => {
-      const r = urgency(a) || ranks.idle, id = `sessions-sec-${r}`;
+      const r = urgencyOf(a) || ranks.idle, id = `sessions-sec-${r}`;
       if (!manual && !collapsed && last !== r) {
         last = r;
-        rows.push(this.section(cx, owner, t, id, r, flat.filter(x => (urgency(x) || ranks.idle) === r).length));
+        rows.push(this.section(cx, owner, t, id, r, sectionCounts.get(r) ?? 0));
       }
       if (manual || collapsed || !owner.folded.has(id)) rows.push(...withKids(a, i));
     });

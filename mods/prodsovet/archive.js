@@ -693,9 +693,11 @@ function kindIcon(kind, size, color) {
 export class ArchiveView {
   constructor() { this.view = "main"; this.limit = 100; this.open = new Set(); }
 
-  button(t, id, label, act, primary = false, disabled = false) {
-    return div().id(id).h(20).px(6).flex_none().flex().items_center().rounded(radius(4)).border_1()
-      .border_color(disabled ? t.border : primary ? t.foreground : t.border).text_size(fontSize("agents.meta"))
+  button(t, id, label, act, primary = false, disabled = false, ui = null) {
+    const rScale = ui ? ui.rScale : radius(1);
+    const fMeta = ui ? ui.fMeta : fontSize("agents.meta");
+    return div().id(id).h(20).px(6).flex_none().flex().items_center().rounded(4 * rScale).border_1()
+      .border_color(disabled ? t.border : primary ? t.foreground : t.border).text_size(fMeta)
       .text_color(disabled ? t.dim : primary ? t.foreground : t.muted)
       .when(disabled, el => el.opacity(0.5))
       .when(!disabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -704,42 +706,47 @@ export class ArchiveView {
       .child(label);
   }
 
-  row(t, e, view, nested = false) {
+  row(t, e, view, nested = false, sessionNames = undefined, ui = null) {
+    const rScale = ui ? ui.rScale : radius(1);
+    const fBody = ui ? ui.fBody : fontSize("agents.body");
+    const fMeta = ui ? ui.fMeta : fontSize("agents.meta");
+    const fCompact = ui ? ui.fCompact : fontSize("agents.compact");
     const mark = archive.journal.marks[e.key];
     const launching = Boolean(archive.journal.launching?.[e.key]);
     const resumed = mark && typeof mark === "object" && mark.resumedBy;
-    const name = customSessionName(herdr.shared?.(SESSION_NAMES_KEY), e.address) || A.displayName(e);
+    const names = sessionNames === undefined ? herdr.shared?.(SESSION_NAMES_KEY) : sessionNames;
+    const name = customSessionName(names, e.address) || A.displayName(e);
     const meta = [e.project, e.branch && !["main", "master", "trunk", "develop", "dev"].includes(e.branch) ? e.branch : null, e.machine].filter(Boolean).join(" · ");
     const beh = A.resumeBehavior(e);
     const noteText = !resumed && beh.note ? RESUME_NOTE[beh.note]() : null;
     const btnLabel = launching ? L("Starting…", "Запуск…") : RESUME_ACTION[beh.action]();
-    const resumeBtn = this.button(t, `arc-resume-${e.key}`, btnLabel, cx => archive.resume(e.key, cx), true, Boolean(launching || resumed) || archive.readOnly);
+    const resumeBtn = this.button(t, `arc-resume-${e.key}`, btnLabel, cx => archive.resume(e.key, cx), true, Boolean(launching || resumed) || archive.readOnly, ui);
     if (nested) {
       return h_flex().id(`arc-${e.key}`).min_h(26).pl(26).pr(6).py(2).flex_none().gap(8).items_center()
-        .rounded(radius(6)).hover(s => s.bg(t.hover)).tooltip(hintText(e))
+        .rounded(6 * rScale).hover(s => s.bg(t.hover)).tooltip(hintText(e))
         .child(kindIcon(e.kind, 14, t.muted))
-        .child(div().flex_1().min_w(0).truncate().text_size(fontSize("agents.compact")).text_color(t.foreground).child(name))
+        .child(div().flex_1().min_w(0).truncate().text_size(fCompact).text_color(t.foreground).child(name))
         .child(resumeBtn);
     }
     const actionBtn = view === "hidden"
-      ? this.button(t, `arc-return-${e.key}`, L("Return", "Вернуть"), cx => archive.setHidden(e.key, false, cx), false, archive.readOnly)
-      : this.button(t, `arc-hide-${e.key}`, L("Hide", "Скрыть"), cx => archive.setHidden(e.key, true, cx), false, archive.readOnly);
+      ? this.button(t, `arc-return-${e.key}`, L("Return", "Вернуть"), cx => archive.setHidden(e.key, false, cx), false, archive.readOnly, ui)
+      : this.button(t, `arc-hide-${e.key}`, L("Hide", "Скрыть"), cx => archive.setHidden(e.key, true, cx), false, archive.readOnly, ui);
     return v_flex().id(`arc-${e.key}`).px(6).py(6).flex_none().gap(4)
-      .rounded(radius(6)).hover(s => s.bg(t.hover)).tooltip(hintText(e))
+      .rounded(6 * rScale).hover(s => s.bg(t.hover)).tooltip(hintText(e))
       .child(h_flex().min_w(0).gap(8).items_center()
         .child(kindIcon(e.kind, 18, t.muted))
         .child(v_flex().flex_1().min_w(0).gap(1)
-          .child(div().min_w(0).truncate().text_size(fontSize("agents.body")).text_color(t.foreground).child(name))
-          .when(Boolean(meta), el => el.child(div().min_w(0).truncate().text_size(fontSize("agents.meta")).text_color(t.dim).child(meta))))
-        .child(div().flex_none().text_size(fontSize("agents.meta")).text_color(t.dim).child(stamp(A.closedAt(e)))))
+          .child(div().min_w(0).truncate().text_size(fBody).text_color(t.foreground).child(name))
+          .when(Boolean(meta), el => el.child(div().min_w(0).truncate().text_size(fMeta).text_color(t.dim).child(meta))))
+        .child(div().flex_none().text_size(fMeta).text_color(t.dim).child(stamp(A.closedAt(e)))))
       .child(h_flex().min_w(0).pl(26).gap(6).items_center()
-        .child(div().flex_none().px(4).border_1().rounded(radius(3))
+        .child(div().flex_none().px(4).border_1().rounded(3 * rScale)
           .border_color(!resumed && e.reason === "crash" ? t.blocked : t.border)
-          .text_size(fontSize("agents.meta"))
+          .text_size(fMeta)
           .text_color(resumed ? t.muted : e.reason === "crash" ? t.blocked : t.dim)
           .child(resumed ? L("resumed", "возобновлена") : badge(e)))
         .when(Boolean(noteText), el => el.child(div().flex_1().min_w(0).truncate()
-          .text_size(fontSize("agents.meta"))
+          .text_size(fMeta)
           .text_color(beh.note === "starts-afresh" ? t.dim : t.muted)
           .child(noteText))))
       .child(h_flex().min_w(0).pl(26).gap(6).items_center()
@@ -761,10 +768,16 @@ export class ArchiveView {
     }
     archive.shown();
     const now = Date.now();
-    const list = A.cards(archive.journal, now, this.view);
-    const hiddenCount = this.view === "main" ? A.cards(archive.journal, now, "hidden").length : list.length;
+    const sessionNames = herdr.shared?.(SESSION_NAMES_KEY);
+    const ui = {
+      rScale: radius(1),
+      fBody: fontSize("agents.body"),
+      fMeta: fontSize("agents.meta"),
+      fCompact: fontSize("agents.compact"),
+    };
+    const { items, total, hiddenCount, helpersByRoot } = A.cardsPage(archive.journal, now, this.view, this.limit);
     rows.push(h_flex().h(28).px(8).flex_none().gap(6).items_center().font_family(appearance().fonts.mono)
-      .text_size(fontSize("agents.meta")).text_color(t.dim)
+      .text_size(ui.fMeta).text_color(t.dim)
       .child(div().flex_1().min_w(0).truncate().child(this.view === "hidden" ? L("HIDDEN AND RESUMED", "СКРЫТЫЕ И ВОЗОБНОВЛЁННЫЕ") : L("CLOSED", "ЗАКРЫТЫЕ")))
       .child(div().id("arc-switch").flex_none().cursor_pointer().hover(s => s.text_color(t.foreground))
         .on_click((_e, cx) => { this.view = this.view === "hidden" ? "main" : "hidden"; this.limit = 100; cx.notify(); })
@@ -774,29 +787,29 @@ export class ArchiveView {
     if (archive.note === "unreadable") notes.push(L("The archive file could not be read: read only.", "Файл архива не прочитан: только чтение."));
     if (archive.note === "write") notes.push(L("The archive could not be saved yet; retrying.", "Архив пока не сохранён, повторяю."));
     if (archive.coreState === "unknown") notes.push(L("Could not check with herdr-core; nothing was closed by it.", "Не удалось сверить с herdr-core; по нему ничего не закрыто."));
-    for (const n of notes) rows.push(div().px(10).pb(4).text_size(fontSize("agents.meta")).text_color(t.blocked).child(n));
-    if (!list.length) {
-      rows.push(div().px(10).pt(6).text_size(fontSize("agents.meta")).text_color(t.dim).child(this.view === "hidden"
+    for (const n of notes) rows.push(div().px(10).pb(4).text_size(ui.fMeta).text_color(t.blocked).child(n));
+    if (!total) {
+      rows.push(div().px(10).pt(6).text_size(ui.fMeta).text_color(t.dim).child(this.view === "hidden"
         ? L("Nothing hidden.", "Скрытых нет.")
         : L("Closed sessions and terminals show up here.", "Здесь появятся закрытые сессии и терминалы.")));
       return rows;
     }
-    for (const e of list.slice(0, this.limit)) {
-      rows.push(this.row(t, e, this.view));
-      const kids = A.helpers(archive.journal, e.key);
+    for (const e of items) {
+      rows.push(this.row(t, e, this.view, false, sessionNames, ui));
+      const kids = A.helpers(archive.journal, e.key, helpersByRoot);
       if (!kids.length) continue;
       const open = this.open.has(e.key);
       rows.push(h_flex().id(`arc-kids-${e.key}`).h(22).pl(32).flex_none().gap(4).items_center().cursor_pointer()
-        .text_size(fontSize("agents.meta")).text_color(t.dim).hover(s => s.text_color(t.foreground))
+        .text_size(ui.fMeta).text_color(t.dim).hover(s => s.text_color(t.foreground))
         .on_click((_e, cx) => { open ? this.open.delete(e.key) : this.open.add(e.key); cx.notify(); })
         .child(svg(px(open ? "fold-down" : "fold-right")).size(12).flex_none())
         .child(L(`helpers (${kids.length})`, `помощники (${kids.length})`)));
-      if (open) for (const k of kids) rows.push(this.row(t, k, this.view, true));
+      if (open) for (const k of kids) rows.push(this.row(t, k, this.view, true, sessionNames, ui));
     }
-    if (list.length > this.limit) rows.push(div().id("arc-more").h(28).mx(8).flex_none().flex().items_center().justify_center()
-      .cursor_pointer().text_size(fontSize("agents.meta")).text_color(t.muted).hover(s => s.text_color(t.foreground))
+    if (total > this.limit) rows.push(div().id("arc-more").h(28).mx(8).flex_none().flex().items_center().justify_center()
+      .cursor_pointer().text_size(ui.fMeta).text_color(t.muted).hover(s => s.text_color(t.foreground))
       .on_click((_e, cx) => { this.limit += 100; cx.notify(); })
-      .child(L(`more (${list.length - this.limit})`, `ещё (${list.length - this.limit})`)));
+      .child(L(`more (${total - this.limit})`, `ещё (${total - this.limit})`)));
     return rows;
   }
 }
