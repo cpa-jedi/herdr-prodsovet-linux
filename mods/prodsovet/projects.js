@@ -87,15 +87,16 @@ export class ProjectTree {
     for (const e of entries) {
       if (e.space.machine || !e.meta?.unavailable || e.meta.repo) continue;
       const key = pathKey(null, e.cwd);
+      if (this.pendingSyncCache.has(key)) continue;
+      const managed = join(join(home(), ".herdr"), "worktrees");
+      if (!within(e.cwd, managed) || within(managed, e.cwd)) continue;
+      const parts = native(e.cwd).slice(native(managed).length + 1).split(/[/\\]/);
+      if (parts.length !== 2) continue;
       if (hasVerifiedIdentity(saved[key])) {
         e.meta = saved[key];
         this.cache[key] = saved[key];
         continue;
       }
-      const managed = join(join(home(), ".herdr"), "worktrees");
-      if (!within(e.cwd, managed) || within(managed, e.cwd)) continue;
-      const parts = native(e.cwd).slice(native(managed).length + 1).split(/[/\\]/);
-      if (parts.length !== 2) continue;
       const candidates = new Map(entries.filter(x => !x.space.machine && x.meta?.repo && !x.meta.linked && leaf(x.meta.main) === parts[0]).map(x => [x.meta.repo, x.meta]));
       if (candidates.size === 1) {
         const main = [...candidates.values()][0];
@@ -113,6 +114,7 @@ export class ProjectTree {
     const saved = shared(CACHE) ?? {};
     let next = null;
     for (const [key, meta] of this.pendingInferred) {
+      if (this.pendingSyncCache.has(key)) continue;
       const savedMeta = saved[key];
       const localMeta = this.cache[key];
       if (hasVerifiedIdentity(savedMeta)) {

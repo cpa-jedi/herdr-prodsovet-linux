@@ -1720,21 +1720,47 @@ try {
      assert.equal(sharedWrites.length,1,'all 3 staggered checkouts publish in a single batched setShared');
      assert.equal(notifyCount,1,'batch notifies once on completion');
 
-     // 4a) Plain folder transitioning from kind:"folder" to unavailable must NOT be suppressed.
-     execFixture=async ()=>({code:1,stdout:'',stderr:'permission denied'});
+     // 4a) Plain folder transitioning from kind:"folder" to unavailable while another worker is still in flight
+     // + intermediate render() calling inferManaged() must keep unavailable immediately and after flush.
      const plainKey=pathKey(null,dPlain);
+     const dOther=path.join(temp,'batch-other');
+     fs.mkdirSync(dOther,{recursive:true});
+     const otherKey=pathKey(null,dOther);
      sp.push({id:'bPlain',name:'plain',machine:null,folder:dPlain,tabs:[]});
-     state.set('files.workspace-roots',{...state.get('files.workspace-roots'),bPlain:dPlain});
+     sp.push({id:'bOther',name:'other',machine:null,folder:dOther,tabs:[]});
+     state.set('files.workspace-roots',{...state.get('files.workspace-roots'),bPlain:dPlain,bOther:dOther});
      state.set('projects.checkouts.v1',{...state.get('projects.checkouts.v1'),[plainKey]:{cwd:dPlain,on:null,kind:'folder'}});
      proj.cache[plainKey]={cwd:dPlain,on:null,kind:'folder'};
      proj.checked.delete(plainKey);
+     proj.checked.delete(otherKey);
+     const twoResolvers=new Map();
+     execFixture=async (_cmd,args,opts)=>{
+       if(args.includes('--show-toplevel')){
+         await new Promise(resolve=>twoResolvers.set(opts.cwd,resolve));
+       }
+       return {code:1,stdout:'',stderr:'permission denied'};
+     };
      sharedWrites.length=0;
      proj.sync(batchCx);
+     await waitUntil(()=>twoResolvers.size===2);
+     // Worker 1 (plain folder) finishes with unavailable while worker 2 is still running.
+     twoResolvers.get(dPlain)();
+     await waitUntil(()=>proj.pendingSyncCache.has(plainKey));
+     const midTree=proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     await Promise.resolve();
+     assert.equal(proj.cache[plainKey].unavailable,true,'intermediate render/inferManaged must not overwrite fresh unavailable with old shared kind:folder');
+     assert.ok(text(midTree).includes('Папка недоступна'),'unavailable badge must show immediately before second worker finishes');
+     assert.equal(sharedWrites.length,0,'batch must still wait for second worker');
+
+     // Worker 2 finishes: batch flushes both and keeps unavailable.
+     twoResolvers.get(dOther)();
      await flush();
+     assert.equal(sharedWrites.length,1);
      assert.equal(proj.cache[plainKey].unavailable,true);
      assert.equal(state.get('projects.checkouts.v1')[plainKey].unavailable,true);
      const plainTree=proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
      assert.ok(text(plainTree).includes('Папка недоступна'));
+     sp.pop();
      sp.pop();
 
      // Race: render stages inferred metadata, but verified Git identity arrives in shared before publish runs.
@@ -1840,6 +1866,9 @@ try {
      assert.equal(cx2.notifyCount,0,'non-owner must not observe or notify');
 
      // 2) Stale resolver matched response (epoch bumped while awaiting resolver) must NOT trigger notify or flush.
+     // Isolate liveKey as the sole resolver candidate so validateResponse accepts the response.
+     const savedFastResolve={...fastClosed.resolve};
+     fastClosed.resolve.final=true;
      const liveTk='/tEpoch/1000/1';
      const liveKey='/tEpoch/1000/1/1';
      arc.journal.entries[liveKey]={
@@ -1855,10 +1884,12 @@ try {
        if(cmd==='python3'&&args[0]===resolverPath){
          const req=JSON.parse(args[1]);
          resolvedArgs=req;
-         assert.ok(req.entries.some(e=>e.entryId===liveKey),'real resolver request must include liveKey');
+         assert.deepEqual(req.entries.map(e=>e.entryId),[liveKey],'liveKey must be the sole candidate in resolver request');
+         const response={version:req.version,requestId:req.requestId,results:{[liveKey]:{status:'matched',sessionId:'0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab',evidence:'process'}}};
+         assert.ok(A.namespace.validateResponse(req,response),'resolver response must pass contract validation');
          // Epoch bumps while resolver process is running.
          arc.journal.entries[liveKey].epoch=1;
-         return {code:0,stdout:JSON.stringify({version:req.version,requestId:req.requestId,results:{[liveKey]:{status:'matched',sessionId:'0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab',evidence:'process'}}}),stderr:''};
+         return {code:0,stdout:JSON.stringify(response),stderr:''};
        }
        return {code:0,stdout:'',stderr:''};
      };
@@ -1867,9 +1898,11 @@ try {
      arc.resolve(cx1,Date.now());
      await flush();
      assert.ok(resolvedArgs,'resolver must have run');
+     assert.equal(arc.journal.entries[liveKey].resolve.next,0,'validated response must reach applyResolver rather than deferResolver');
      assert.equal(cx1.notifyCount,0,'stale matched response rejected by epoch must not notify');
      assert.equal(calls.filter(c=>c.write).length,writesBefore,'stale matched response must not flush');
      assert.equal(arc.journal.entries[liveKey].sessionId,undefined);
+     fastClosed.resolve=savedFastResolve;
 
      // 3) Urgent observe from resume() on a non-owner copy routes to owner (copy1), not copy2.
      execFixture=async(cmd,args)=>{
