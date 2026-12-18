@@ -21,6 +21,7 @@ let spacesList = [{ id: 's1', name: 'proj', folder: '/home/alice/proj', machine:
 let panesList = [{ pane: 'p1', tab: 't1', terminal: 'term-1', cwd: '/home/alice/proj' }];
 let onCloseOverlay = null;
 let onRun = null;
+let onSetShared = null;
 
 const host = {
   spaces: () => spacesList,
@@ -35,7 +36,7 @@ const host = {
   layout: () => activeLayout,
   window: () => ({ platform, active: true, visible: true, titlebar: 'none', buttons: true, maximized: false, fullscreen: false }),
   shared: (k) => sharedState.get(k),
-  setShared: (k, v) => sharedState.set(k, v),
+  setShared: (k, v) => { onSetShared?.(k, v); sharedState.set(k, v); },
   props: () => activeProps,
   theme: () => new Proxy({}, { get: () => '#777777' }),
   themes: () => [],
@@ -323,6 +324,7 @@ await test('Find popup close cancels popup timers while persistent status view r
     assert.equal(sharedState.get('clipboard.restore'), null);
     assert.equal(osClipboard, 'keep-me');
   } finally {
+    await statusMod.close(makeOverlayCx('status', statusTimers));
     activeLayout = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanced.json'), 'utf8'));
     onCloseOverlay = null;
     onRun = null;
@@ -408,6 +410,7 @@ await test('rapid A->B and repeat A->A preserve original clipboard X and invalid
   assert.equal(sharedState.get('clipboard.restore'), null);
   timers[0].fn(cx);
   assert.equal(osClipboard, '@/home/alice/proj/a.md ');
+  await statusMod.close(cx);
 });
 
 await test('my-files Enter, GitHub @, and Issues @ pass cx to pasteInto and restore clipboard', async () => {
@@ -545,6 +548,124 @@ await test('Find and FileTab shorten Linux home via home() and remote /home/<u>'
   renderedTexts.length = 0;
   ft.render(cx);
   assert.ok(renderedTexts.includes('vps:~/app'));
+});
+
+await test('A45: files.agents is written only by the single status owner and render never calls setShared or cx.notify', async () => {
+  const savedFocus = focus;
+  const savedProps = activeProps;
+  const savedSpaces = spacesList;
+  const savedPanes = panesList;
+  const savedAgents = sharedState.get('files.agents');
+  const savedRoots = sharedState.get('files.workspace-roots');
+  const savedColors = sharedState.get('space.colors');
+  let inRender = false;
+  const agentWrites = [];
+  const makeTestCx = () => {
+    const timers = [];
+    const tasks = [];
+    let track = false;
+    const c = {
+      timers,
+      set track(v) { track = v; },
+      async flush() { while (tasks.length) await Promise.all(tasks.splice(0)); },
+      read_from_clipboard: () => '',
+      write_to_clipboard: () => {},
+      open_url: () => {},
+      focus_handle: () => ({ focus() {} }),
+      notify() { if (inRender) throw Error('cx.notify called during render'); },
+      stop_propagation() {},
+      spawn(fn) { const p = fn(c); if (track) tasks.push(p); return p; },
+      timer: {
+        every: (ms, fn) => { const e = { ms, fn }; timers.push(e); return { cancel() {} }; },
+        after: () => ({ cancel() {} }),
+      },
+    };
+    return c;
+  };
+  let status1, status2, paneView, brandView, filesView;
+  const cx1 = makeTestCx(), cx2 = makeTestCx(), cxOther = makeTestCx();
+  try {
+    sharedState.delete('files.agents');
+    sharedState.delete('files.workspace-roots');
+    sharedState.delete('space.colors');
+    spacesList = [{ id: 'sA', name: 'a', folder: '/home/alice/a', machine: null, active: true, tabs: [{ id: 'tA', name: 'A' }] }];
+    panesList = [{ pane: 'pA', tab: 'tA', terminal: 'term-A', cwd: '/home/alice/a' }];
+    focus = { space: 'sA', tab: 'tA', pane: 'pA', terminal: 'term-A', cwd: '/home/alice/a' };
+
+    activeProps = { role: 'status' };
+    status1 = new prodsovetMod.default();
+    status1.init({}, cx1);
+    status2 = new prodsovetMod.default();
+    status2.init({}, cx2);
+
+    activeProps = { pane: 'pA', terminal: 'term-A' };
+    paneView = new prodsovetMod.default();
+    paneView.init({}, cxOther);
+
+    activeProps = { role: 'brand' };
+    brandView = new prodsovetMod.default();
+    brandView.init({}, cxOther);
+
+    activeProps = {};
+    filesView = new filesMod.default();
+    filesView.init({}, cxOther);
+
+    onSetShared = (k) => {
+      if (inRender) throw Error(`setShared(${k}) called during render`);
+      if (k === 'files.agents') agentWrites.push(k);
+    };
+
+    // Change focus to term-B: non-status views and second status copy must NOT write files.agents.
+    focus = { space: 'sA', tab: 'tA', pane: 'pA', terminal: 'term-B', cwd: '/home/alice/a' };
+    inRender = true;
+    paneView.render(cxOther);
+    brandView.render(cxOther);
+    status2.render(cx2);
+    filesView.render(cxOther);
+    inRender = false;
+    await Promise.resolve();
+    assert.equal(sharedState.get('files.agents')?.sA, 'term-A');
+    assert.equal(agentWrites.length, 0);
+
+    // Owner status1 renders without calling setShared synchronously; microtask publishes once.
+    cx1.track = true;
+    inRender = true;
+    status1.render(cx1);
+    inRender = false;
+    assert.equal(sharedState.get('files.agents')?.sA, 'term-A');
+    assert.equal(agentWrites.length, 0);
+    await cx1.flush();
+    cx1.track = false;
+    assert.equal(sharedState.get('files.agents')?.sA, 'term-B');
+    assert.equal(agentWrites.length, 1);
+
+    // Second status2 timer does not overwrite while status1 owns it; closing status1 transfers ownership.
+    focus = { space: 'sA', tab: 'tA', pane: 'pA', terminal: 'term-C', cwd: '/home/alice/a' };
+    const status2Timer = cx2.timers.find((t) => t.ms === 1000);
+    assert.ok(status2Timer);
+    status2Timer.fn(cx2);
+    assert.equal(sharedState.get('files.agents')?.sA, 'term-B');
+
+    await status1.close(cx1);
+    status1 = null;
+    status2Timer.fn(cx2);
+    assert.equal(sharedState.get('files.agents')?.sA, 'term-C');
+    assert.equal(agentWrites.length, 2);
+  } finally {
+    onSetShared = null;
+    if (status1) await status1.close(cx1);
+    if (status2) await status2.close(cx2);
+    if (paneView) await paneView.close(cxOther);
+    if (brandView) await brandView.close(cxOther);
+    filesView?.close?.();
+    focus = savedFocus;
+    activeProps = savedProps;
+    spacesList = savedSpaces;
+    panesList = savedPanes;
+    if (savedAgents === undefined) sharedState.delete('files.agents'); else sharedState.set('files.agents', savedAgents);
+    if (savedRoots === undefined) sharedState.delete('files.workspace-roots'); else sharedState.set('files.workspace-roots', savedRoots);
+    if (savedColors === undefined) sharedState.delete('space.colors'); else sharedState.set('space.colors', savedColors);
+  }
 });
 
 console.log(`${n} Wayland/Linux tests passed`);

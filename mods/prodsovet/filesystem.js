@@ -236,34 +236,70 @@ export const revealLabel = () => onWindows() ? L("Show in Explorer", "Показ
 export const trashLabel = () => onWindows() ? L("Delete to Recycle Bin…", "В корзину…") : L("Move to Trash…", "В корзину…");
 
 export const fileKey = (file, on = null, space = "") => JSON.stringify([on, space, file]);
-export function workspace(id) {
-  const s = spaces().find(s => id ? s.id === id : s.active);
-  if (!s) return { space: null, cwd: null, on: null };
-  const roots = shared("files.workspace-roots") ?? {};
-  let cwd = roots[s.id];
+function resolveSpaceRoot(s, curRoot, allPanes = null) {
+  let cwd = curRoot;
   if (!cwd || (!s.machine && samePath(cwd, home()))) {
     // HOME is provisional until a terminal reaches a project. Once found,
     // keep that root stable across tab switches and later shell navigation.
-    const all = panes();
+    const all = allPanes ?? panes();
     const candidates = s.tabs.flatMap(t => all.filter(p => p.tab === t.id && p.terminal && p.cwd));
     const anchor = candidates.find(p => s.machine || !samePath(p.cwd, home()));
     cwd = anchor && s.folder && (s.machine || !samePath(s.folder, home())) && within(anchor.cwd, s.folder)
       ? s.folder : anchor?.cwd || s.folder || candidates[0]?.cwd || (!s.machine ? home() : null);
-    if (cwd && cwd !== roots[s.id]) setShared("files.workspace-roots", { ...roots, [s.id]: cwd });
+  }
+  return cwd;
+}
+export function workspace(id, options = {}) {
+  const spaceList = options.spaces ?? spaces();
+  const s = spaceList.find(s => id ? s.id === id : s.active);
+  if (!s) return { space: null, cwd: null, on: null };
+  const roots = shared("files.workspace-roots") ?? {};
+  const cwd = resolveSpaceRoot(s, roots[s.id], options.panes);
+  if (options.persist !== false && cwd && cwd !== roots[s.id]) {
+    setShared("files.workspace-roots", { ...roots, [s.id]: cwd });
   }
   return { space: s.id, cwd, on: s.machine ?? null };
+}
+export function syncWorkspaceRoots(spaceList = spaces(), allPanes = null) {
+  const roots = shared("files.workspace-roots") ?? {};
+  let next = null;
+  let cachedPanes = allPanes;
+  for (const s of spaceList) {
+    const cur = (next ?? roots)[s.id];
+    const needsPanes = !cur || (!s.machine && samePath(cur, home()));
+    if (needsPanes && !cachedPanes) cachedPanes = panes();
+    const cwd = resolveSpaceRoot(s, cur, cachedPanes);
+    if (cwd && cwd !== cur) {
+      if (!next) next = { ...roots };
+      next[s.id] = cwd;
+    }
+  }
+  if (next) setShared("files.workspace-roots", next);
+  return next ?? roots;
+}
+export function hasPendingWorkspaceRoots(spaceList = spaces(), allPanes = null) {
+  const roots = shared("files.workspace-roots") ?? {};
+  let cachedPanes = allPanes;
+  for (const s of spaceList) {
+    const cur = roots[s.id];
+    const needsPanes = !cur || (!s.machine && samePath(cur, home()));
+    if (needsPanes && !cachedPanes) cachedPanes = panes();
+    const cwd = resolveSpaceRoot(s, cur, cachedPanes);
+    if (cwd && cwd !== cur) return true;
+  }
+  return false;
 }
 // What to call a space: its own name when someone named it; otherwise its
 // project root (Herdr would name it after its first terminal's folder, which
 // turns into "~" once that tab is a shell at home).
-export function spaceLabel(s) {
+export function spaceLabel(s, options = {}) {
   if (!s || s.named) return s?.name ?? "";
-  const root = workspace(s.id).cwd;
+  const root = workspace(s.id, options).cwd;
   if (!root) return s.name;
   return !s.machine && samePath(root, home()) ? "~" : basename(root) || s.name;
 }
-export function location() {
-  const w = workspace(), browsed = (shared("files.browsed") ?? {})[w.space];
+export function location(options = {}) {
+  const w = workspace(undefined, options), browsed = (shared("files.browsed") ?? {})[w.space];
   return { ...w, cwd: browsed || w.cwd };
 }
 export function browse(cwd, space) {

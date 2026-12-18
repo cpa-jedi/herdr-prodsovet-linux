@@ -996,7 +996,7 @@ export function resolverContext(j, req) {
 }
 
 // Apply to the generation each entryId names, verifying epoch and pid still match.
-export function applyResolver(j, req, results, now, sent = null) {
+export function applyResolver(j, req, results, now, sent = null, stats = null) {
   const recovered = [];
   for (const re of req.entries) {
     const e = j.entries[re.entryId], r = results[re.entryId];
@@ -1008,6 +1008,7 @@ export function applyResolver(j, req, results, now, sent = null) {
     } else if (e.state === "live" && re.pid !== null && (e.recovery?.fgPid ?? e.agentPid) !== re.pid) {
       continue;
     }
+    if (stats) stats.updated = true;
     const res = e.resolve ?? (e.resolve = { tries: 0, next: now, closedTried: false, final: false });
     res.tries = (res.tries ?? 0) + 1;
     if (re.state === "closed") res.closedTried = true;
@@ -1015,7 +1016,11 @@ export function applyResolver(j, req, results, now, sent = null) {
     if (r.status === "matched") {
       const stronger = !e.sessionId || (e.evidence !== "process" && r.evidence === "process");
       if (e.recovery) { recovered.push([e.key, r.sessionId]); }
-      else if (stronger || e.sessionId === r.sessionId) { e.sessionId = r.sessionId; e.evidence = e.evidence === "process" ? "process" : r.evidence; e.updated = Math.max(e.updated ?? 0, now); }
+      else if (stronger || e.sessionId === r.sessionId) {
+        const nextEvidence = e.evidence === "process" ? "process" : r.evidence;
+        if (stats && (e.sessionId !== r.sessionId || e.evidence !== nextEvidence)) stats.matched = true;
+        e.sessionId = r.sessionId; e.evidence = nextEvidence; e.updated = Math.max(e.updated ?? 0, now);
+      }
       if (e.sessionId) res.final = true;
     } else if (r.status === "unsupported") {
       if (re.state === "closed") res.final = true;

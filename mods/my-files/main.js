@@ -5,7 +5,7 @@ import { appearance, fontSize, metric, radius, style, labelFont, L } from "./app
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, props, exec, watchFolder, theme, window, nextCommand, notify, run, shared, settings } from "herdr";
-import { location, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, processClipboardRestore, shortcut, fileGlyph, fileKind, kindColor, alpha, safeTheme } from "./filesystem.js";
+import { location, syncWorkspaceRoots, browse, basename, parent, join, openFile, showMenu, showDialog, clipboard, pasteInto, processClipboardRestore, shortcut, fileGlyph, fileKind, kindColor, alpha, safeTheme } from "./filesystem.js";
 import { FileMenu, FileDialog } from "./dialogs.js";
 const PER_FOLDER = 500, TOTAL = 5000;
 async function directory(path, on) {
@@ -48,8 +48,9 @@ export default class Files extends View {
     this.filter.on("change", (_e, cx) => { this.query = this.filter.value().toLowerCase(); cx.notify(); });
     this.filter.on("focus", () => { this.filterFocused = true; });
     this.filter.on("blur", () => { this.filterFocused = false; });
+    syncWorkspaceRoots();
     this.refresh(cx);
-    cx.timer.every(10000, cx => this.refresh(cx));
+    cx.timer.every(10000, cx => { syncWorkspaceRoots(); this.refresh(cx); });
     cx.spawn(async cx => { for (;;) {
       const c = await nextCommand(), name = c?.name ?? c?.command ?? c;
       if (name === "focus") this.h.focus();
@@ -59,7 +60,7 @@ export default class Files extends View {
       cx.notify();
     } });
   }
-  where() { return JSON.stringify(location()); }
+  where() { return JSON.stringify(location({ persist: false })); }
   current(c) { return c === this.context && this.where() === c.key; }
   target() {
     const entry = this.flat.find(e => e.path === this.sel);
@@ -137,7 +138,7 @@ export default class Files extends View {
     if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
   }
   refresh(cx) {
-    const loc = location(), key = JSON.stringify(loc);
+    const loc = location({ persist: false }), key = JSON.stringify(loc);
     if (this.context?.key !== key) {
       this.watcher?.cancel();
       if (this.context) this.saved.set(this.context.key, { folders: this.folders, sel: this.sel });

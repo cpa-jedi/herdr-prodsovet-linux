@@ -9,7 +9,8 @@ import { word, artFrame, artPath, artKind, ART_FRAMES } from "./creatures.js";
 import { conversationTitle } from "./antigravity-titles.js";
 import { customSessionName, manualTabName } from "./session-names.js";
 import { readSessionNames, openSessionMenu } from "./session-rename.js";
-import { spaceLabel, alpha, safeTheme } from "./filesystem.js";
+import { spaceLabel, syncWorkspaceRoots, alpha, safeTheme } from "./filesystem.js";
+import { syncSpaceColors } from "./space-colors.js";
 import { ProjectTree } from "./projects.js";
 import { archive } from "./archive.js";
 import { roles } from "./roles.js";
@@ -134,6 +135,9 @@ export class Agents {
       archive.attach(this, cx);
       this.rolesCx = cx;
       roles.attach(cx);
+    } else {
+      syncWorkspaceRoots();
+      syncSpaceColors();
     }
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = stored("changed", {});
@@ -166,13 +170,13 @@ export class Agents {
   }
 
   // The archive's journal: the owning copy writes what is still unsaved.
-  async close(_cx) {
+  async close(cx) {
     this.needsTip?.dispose();
     this.permActions?.dispose();
     userConfig.detach(this.configCx);
     if (this.projects) {
       roles.detach(this.rolesCx);
-      await archive.release(this);
+      await archive.release(this, cx);
     }
   }
 
@@ -437,7 +441,8 @@ export class Agents {
     const listed = new Set(list.map(a => a.address));
     const live = new Map(all.filter(t => t.state === "live").map(t => [t.address, t]));
     const parents = new Set([...live.values()].filter(t => t.parent).map(t => t.parent));
-    const locations = new Map(spaces().flatMap(s => s.tabs.map(tab => [tab.id, { s, tab }])));
+    const spaceList = spaces();
+    const locations = new Map(spaceList.flatMap(s => s.tabs.map(tab => [tab.id, { s, tab }])));
     for (const p of allPanes) {
       const terminal = live.get(p.terminal);
       const location = locations.get(p.tab);
@@ -459,8 +464,8 @@ export class Agents {
     if (this.projects) list = list.filter(a => a.program?.agent || a.status != null).map(a => ({ ...a, pinned: false }));
     this.projectSpaces = this.projects ? new Map(list.map(a => [a.address, a.space])) : null;
     // Spaces read as in the Spaces list: a project root rather than "~".
-    const spaceById = new Map(spaces().map((s) => [s.id, s]));
-    list = list.map((a) => (spaceById.has(a.space) ? { ...a, space_name: spaceLabel(spaceById.get(a.space)) } : a));
+    const spaceById = new Map(spaceList.map((s) => [s.id, s]));
+    list = list.map((a) => (spaceById.has(a.space) ? { ...a, space_name: spaceLabel(spaceById.get(a.space), { persist: false, spaces: spaceList, panes: allPanes }) } : a));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     if (this.needsTip?.hoveredKey) {
       const k = this.needsTip.hoveredKey;

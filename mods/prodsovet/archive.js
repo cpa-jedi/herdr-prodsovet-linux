@@ -9,7 +9,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import * as herdr from "herdr";
 import { appearance, fontSize, L, radius } from "./appearance.js";
-import { python } from "./filesystem.js";
+import { python, workspace, spaceLabel } from "./filesystem.js";
 import { pathKey } from "./project-model.js";
 import * as A from "./archive-model.js";
 import { SESSION_NAMES_KEY, customSessionName } from "./session-names.js";
@@ -60,6 +60,102 @@ class ArchiveService {
     this.seq = 0;
     this.shownOnce = false;
     this.busyKeys = new Set();
+    this.copies = new Map();
+    this.loadState = null;
+    this.coreTask = null;
+    this.resolveTask = null;
+    this.writeState = null;
+    this.observeState = null;
+    this.pendingRenderSnapshots = [];
+    this.urgentObservePending = false;
+    this.lastObservedTerms = new Map();
+  }
+
+  termSig(t) {
+    return `${t.created_ms}:${t.pid ?? ""}:${t.program?.key ?? ""}:${t.program?.agent ? 1 : 0}:${t.foreground?.pid ?? ""}:${t.foreground?.name ?? ""}`;
+  }
+
+  hasUnseenTransition(all) {
+    if (this.disabled || !this.loaded || !Array.isArray(all)) return false;
+    let liveCount = 0;
+    for (const t of all) {
+      if (!t || t.state !== "live" || typeof t.address !== "string") continue;
+      liveCount++;
+      if (this.lastObservedTerms.get(t.address) !== this.termSig(t)) return true;
+    }
+    return liveCount !== this.lastObservedTerms.size;
+  }
+
+  scheduleFromRender(all, spaceList = null, paneList = null) {
+    if (!this.hasUnseenTransition(all)) return;
+    if (this.pendingRenderSnapshots.length >= 8) this.pendingRenderSnapshots.shift();
+    this.pendingRenderSnapshots.push({
+      terminals: [...all],
+      spaces: spaceList ? [...spaceList] : null,
+      panes: paneList ? [...paneList] : null,
+    });
+    this.requestUrgentObserve();
+  }
+
+  requestUrgentObserve() {
+    if (this.disabled || !this.loaded) return;
+    this.urgentObservePending = true;
+    this.recoverCancelledTasks();
+    const ownerCx = this.copies.get(this.owner);
+    if (!ownerCx || this.observeState) return;
+    const token = { task: null };
+    this.observeState = token;
+    token.task = ownerCx.spawn(async acx => {
+      try {
+        await Promise.resolve();
+        if (this.observeState !== token || this.disabled || !this.loaded || !this.urgentObservePending) return;
+        this.urgentObservePending = false;
+        let notified = this.drainPendingSnapshots(acx);
+        const obs = this.observe(acx, null, null, true, false);
+        const exited = A.confirmExits(this.journal, Date.now());
+        if (exited) this.mark(true);
+        if (obs?.notify || exited) notified = true;
+        if (this.urgent) this.flush(acx);
+        if (notified) acx.notify();
+      } finally {
+        if (this.observeState === token) this.observeState = null;
+      }
+    });
+  }
+
+  drainPendingSnapshots(cx) {
+    let notified = false;
+    while (this.pendingRenderSnapshots.length) {
+      const snap = this.pendingRenderSnapshots.shift();
+      const obs = this.observe(cx, snap.terminals, null, true, false, snap);
+      if (obs?.notify) notified = true;
+    }
+    return notified;
+  }
+
+  recoverCancelledTasks() {
+    if (this.loading && this.loadState?.task?.is_done?.()) {
+      this.loading = false;
+      this.loadState = null;
+    }
+    if (this.coreBusy && this.coreTask?.task?.is_done?.()) {
+      this.coreBusy = false;
+      this.coreTask = null;
+      this.coreAt = Math.min(this.coreAt, Date.now());
+    }
+    if (this.resolving && this.resolveTask?.task?.is_done?.()) {
+      this.resolving = false;
+      this.resolveTask = null;
+    }
+    if (this.writing && (this.writeState?.task?.is_done?.() || (this.writeState?.fromRelease && !this.copies.has(this.writeState.owner) && Date.now() - this.writeState.startedAt >= 250))) {
+      this.writing = false;
+      this.writingPromise = null;
+      this.writeState = null;
+      this.dirty = true;
+    }
+    if (this.observeState?.task?.is_done?.()) {
+      this.observeState = null;
+    }
   }
 
   // Every copy with role "projects" attaches; one of them owns the work.
@@ -67,29 +163,64 @@ class ArchiveService {
     const checking = typeof herdr.checking === "function" ? herdr.checking() : false;
     this.disabled = checking || typeof herdr.writeTextFile !== "function" || typeof herdr.readTextFile !== "function";
     if (this.disabled) return;
-    cx.timer.every(1000, cx => this.tick(cx, copy));
+    this.copies.set(copy, cx);
+    cx.timer.every(OBSERVE_MS, cx => this.tick(cx, copy));
     this.tick(cx, copy);
   }
 
-  async release(copy) {
+  async release(copy, cx = null) {
+    this.copies.delete(copy);
     if (this.owner !== copy) return;
-    await this.flushNow();
-    if (this.owner === copy) this.owner = null;
+    this.owner = null;
+    this.recoverCancelledTasks();
+    if (this.readOnly || !this.loaded || this.disabled) return;
+    const isLast = this.copies.size === 0;
+    const runBounded = async (work) => {
+      if (isLast && cx?.timer?.after) {
+        let settled = false;
+        await Promise.race([
+          work.finally(() => { settled = true; }),
+          new Promise(resolve => cx.timer.after(200, () => { if (!settled) resolve(); })),
+        ]);
+      } else {
+        await work;
+      }
+    };
+    if (!this.writing) {
+      if (this.dirty) {
+        await runBounded(this.flushNow(null, { task: null, fromRelease: true, owner: copy, startedAt: Date.now() }));
+      }
+      return;
+    }
+    if (!isLast || !this.dirty) return;
+    await runBounded((async () => {
+      try { if (this.writingPromise) await this.writingPromise; } catch { /* handled by active flush */ }
+      this.recoverCancelledTasks();
+      if (!this.writing && this.dirty && !this.readOnly && !this.disabled) {
+        await this.flushNow(null, { task: null, fromRelease: true, owner: copy, startedAt: Date.now() });
+      }
+    })());
   }
 
   tick(cx, copy) {
     if (this.disabled) return;
     if (!this.owner) this.owner = copy;
     if (this.owner !== copy) return;
+    this.recoverCancelledTasks();
     if (!this.loaded) { this.load(cx); return; }
     const j = this.journal, now = Date.now();
-    this.observe(cx, null, null, true);
-    if (A.confirmExits(j, now)) this.mark(true);
+    this.urgentObservePending = false;
+    let notified = this.drainPendingSnapshots(cx);
+    const obs = this.observe(cx, null, null, true, false);
+    const exited = A.confirmExits(j, now);
+    if (exited) this.mark(true);
+    if (obs?.notify || exited) notified = true;
     if (now - this.lastPrune > PRUNE_EVERY_MS) { this.lastPrune = now; if (A.prune(j, now)) this.mark(false); }
     if (herdr.window?.()?.visible !== false && now - this.lastCore > CORE_EVERY_MS) this.coreAt = Math.min(this.coreAt, now);
     if (now >= this.coreAt) this.core(cx);
     this.resolve(cx, now);
     if (this.urgent || (this.dirty && now - this.lastWrite > BATCH_MS)) this.flush(cx);
+    if (notified) cx.notify();
   }
 
   mark(urgent) { this.dirty = true; if (urgent) this.urgent = true; }
@@ -97,73 +228,111 @@ class ArchiveService {
   load(cx) {
     if (this.loading) return;
     this.loading = true;
-    cx.spawn(async cx => {
-      let text = null, failed = false;
-      try { text = await herdr.readTextFile(FILE()); } catch { failed = true; }
-      if (failed) {
-        // Present but unreadable (too big, no access): never overwrite it.
-        this.readOnly = true; this.note = "unreadable"; this.journal = A.emptyJournal();
-      } else {
-        const r = A.loadJournal(text);
-        if (r.status === "newer") { this.readOnly = true; this.note = "newer"; this.journal = A.emptyJournal(); }
-        else {
-          this.journal = r.journal;
-          if (r.status === "corrupt") {
-            try { await herdr.writeTextFile(`${FILE()}.bad-${Date.now()}`, text, null); } catch { /* best effort */ }
-            this.mark(true);
+    const token = { task: null };
+    this.loadState = token;
+    token.task = cx.spawn(async cx => {
+      try {
+        let text = null, failed = false;
+        try { text = await herdr.readTextFile(FILE()); } catch { failed = true; }
+        if (this.loadState !== token) return;
+        if (failed) {
+          // Present but unreadable (too big, no access): never overwrite it.
+          this.readOnly = true; this.note = "unreadable"; this.journal = A.emptyJournal();
+        } else {
+          const r = A.loadJournal(text);
+          if (r.status === "newer") { this.readOnly = true; this.note = "newer"; this.journal = A.emptyJournal(); }
+          else {
+            this.journal = r.journal;
+            if (r.status === "corrupt") {
+              try { await herdr.writeTextFile(`${FILE()}.bad-${Date.now()}`, text, null); } catch { /* best effort */ }
+              if (this.loadState !== token) return;
+              this.mark(true);
+            }
+            if (r.status === "migrated") this.mark(true);
           }
-          if (r.status === "migrated") this.mark(true);
+        }
+        this.text = text;
+        this.loaded = true;
+        this.loading = false;
+        this.loadState = null;
+        this.lastPrune = 0;
+        this.coreAt = Date.now();
+        this.drainPendingSnapshots(cx);
+        this.observe(cx, null, null, true, false);
+        cx.notify();
+      } finally {
+        if (this.loadState === token) {
+          this.loading = false;
+          this.loadState = null;
         }
       }
-      this.text = text;
-      this.loaded = true;
-      this.loading = false;
-      this.lastPrune = 0;
-      this.coreAt = Date.now();
-      cx.notify();
     });
   }
 
+  refreshSpaceMeta(spaceList = herdr.spaces(), paneList = herdr.panes()) {
+    const cache = this.owner?.projects?.cache ?? herdr.shared?.("projects.checkouts.v1") ?? {};
+    this.spaceMeta = new Map(spaceList.map(space => {
+      const cwd = workspace(space.id, { persist: false, spaces: spaceList, panes: paneList }).cwd || space.folder;
+      const label = spaceLabel(space, { persist: false, spaces: spaceList, panes: paneList });
+      return [space.id, { space, cwd, label, meta: cache[pathKey(space.machine, cwd)] }];
+    }));
+  }
+
   // One snapshot of live terminals: generations, launches, enrichment.
-  observe(cx, all, entries, fromTimer = false) {
-    if (this.disabled || !this.loaded) return;
+  // Called only from owner timer/tasks (never during render).
+  observe(cx, all = null, entries = null, fromTimer = false, notifyUi = true, snapMeta = null) {
+    if (this.disabled || !this.loaded) return null;
     const now = Date.now();
-    if (entries) this.spaceMeta = new Map(entries.map(e => [e.space.id, e]));
-    if (!fromTimer && now - this.lastObserve < OBSERVE_MS) return;
+    if (!fromTimer && now - this.lastObserve < OBSERVE_MS) return null;
     this.lastObserve = now;
+    const spaceList = snapMeta?.spaces ?? herdr.spaces();
+    const paneList = snapMeta?.panes ?? herdr.panes();
+    if (entries) this.spaceMeta = new Map(entries.map(e => [e.space.id, e]));
+    else this.refreshSpaceMeta(spaceList, paneList);
     const j = this.journal;
+    const termList = all ?? herdr.terminals();
+    const nextObserved = new Map();
+    for (const t of termList ?? []) {
+      if (t && t.state === "live" && typeof t.address === "string") nextObserved.set(t.address, this.termSig(t));
+    }
+    this.lastObservedTerms = nextObserved;
     const snap = A.snapshot({
-      terminals: all ?? herdr.terminals(),
-      panes: herdr.panes(),
-      spaces: herdr.spaces(),
+      terminals: termList,
+      panes: paneList,
+      spaces: spaceList,
       machines: herdr.machines(),
       sessionNames: herdr.shared?.(SESSION_NAMES_KEY),
     });
     const r = A.observe(j, snap, now, this.mem);
     for (const o of snap.terms.values()) this.lastSeen.set(o.tk, now);
-    if (this.enrich()) this.mark(false);
-    for (const ev of A.checkLaunches(j, snap.terms, now)) {
+    const enriched = this.enrich();
+    const launches = A.checkLaunches(j, snap.terms, now);
+    for (const ev of launches) {
       this.busyKeys.delete(ev.key);
       if (!ev.ok) herdr.notify({ title: L("Could not resume", "Не удалось возобновить"), body: L("The program did not start in the new tab. The card stays in the archive.", "Программа не запустилась в новой вкладке. Карточка осталась в архиве."), level: "warning" });
       this.mark(true);
     }
     if (r.urgent) this.mark(true);
-    else if (r.changed) this.mark(false);
+    else if (r.changed || enriched.changed) this.mark(false);
     if (r.vanished.length) this.coreAt = Math.min(this.coreAt, now + 1000);
-    if (r.urgent && cx) cx.notify();
+    const shouldNotify = Boolean(r.urgent || launches.length || enriched.closedChanged);
+    if (notifyUi && shouldNotify && cx) cx.notify();
+    return { ...r, enriched: enriched.changed, closedChanged: enriched.closedChanged, notify: shouldNotify };
   }
 
   // Project, checkout and branch from the project tree's cache.
   // Live records track updates; closed records without metadata fill in once.
   enrich() {
-    let changed = false;
+    let changed = false, closedChanged = false;
     const apply = (e, m) => {
       const meta = m.meta ?? {};
       const root = meta.root ?? null, project = meta.repo ? meta.main?.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? null : m.label ?? null;
       const branch = meta.branch ?? null;
       if (e.checkoutRoot !== root || e.project !== project || e.branch !== branch) {
         e.checkoutRoot = root; e.project = project; e.branch = branch; changed = true;
+        return true;
       }
+      return false;
     };
     for (const cur of Object.values(this.journal.live)) {
       const e = cur.key ? this.journal.entries[cur.key] : null;
@@ -173,9 +342,9 @@ class ArchiveService {
     for (const e of Object.values(this.journal.entries)) {
       if (e.state !== "closed" || e.project !== null || e.checkoutRoot !== null || e.branch !== null) continue;
       const m = this.spaceMeta.get(e.space);
-      if (m) apply(e, m);
+      if (m && apply(e, m)) closedChanged = true;
     }
-    return changed;
+    return { changed, closedChanged };
   }
 
   ready(machine) {
@@ -189,26 +358,39 @@ class ArchiveService {
     this.coreBusy = true;
     this.coreAt = Infinity;
     const sentAt = Date.now();
-    cx.spawn(async cx => {
+    const token = { task: null };
+    this.coreTask = token;
+    token.task = cx.spawn(async cx => {
       try {
+        const prevState = this.coreState;
         let res = null;
         try { res = await hcRun(["ls", "--all", "--json"]); } catch { res = null; }
+        if (this.coreTask !== token) return;
         const list = A.parseCoreList(res);
-        if (!list) { this.coreState = "unknown"; return; }
+        if (!list) {
+          this.coreState = "unknown";
+          if (prevState !== "unknown") cx.notify();
+          return;
+        }
         this.coreState = "ok";
         const j = this.journal;
         const r = A.reconcile(j, list, { sentAt, now: Date.now(), ready: m => this.ready(m), seenSince: (tk, at) => (this.lastSeen.get(tk) ?? 0) > at });
         const details = [];
         for (const address of r.need) {
           try { const d = A.parseCoreTerminal(await hcRun(["get", address, "--json"])); if (d) details.push(d); } catch { /* next pass */ }
+          if (this.coreTask !== token) return;
         }
-        if (A.applyDetails(j, details, Date.now()) || r.urgent) { this.mark(true); this.flush(cx); }
+        const applied = A.applyDetails(j, details, Date.now());
+        if (applied || r.urgent) { this.mark(true); this.flush(cx); }
         if (r.need.length >= A.DETAILS_PER_PASS) this.coreAgain = true;
-        cx.notify();
+        if (applied || r.urgent || prevState !== "ok") cx.notify();
       } finally {
-        this.coreBusy = false;
-        this.lastCore = Date.now();
-        if (this.coreAgain) { this.coreAgain = false; this.coreAt = Math.min(this.coreAt, Date.now() + 1000); }
+        if (this.coreTask === token) {
+          this.coreBusy = false;
+          this.coreTask = null;
+          this.lastCore = Date.now();
+          if (this.coreAgain) { this.coreAgain = false; this.coreAt = Math.min(this.coreAt, Date.now() + 1000); }
+        }
       }
     });
   }
@@ -222,44 +404,70 @@ class ArchiveService {
     if (!req.entries.length || !A.validateRequest(req)) return;
     const sent = A.resolverContext(j, req);
     this.resolving = true;
-    cx.spawn(async cx => {
+    const token = { task: null };
+    this.resolveTask = token;
+    token.task = cx.spawn(async cx => {
       try {
         // Without sessions.py the archive works on: resume opens a new session.
         if (this.resolverMissing && Date.now() - this.resolverCheckedAt < 300000) { A.deferResolver(j, req, Date.now(), 300000); return; }
         let present = false;
         try { present = (await herdr.readTextFile(RESOLVER())) != null; } catch { present = false; }
+        if (this.resolveTask !== token) return;
         this.resolverCheckedAt = Date.now();
         this.resolverMissing = !present;
         if (!present) { A.deferResolver(j, req, Date.now(), 300000); return; }
         let res = null;
         try { res = await python([RESOLVER(), JSON.stringify(req)], { timeout: 15000 }); } catch { res = null; }
+        if (this.resolveTask !== token) return;
         const results = A.parseResolverOutput(req, res);
         if (!results) { A.deferResolver(j, req, Date.now(), 60000); return; }
-        const matched = Object.values(results).some(x => x.status === "matched");
-        const settled = A.applyResolver(j, req, results, Date.now(), sent);
-        this.mark(matched || settled);
-        if (matched || settled) this.flush(cx);
-        cx.notify();
-      } finally { this.resolving = false; }
+        const stats = { matched: false, updated: false };
+        const settled = A.applyResolver(j, req, results, Date.now(), sent, stats);
+        const changed = stats.matched || settled;
+        if (changed) {
+          this.mark(true);
+          this.flush(cx);
+          cx.notify();
+        } else if (stats.updated) {
+          this.mark(false);
+        }
+      } finally {
+        if (this.resolveTask === token) {
+          this.resolving = false;
+          this.resolveTask = null;
+        }
+      }
     });
   }
 
   // Serialized, atomic, compare-and-swap; each write takes the current state.
   flush(cx) {
+    this.recoverCancelledTasks();
     if (this.writing || !this.dirty || this.readOnly || !this.loaded) return;
-    cx.spawn(async cx => { await this.flushNow(cx); });
+    const token = { task: null };
+    this.writeState = token;
+    token.task = cx.spawn(async cx => { await this.flushNow(cx, token); });
   }
 
-  async flushNow(cx = null) {
-    if (this.writingPromise) {
+  async flushNow(cx = null, token = null) {
+    this.recoverCancelledTasks();
+    if (this.writingPromise && (!token || this.writeState !== token)) {
       try { await this.writingPromise; } catch { /* handled by active flush */ }
+      this.recoverCancelledTasks();
     }
-    if (this.writing || !this.dirty || this.readOnly || !this.loaded || this.disabled) return;
+    if (token?.task && this.writeState !== token) return;
+    if (this.writing || !this.dirty || this.readOnly || !this.loaded || this.disabled) {
+      if (token && this.writeState === token) this.writeState = null;
+      return;
+    }
+    const activeToken = token ?? { task: null };
+    this.writeState = activeToken;
     this.writingPromise = (async () => {
       this.writing = true;
       const prevNote = this.note;
       try {
         for (let attempt = 0; attempt < 2 && this.dirty && !this.readOnly && !this.disabled; attempt++) {
+          if (this.writeState !== activeToken) break;
           this.dirty = false;
           this.urgent = false;
           try {
@@ -270,17 +478,21 @@ class ArchiveService {
               break;
             }
             await herdr.writeTextFile(FILE(), next, this.text);
+            if (this.writeState !== activeToken) { this.dirty = true; break; }
             this.text = next;
             this.lastWrite = Date.now();
             if (this.note === "write") this.note = null;
           } catch {
+            if (this.writeState !== activeToken) { this.dirty = true; break; }
             // CAS conflict or missing dir: re-read, check version, merge by card/marks, and retry.
             this.dirty = true;
             this.note = "write";
             const oldText = this.text;
             if (oldText === null) await ensureDataDir();
+            if (this.writeState !== activeToken) break;
             let diskText = null;
             try { diskText = await herdr.readTextFile(FILE()); } catch { if (oldText !== null) break; }
+            if (this.writeState !== activeToken) break;
             if (diskText != null && diskText !== oldText) {
               const r = A.loadJournal(diskText);
               if (r.status === "newer") {
@@ -299,10 +511,13 @@ class ArchiveService {
             if (oldText !== null) break;
           }
         }
-        if (this.note !== prevNote && cx) cx.notify();
+        if (this.writeState === activeToken && this.note !== prevNote && cx) cx.notify();
       } finally {
-        this.writing = false;
-        this.writingPromise = null;
+        if (this.writeState === activeToken) {
+          this.writing = false;
+          this.writingPromise = null;
+          this.writeState = null;
+        }
       }
     })();
     await this.writingPromise;
@@ -365,7 +580,7 @@ class ArchiveService {
       try { res = await herdr.exec("herdr-app", ["do", command, JSON.stringify(args)], { timeout: 20000 }); }
       catch {
         A.launchUncertain(j, key, Date.now());
-        this.observe(cx, null, null, true);
+        this.requestUrgentObserve();
         this.mark(true);
         this.flush(cx);
         cx.notify();
@@ -374,7 +589,7 @@ class ArchiveService {
       const ans = A.parseDoResult(res);
       if (ans.error === "no-answer" || ans.error === "bad-answer") {
         A.launchUncertain(j, key, Date.now());
-        this.observe(cx, null, null, true);
+        this.requestUrgentObserve();
         this.mark(true);
         this.flush(cx);
         cx.notify();

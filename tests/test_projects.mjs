@@ -13,7 +13,7 @@ const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
 let execFixture=null;
 let focusNow=()=>({space:'main',agent:'a1'});
-let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null;
+let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null, setSharedHook=null;
 const rolesDisk=new Map();
 function element(type='div') {
  const node={type,_children:[],events:{},attrs:{}};
@@ -37,7 +37,7 @@ const theme=()=>new Proxy({}, {get:()=> '#777777'});
 const host={
  spaces:()=>sp,panes:()=>ps,terminals:()=>ts,agents:()=>ag.map(a=>({...a})),props:()=>pr,
  machines:()=>machineList,focused:()=>focusNow(),
- shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
+ shared:k=>state.get(k),setShared:(k,v)=>{if(setSharedHook)setSharedHook(k,v);state.set(k,v);},home:()=>'/home/test',appHome:()=>rolesStorageOn?path.join(temp,'app'):root,
  checking:()=>!rolesStorageOn,
  readTextFile:async p=>{if(rolesReadHook)await rolesReadHook(p);return rolesDisk.has(p)?rolesDisk.get(p):null;},
  writeTextFile:async(p,text,expected)=>{
@@ -52,6 +52,7 @@ const host={
  layout:()=>({id:'sidebar',size:{px:width}}),setAgentOrder:x=>order=x,
  run:(name,args)=>calls.push({name,args}),notify:n=>calls.push({notify:n}),playSound:x=>calls.push({sound:x}),openOverlay:p=>calls.push({overlay:p}),closeOverlay:id=>calls.push({close:id}),
  knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
+ hc:args=>host.exec('hc',args),watchFolder:()=>Object.assign(new Promise(()=>{}),{cancel(){}}),
  exec:async(cmd,args,opts)=>{
    if(execFixture)return execFixture(cmd,args,opts);
    if(cmd==='hc'&&args[0]==='get'){
@@ -84,6 +85,9 @@ const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));awa
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
 const renameModule=await load(path.join(root,'mods/prodsovet/session-rename.js'));await renameModule.evaluate();
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
+const archiveModule=await load(path.join(root,'mods/prodsovet/archive.js'));await archiveModule.evaluate();
+const spacesModule=await load(path.join(root,'mods/prodsovet/spaces.js'));await spacesModule.evaluate();
+const pickerModule=await load(path.join(root,'mods/prodsovet/picker.js'));await pickerModule.evaluate();
 const allViewTasks=[];
 const spawnWithCancel=(fn,opts,viewTasks=null)=>{
  let done=false,cancelled=false,resolveFlush;
@@ -443,13 +447,14 @@ try {
    assert.equal(metadata.repo,main.repo);assert.ok(byId(tree,`checkout-${pathKey(null,metadata.root)}`));
    sp.pop();
  });
- await test('legacy missing managed checkout is grouped once and retains provenance',()=>{
+ await test('legacy missing managed checkout is grouped once and retains provenance',async()=>{
    const missing='/home/test/.herdr/worktrees/project/old';
    sp.push({id:'old',name:'old',machine:null,folder:missing,tabs:[]});
    owner.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true};
    owner.projects.checked.set(pathKey(null,missing),Date.now());
    tree=owner.render(cx);assert.ok(byId(tree,`checkout-${pathKey(null,missing)}`));
    assert.ok(text(tree).includes('Папка недоступна'));
+   await flush();
    assert.equal(state.get('projects.checkouts.v1')[pathKey(null,missing)].inferred,true);
    sp.pop();
  });
@@ -1414,6 +1419,596 @@ try {
      state.set('projects.view.v1',savedView??'projects');
      if(savedFilesAgents===undefined)state.delete('files.agents');else state.set('files.agents',savedFilesAgents);
      sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;focusNow=savedFocus;calls.length=0;
+   }
+ });
+
+ await test('A45: render never calls cx.notify or setShared across views and batches pending shared updates',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedView=state.get('projects.view.v1');
+   const savedRoots=state.get('files.workspace-roots'),savedColors=state.get('space.colors'),savedCheckouts=state.get('projects.checkouts.v1');
+   const savedChecking=rolesStorageOn;
+   const missing='/home/test/.herdr/worktrees/project/render-old';
+   const dirA=path.join(temp,'render-a'),dirB=path.join(temp,'render-b');
+   fs.mkdirSync(dirA,{recursive:true});fs.mkdirSync(dirB,{recursive:true});
+   let inRender=false;
+   const sharedWrites=[];
+   const renderCx={
+     notify(){if(inRender)throw Error('cx.notify called during render');},
+     stop_propagation(){},
+     timer:{every(){},after(){}},
+     focus_handle:()=>({focus(){}}),
+     spawn:(fn,opts)=>spawnWithCancel(fn,opts,null),
+   };
+   const guardRender=fn=>{inRender=true;try{return fn();}finally{inRender=false;}};
+   let inst,spacesView,pickerView,newMenuView;
+   try {
+     rolesStorageOn=true;
+     state.delete('files.workspace-roots');
+     state.delete('space.colors');
+     state.set('projects.checkouts.v1',{[pathKey(null,repo)]:main});
+     sp=[
+       {id:'rMain',name:'main',machine:null,folder:repo,active:true,tabs:[{id:'tMain',name:'1'}]},
+       {id:'rCold',name:'cold',machine:null,folder:'/home/test',active:false,tabs:[{id:'tCold',name:'1'}]},
+     ];
+     ps=[
+       {pane:'pMain',tab:'tMain',terminal:'aMain',cwd:repo,program:{agent:true,key:'claude',name:'Claude'}},
+       {pane:'pCold',tab:'tCold',terminal:'aCold',cwd:dirA,program:{agent:true,key:'codex',name:'Codex'}},
+     ];
+     ts=[
+       {address:'aMain',state:'live',cwd:repo,program:{agent:true,key:'claude',name:'Claude'}},
+       {address:'aCold',state:'live',cwd:dirA,program:{agent:true,key:'codex',name:'Codex'}},
+     ];
+     ag=[
+       {address:'aMain',pane:'pMain',space:'rMain',space_name:'main',tab:'tMain',status:'idle',program:{agent:true,key:'claude',name:'Claude'},pinned:false},
+       {address:'aCold',pane:'pCold',space:'rCold',space_name:'cold',tab:'tCold',status:'idle',program:{agent:true,key:'codex',name:'Codex'},pinned:false},
+     ];
+     pr={role:'projects'};
+     inst=new mod.namespace.Agents();inst.init({},renderCx);await flush();
+     inst.projects.checked.set(pathKey(null,repo),Date.now());
+     inst.projects.checked.set(pathKey(null,dirA),Date.now());
+     spacesView=new spacesModule.namespace.Spaces();spacesView.init({},renderCx);
+     pickerView=new pickerModule.namespace.Picker();pickerView.init({},renderCx);
+     pr={role:'new-menu',space:'rMain'};
+     newMenuView=new menu.namespace.default();newMenuView.init({},renderCx);
+     pr={role:'projects'};
+
+     // Introduce a new cold space + stale space color + missing managed worktree after init.
+     sp.push({id:'rLate',name:'late',machine:null,folder:'/home/test',active:false,tabs:[{id:'tLate',name:'1'}]});
+     sp.push({id:'rMiss',name:'old',machine:null,folder:missing,active:false,tabs:[]});
+     ps.push({pane:'pLate',tab:'tLate',terminal:'aLate',cwd:dirB,program:{agent:true,key:'codex',name:'Codex'}});
+     ts.push({address:'aLate',state:'live',cwd:dirB,program:{agent:true,key:'codex',name:'Codex'}});
+     ag.push({address:'aLate',pane:'pLate',space:'rLate',space_name:'late',tab:'tLate',status:'idle',program:{agent:true,key:'codex',name:'Codex'},pinned:false});
+     inst.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true};
+     inst.projects.checked.set(pathKey(null,dirB),Date.now());
+     inst.projects.checked.set(pathKey(null,missing),Date.now());
+     state.set('space.colors',{stale:'ansi1'});
+
+     setSharedHook=(k,v)=>{
+       if(inRender)throw Error(`setShared(${k}) called during render`);
+       sharedWrites.push(k);
+     };
+     for (const view of ['projects','sessions','archive']) {
+       state.set('projects.view.v1',view);
+       guardRender(()=>inst.render(renderCx));
+     }
+     guardRender(()=>spacesView.render(renderCx));
+     guardRender(()=>pickerView.render(renderCx));
+     pr={role:'new-menu',space:'rLate'};
+     guardRender(()=>newMenuView.render(renderCx));
+     pr={role:'projects'};
+
+     // Before async flush: nothing written to shared during render.
+     assert.deepEqual(sharedWrites,[]);
+     await flush();
+
+     // Batched updates: at most once per dirty key, and second render emits none.
+     assert.equal(sharedWrites.filter(k=>k==='files.workspace-roots').length,1);
+     assert.equal(sharedWrites.filter(k=>k==='space.colors').length,1);
+     assert.equal(sharedWrites.filter(k=>k==='projects.checkouts.v1').length,1);
+     assert.equal(state.get('files.workspace-roots').rLate,dirB);
+     assert.ok(state.get('space.colors').rLate && !state.get('space.colors').stale);
+     assert.equal(state.get('projects.checkouts.v1')[pathKey(null,missing)].inferred,true);
+
+     sharedWrites.length=0;
+     for (const view of ['projects','sessions','archive']) {
+       state.set('projects.view.v1',view);
+       guardRender(()=>inst.render(renderCx));
+     }
+     await flush();
+     assert.deepEqual(sharedWrites,[]);
+   } finally {
+     const arc=archiveModule.namespace.archive;
+     arc.disabled=true;arc.owner=null;arc.loaded=false;arc.journal=null;
+     arc.copies.clear();arc.lastObservedTerms.clear();arc.pendingRenderSnapshots.length=0;arc.urgentObservePending=false;
+     arc.loadState=null;arc.coreTask=null;arc.resolveTask=null;arc.writeState=null;arc.observeState=null;
+     rolesStorageOn=savedChecking;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedColors===undefined)state.delete('space.colors');else state.set('space.colors',savedColors);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
+   }
+ });
+
+ await test('A45: archive observes and updates journal only from owner timer, notifying only on real changes',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedView=state.get('projects.view.v1');
+   const savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   const savedChecking=rolesStorageOn;
+   const arc=archiveModule.namespace.archive;
+   let inRender=false;
+   const resetArc=()=>{
+     arc.owner=null;arc.loaded=false;arc.loading=false;arc.journal=null;arc.text=null;arc.readOnly=false;arc.note=null;arc.dirty=false;arc.urgent=false;
+     arc.writing=false;arc.writingPromise=null;arc.lastObserve=0;arc.mem={seen:new Set()};arc.lastSeen=new Map();arc.coreAt=Infinity;
+     arc.copies.clear();arc.lastObservedTerms.clear();arc.pendingRenderSnapshots.length=0;arc.urgentObservePending=false;
+     arc.loadState=null;arc.coreTask=null;arc.resolveTask=null;arc.writeState=null;arc.observeState=null;
+   };
+   const makeObsCx=()=>{
+     const timers=[];
+     const viewTasks=[];
+     let notifyCount=0,closed=false;
+     const c={
+       get notifyCount(){return notifyCount;},
+       resetNotify(){notifyCount=0;},
+       get timers(){return timers;},
+       notify(){if(inRender)throw Error('cx.notify called during render');if(closed)throw Error('View closed');notifyCount++;},
+       stop_propagation(){},
+       timer:{every:(ms,fn)=>{const entry={ms,fn};timers.push(entry);return {cancel(){}};},after(){}},
+       focus_handle:()=>({focus(){}}),
+       spawn:(fn,opts)=>{
+         let done=false,cancelled=false,resolveFlush;
+         const flushHandle=new Promise(r=>{resolveFlush=r;});
+         const task={cancel(){cancelled=true;done=true;resolveFlush();},is_done:()=>done};
+         if(opts?.owner!==null)viewTasks.push(task);
+         Promise.resolve(fn(c)).then(r=>cancelled?new Promise(()=>{}):r).finally(()=>{done=true;resolveFlush();});
+         pending.push(flushHandle);
+         return task;
+       },
+       closeView(){closed=true;for(const t of viewTasks)t.cancel();},
+     };
+     return c;
+   };
+   const cx1=makeObsCx(),cx2=makeObsCx();
+   let copy1,copy2;
+   try {
+     rolesStorageOn=true;
+     resetArc();
+     const arcDir=path.join(temp,'arc-proj');
+     fs.mkdirSync(arcDir,{recursive:true});
+     git(arcDir,'init','-q');
+     git(arcDir,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init');
+     git(arcDir,'checkout','-qb','feat/a45');
+     sp=[{id:'spArc',name:'arc-proj',machine:null,folder:arcDir,active:true,tabs:[{id:'tbArc',name:'Claude task',named:true}]}];
+     ps=[{pane:'pArc',tab:'tbArc',terminal:'tArc',cwd:arcDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     ts=[{address:'tArc',pid:501,created_ms:1000,state:'live',cwd:arcDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:502,name:'claude',argv:['claude'],cwd:arcDir},argv:['claude'],labels:{'herdr.space':'spArc','herdr.tab':'tbArc'},title:'Claude task'}];
+     ag=[{address:'tArc',pane:'pArc',space:'spArc',space_name:'arc-proj',tab:'tbArc',status:'idle',program:{key:'claude',agent:true,name:'Claude'},pinned:false}];
+     state.set('files.workspace-roots',{spArc:arcDir});
+     state.delete('projects.checkouts.v1');
+     pr={role:'projects'};
+     setSharedHook=(k)=>{if(inRender)throw Error(`setShared(${k}) during render`);};
+
+     copy1=new mod.namespace.Agents();copy1.init({},cx1);
+     copy2=new mod.namespace.Agents();copy2.init({},cx2);
+     await flush();
+     assert.equal(arc.owner,copy1);
+     assert.equal(arc.loaded,true);
+     const timer1=cx1.timers.find(t=>t.ms===200);
+     const timer2=cx2.timers.find(t=>t.ms===200);
+     assert.ok(timer1&&timer2);
+
+     // Initial core check settles coreState; steady-state owner timer tick does not notify when nothing changed.
+     timer1.fn(cx1);await flush();
+     cx1.resetNotify();cx2.resetNotify();
+     timer1.fn(cx1);await flush();
+     assert.equal(cx1.notifyCount,0);
+
+     // Terminal vanishes: render on projects/archive MUST NOT observe, close, or notify.
+     ps=[];ts=[];ag=[];
+     for (const view of ['projects','archive']) {
+       state.set('projects.view.v1',view);
+       inRender=true;
+       const rendered=copy1.render(cx1);
+       inRender=false;
+       assert.equal(nodes(rendered).filter(n=>String(n.attrs.id).startsWith('arc-tArc')).length,0);
+     }
+     assert.equal(cx1.notifyCount,0);
+
+     // Owner timer observes vanished terminal, closes and enriches entry, and notifies.
+     timer1.fn(cx1);await flush();
+     assert.equal(cx1.notifyCount,1);
+     const closedEntry=Object.values(arc.journal.entries).find(e=>e.address==='tArc');
+     assert.equal(closedEntry?.state,'closed');
+     assert.equal(closedEntry?.project,'arc-proj');
+     assert.equal(closedEntry?.branch,'feat/a45');
+     inRender=true;
+     const arcTree=copy1.render(cx1);
+     inRender=false;
+     assert.ok(byId(arcTree,`arc-${closedEntry.key}`));
+
+     // Non-owner copy's timer stays idle while owner lives, then takes over after owner closes.
+     ts=[{address:'tArc2',pid:601,created_ms:2000,state:'live',cwd:arcDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:602,name:'claude',argv:['claude'],cwd:arcDir},argv:['claude'],labels:{'herdr.space':'spArc','herdr.tab':'tbArc'},title:'Second'}];
+     ps=[{pane:'pArc2',tab:'tbArc',terminal:'tArc2',cwd:arcDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     cx2.resetNotify();
+     timer2.fn(cx2);await flush();
+     assert.equal(cx2.notifyCount,0);
+     assert.equal(Object.values(arc.journal.entries).some(e=>e.address==='tArc2'),false);
+
+     await copy1.close(cx1);
+     assert.equal(arc.owner,null);
+     timer2.fn(cx2);await flush();
+     assert.equal(arc.owner,copy2);
+     assert.equal(cx2.notifyCount,1);
+     assert.equal(Object.values(arc.journal.entries).some(e=>e.address==='tArc2'),true);
+   } finally {
+     setSharedHook=null;
+     if(copy1)await copy1.close(cx1);
+     if(copy2)await copy2.close(cx2);
+     arc.disabled=true;resetArc();
+     rolesStorageOn=savedChecking;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
+   }
+ });
+
+ await test('V46: ProjectTree.sync batches staggered Git checkouts across renders, preserves plain-folder unavailable, and protects verified cache from inferred',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr;
+   const savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   const projectsMod=await load(path.join(root,'mods/prodsovet/projects.js'));
+   const proj=new projectsMod.namespace.ProjectTree();
+   let notifyCount=0;
+   const sharedWrites=[];
+   const batchCx={
+     notify(){notifyCount++;},
+     timer:{every(){},after(){}},
+     spawn:(fn)=>{
+       let done=false,resolveFlush;
+       const flushHandle=new Promise(r=>{resolveFlush=r;});
+       Promise.resolve(fn(batchCx)).finally(()=>{done=true;resolveFlush();});
+       pending.push(flushHandle);
+       return {cancel(){},is_done:()=>done};
+     },
+   };
+   const d1=path.join(temp,'batch-1'),d2=path.join(temp,'batch-2'),d3=path.join(temp,'batch-3'),dPlain=path.join(temp,'batch-plain');
+   for (const d of [d1,d2,d3]) {
+     fs.mkdirSync(d,{recursive:true});
+     git(d,'init','-q');
+     git(d,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init');
+   }
+   fs.mkdirSync(dPlain,{recursive:true});
+   try {
+     state.delete('projects.checkouts.v1');
+     state.set('files.workspace-roots',{b1:d1,b2:d2,b3:d3});
+     sp=[
+       {id:'b1',name:'b1',machine:null,folder:d1,tabs:[]},
+       {id:'b2',name:'b2',machine:null,folder:d2,tabs:[]},
+       {id:'b3',name:'b3',machine:null,folder:d3,tabs:[]},
+     ];
+     ps=[];ts=[];ag=[];
+     const resolvers=new Map();
+     execFixture=async (_cmd,args,opts)=>{
+       if(args.includes('--show-toplevel')){
+         await new Promise(resolve=>resolvers.set(opts.cwd,resolve));
+       }
+       const r=spawnSync('git',args,{cwd:opts.cwd,encoding:'utf8'});
+       return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??''};
+     };
+     setSharedHook=(k)=>{if(k==='projects.checkouts.v1')sharedWrites.push(k);};
+     proj.init(batchCx);
+     const fakeOwner={tree:()=>[],status:()=>element(),folded:new Set(),since:()=>0};
+     const waitUntil=async(pred)=>{for(let i=0;i<20&&!pred();i++)await new Promise(r=>setImmediate(r));assert.ok(pred());};
+     await waitUntil(()=>resolvers.size===3);
+
+     // Staggered worker responses with render() + publishShared() in between must NOT split the Git batch.
+     resolvers.get(d1)();
+     await waitUntil(()=>Boolean(proj.cache[pathKey(null,d1)]?.repo));
+     proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     await Promise.resolve();
+     assert.equal(sharedWrites.length,0,'worker 1 alone must not publish while worker 2 and 3 run');
+     assert.equal(notifyCount,0);
+
+     resolvers.get(d2)();
+     await waitUntil(()=>Boolean(proj.cache[pathKey(null,d2)]?.repo));
+     proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     await Promise.resolve();
+     assert.equal(sharedWrites.length,0,'worker 2 + intermediate render must still hold batch');
+     assert.equal(notifyCount,0);
+
+     resolvers.get(d3)();
+     await flush();
+     assert.equal(sharedWrites.length,1,'all 3 staggered checkouts publish in a single batched setShared');
+     assert.equal(notifyCount,1,'batch notifies once on completion');
+
+     // 4a) Plain folder transitioning from kind:"folder" to unavailable while another worker is still in flight
+     // + intermediate render() calling inferManaged() must keep unavailable immediately and after flush.
+     const plainKey=pathKey(null,dPlain);
+     const dOther=path.join(temp,'batch-other');
+     fs.mkdirSync(dOther,{recursive:true});
+     const otherKey=pathKey(null,dOther);
+     sp.push({id:'bPlain',name:'plain',machine:null,folder:dPlain,tabs:[]});
+     sp.push({id:'bOther',name:'other',machine:null,folder:dOther,tabs:[]});
+     state.set('files.workspace-roots',{...state.get('files.workspace-roots'),bPlain:dPlain,bOther:dOther});
+     state.set('projects.checkouts.v1',{...state.get('projects.checkouts.v1'),[plainKey]:{cwd:dPlain,on:null,kind:'folder'}});
+     proj.cache[plainKey]={cwd:dPlain,on:null,kind:'folder'};
+     proj.checked.delete(plainKey);
+     proj.checked.delete(otherKey);
+     const twoResolvers=new Map();
+     execFixture=async (_cmd,args,opts)=>{
+       if(args.includes('--show-toplevel')){
+         await new Promise(resolve=>twoResolvers.set(opts.cwd,resolve));
+       }
+       return {code:1,stdout:'',stderr:'permission denied'};
+     };
+     sharedWrites.length=0;
+     proj.sync(batchCx);
+     await waitUntil(()=>twoResolvers.size===2);
+     // Worker 1 (plain folder) finishes with unavailable while worker 2 is still running.
+     twoResolvers.get(dPlain)();
+     await waitUntil(()=>proj.pendingSyncCache.has(plainKey));
+     const midTree=proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     await Promise.resolve();
+     assert.equal(proj.cache[plainKey].unavailable,true,'intermediate render/inferManaged must not overwrite fresh unavailable with old shared kind:folder');
+     assert.ok(text(midTree).includes('Папка недоступна'),'unavailable badge must show immediately before second worker finishes');
+     assert.equal(sharedWrites.length,0,'batch must still wait for second worker');
+
+     // Worker 2 finishes: batch flushes both and keeps unavailable.
+     twoResolvers.get(dOther)();
+     await flush();
+     assert.equal(sharedWrites.length,1);
+     assert.equal(proj.cache[plainKey].unavailable,true);
+     assert.equal(state.get('projects.checkouts.v1')[plainKey].unavailable,true);
+     const plainTree=proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     assert.ok(text(plainTree).includes('Папка недоступна'));
+     sp.pop();
+     sp.pop();
+
+     // Race: render stages inferred metadata, but verified Git identity arrives in shared before publish runs.
+     execFixture=null;
+     const missing='/home/test/.herdr/worktrees/batch-1/feat-x';
+     const missingKey=pathKey(null,missing);
+     sp.push({id:'bMiss',name:'feat-x',machine:null,folder:missing,tabs:[]});
+     proj.cache[missingKey]={cwd:missing,on:null,unavailable:true};
+     proj.checked.set(missingKey,Date.now());
+     proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     assert.equal(proj.cache[missingKey].inferred,true);
+
+     const verified={cwd:missing,on:null,root:missing,repo:d1+'/.git',main:d1,kind:'git',linked:true,branch:'real-verified'};
+     state.set('projects.checkouts.v1',{...state.get('projects.checkouts.v1'),[missingKey]:verified});
+     sharedWrites.length=0;
+     await flush();
+     assert.equal(sharedWrites.length,0,'stale inferred write must be cancelled when shared already holds verified identity');
+     assert.equal(state.get('projects.checkouts.v1')[missingKey].branch,'real-verified');
+     assert.equal(state.get('projects.checkouts.v1')[missingKey].inferred,undefined);
+     assert.equal(proj.cache[missingKey].branch,'real-verified');
+   } finally {
+     execFixture=null;setSharedHook=null;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
+   }
+ });
+
+ await test('V46: fast session open/close between ticks, non-owner resume observe, stale resolver epoch, and cancelled write handoff',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedView=state.get('projects.view.v1');
+   const savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   const savedChecking=rolesStorageOn;
+   const arc=archiveModule.namespace.archive;
+   const A=await load(path.join(root,'mods/prodsovet/archive-model.js'));
+   let inRender=false;
+   const resetArc=()=>{
+     arc.owner=null;arc.loaded=false;arc.loading=false;arc.journal=null;arc.text=null;arc.readOnly=false;arc.note=null;arc.dirty=false;arc.urgent=false;
+     arc.writing=false;arc.writingPromise=null;arc.lastObserve=0;arc.mem={seen:new Set()};arc.lastSeen=new Map();arc.coreAt=Infinity;
+     arc.copies.clear();arc.lastObservedTerms.clear();arc.pendingRenderSnapshots.length=0;arc.urgentObservePending=false;
+     arc.loadState=null;arc.coreTask=null;arc.resolveTask=null;arc.writeState=null;arc.observeState=null;
+     arc.resolving=false;arc.coreBusy=false;arc.resolverMissing=false;arc.resolverCheckedAt=0;
+   };
+   const makeObsCx=()=>{
+     const timers=[];
+     const viewTasks=[];
+     let notifyCount=0,closed=false;
+     const c={
+       get notifyCount(){return notifyCount;},
+       resetNotify(){notifyCount=0;},
+       get timers(){return timers;},
+       notify(){if(inRender)throw Error('cx.notify called during render');if(closed)throw Error('View closed');notifyCount++;},
+       stop_propagation(){},
+       timer:{every:(ms,fn)=>{timers.push({ms,fn});return {cancel(){}};},after(){}},
+       focus_handle:()=>({focus(){}}),
+       spawn:(fn,opts)=>{
+         let done=false,cancelled=false,resolveFlush;
+         const flushHandle=new Promise(r=>{resolveFlush=r;});
+         const task={cancel(){cancelled=true;done=true;resolveFlush();},is_done:()=>done};
+         if(opts?.owner!==null)viewTasks.push(task);
+         Promise.resolve(fn(c)).then(r=>cancelled?new Promise(()=>{}):r).finally(()=>{done=true;resolveFlush();});
+         pending.push(flushHandle);
+         return task;
+       },
+       closeView(){closed=true;for(const t of viewTasks)t.cancel();},
+     };
+     return c;
+   };
+   const cx1=makeObsCx(),cx2=makeObsCx();
+   let copy1,copy2;
+   try {
+     rolesStorageOn=true;
+     resetArc();
+     const fastDir=path.join(temp,'arc-fast');
+     fs.mkdirSync(fastDir,{recursive:true});
+     sp=[{id:'spFast',name:'arc-fast',machine:null,folder:fastDir,active:true,tabs:[{id:'tbFast',name:'Fast task',named:true}]}];
+     ps=[];ts=[];ag=[];
+     state.set('files.workspace-roots',{spFast:fastDir});
+     state.set('projects.checkouts.v1',{[pathKey(null,fastDir)]:{cwd:fastDir,on:null,kind:'folder'}});
+     pr={role:'projects'};
+     setSharedHook=(k)=>{if(inRender)throw Error(`setShared(${k}) during render`);};
+
+     copy1=new mod.namespace.Agents();copy1.init({},cx1);
+     copy2=new mod.namespace.Agents();copy2.init({},cx2);
+     await flush();
+     const timer2=cx2.timers.find(t=>t.ms===200);
+
+     // 1) Fast session opens during render and closes immediately BEFORE any timer tick runs.
+     ps=[{pane:'pFast',tab:'tbFast',terminal:'tFast',cwd:fastDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     ts=[{address:'tFast',pid:701,created_ms:1000,state:'live',cwd:fastDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:702,name:'claude',argv:['claude'],cwd:fastDir},argv:['claude'],labels:{'herdr.space':'spFast','herdr.tab':'tbFast'},title:'Fast task'}];
+     ag=[{address:'tFast',pane:'pFast',space:'spFast',space_name:'arc-fast',tab:'tbFast',status:'idle',program:{key:'claude',agent:true,name:'Claude'},pinned:false}];
+     cx1.resetNotify();cx2.resetNotify();
+     inRender=true;
+     copy1.render(cx1);
+     inRender=false;
+     assert.equal(cx1.notifyCount,0);
+     // Session closes right after render, with zero timer ticks fired!
+     ps=[];ts=[];ag=[];
+     await flush();
+     const fastClosed=Object.values(arc.journal.entries).find(e=>e.address==='tFast');
+     assert.equal(fastClosed?.state,'closed');
+     assert.ok(cx1.notifyCount>=1);
+     assert.equal(cx2.notifyCount,0,'non-owner must not observe or notify');
+
+     // 2) Stale resolver matched response (epoch bumped while awaiting resolver) must NOT trigger notify or flush.
+     // Isolate liveKey as the sole resolver candidate so validateResponse accepts the response.
+     const savedFastResolve={...fastClosed.resolve};
+     fastClosed.resolve.final=true;
+     const liveTk='/tEpoch/1000/1';
+     const liveKey='/tEpoch/1000/1/1';
+     arc.journal.entries[liveKey]={
+       key:liveKey,tk:liveTk,gen:1,kind:'claude',address:'tEpoch',machine:null,state:'live',
+       launchCwd:fastDir,agentCwd:fastDir,createdMs:1000,firstSeenMs:1000,agentEndedMs:null,terminalClosedMs:null,
+       profile:null,agentPid:801,epoch:0,resolve:{tries:0,next:0,closedTried:false,final:false},
+     };
+     const resolverPath=path.join(temp,'app','mods','prodsovet','sessions.py');
+     rolesDisk.set(resolverPath,'# stub');
+     arc.resolverMissing=false;arc.resolverCheckedAt=0;
+     let resolvedArgs=null;
+     execFixture=async(cmd,args)=>{
+       if(cmd==='python3'&&args[0]===resolverPath){
+         const req=JSON.parse(args[1]);
+         resolvedArgs=req;
+         assert.deepEqual(req.entries.map(e=>e.entryId),[liveKey],'liveKey must be the sole candidate in resolver request');
+         const response={version:req.version,requestId:req.requestId,results:{[liveKey]:{status:'matched',sessionId:'0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab',evidence:'process'}}};
+         assert.ok(A.namespace.validateResponse(req,response),'resolver response must pass contract validation');
+         // Epoch bumps while resolver process is running.
+         arc.journal.entries[liveKey].epoch=1;
+         return {code:0,stdout:JSON.stringify(response),stderr:''};
+       }
+       return {code:0,stdout:'',stderr:''};
+     };
+     const writesBefore=calls.filter(c=>c.write).length;
+     cx1.resetNotify();
+     arc.resolve(cx1,Date.now());
+     await flush();
+     assert.ok(resolvedArgs,'resolver must have run');
+     assert.equal(arc.journal.entries[liveKey].resolve.next,0,'validated response must reach applyResolver rather than deferResolver');
+     assert.equal(cx1.notifyCount,0,'stale matched response rejected by epoch must not notify');
+     assert.equal(calls.filter(c=>c.write).length,writesBefore,'stale matched response must not flush');
+     assert.equal(arc.journal.entries[liveKey].sessionId,undefined);
+     fastClosed.resolve=savedFastResolve;
+
+     // 3) Urgent observe from resume() on a non-owner copy routes to owner (copy1), not copy2.
+     execFixture=async(cmd,args)=>{
+       if(cmd==='herdr-app'){
+         ps=[{pane:'pRes',tab:'tbFast',terminal:'tResumed',cwd:fastDir,program:{agent:true,key:'claude',name:'Claude'}}];
+         ts=[{address:'tResumed',pid:851,created_ms:Date.now(),state:'live',cwd:fastDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:852,name:'claude',argv:['claude'],cwd:fastDir},argv:['claude'],labels:{'herdr.space':'spFast','herdr.tab':'tbFast'},title:'Resumed'}];
+         return {code:0,stdout:'',stderr:'bad-answer'};
+       }
+       return {code:0,stdout:'',stderr:''};
+     };
+     cx1.resetNotify();cx2.resetNotify();
+     const urgentKey=fastClosed.key;
+     arc.resume(urgentKey,cx2);
+     await flush();
+     assert.equal(cx1.notifyCount>=1,true,'owner executed urgent observe');
+     assert.ok(arc.journal.marks[urgentKey]?.resumedBy,'owner urgent observe confirmed uncertain launch');
+
+     // 4) Cancelled write during owner close releases ownership immediately and lets copy2 recover & flush.
+     execFixture=null;
+     let releaseHungWrite;
+     const hungWriteStarted=new Promise(r=>{releaseHungWrite=r;});
+     rolesWriteHook=async(p)=>{if(p.endsWith('archive.json'))await new Promise(()=>{});};
+     arc.mark(true);
+     arc.flush(cx1);
+     await Promise.resolve();
+     assert.equal(arc.writing,true);
+     assert.ok(arc.writeState);
+
+     // Simulate Herdr closing copy1 and cancelling copy1's tasks after 250ms while writeTextFile hangs.
+     const closePromise=copy1.close(cx1);
+     assert.equal(arc.owner,null,'owner must be released before awaiting hung writingPromise');
+     await closePromise;
+     cx1.closeView();
+     assert.equal(arc.writeState.task.is_done(),true);
+
+     // copy2 takes over, recovers cancelled writing state, observes a new terminal, and writes cleanly.
+     rolesWriteHook=null;
+     ts=[{address:'tAfter',pid:901,created_ms:3000,state:'live',cwd:fastDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:902,name:'claude',argv:['claude'],cwd:fastDir},argv:['claude'],labels:{'herdr.space':'spFast','herdr.tab':'tbFast'},title:'After cancel'}];
+     ps=[{pane:'pAfter',tab:'tbFast',terminal:'tAfter',cwd:fastDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     cx2.resetNotify();
+     timer2.fn(cx2);
+     await flush();
+     assert.equal(arc.owner,copy2);
+     assert.equal(arc.writing,false);
+     assert.equal(Object.values(arc.journal.entries).some(e=>e.address==='tAfter'),true);
+     assert.ok(rolesDisk.has(path.join(temp,'app','data','prodsovet','archive.json')));
+     releaseHungWrite?.();
+
+     // 5) Last copy closing while write is in flight and new dirty changes exist: bounded ~200ms final flush attempt.
+     const afterTimers=[];
+     const cxLast={
+       ...cx2,
+       timer:{every:cx2.timer.every,after:(ms,fn)=>{afterTimers.push({ms,fn});return {cancel(){}};}}
+     };
+     // Scenario A: first write finishes in time -> second dirty change is flushed before close resolves.
+     let releaseFirstWrite;
+     let writePhase=0;
+     rolesWriteHook=async(p)=>{
+       if(!p.endsWith('archive.json'))return;
+       if(++writePhase===1)await new Promise(r=>{releaseFirstWrite=r;});
+     };
+     arc.mark(true);
+     arc.flush(cxLast);
+     await new Promise(r=>setImmediate(r));
+     assert.equal(arc.writing,true);
+     arc.setHidden(urgentKey,true,cxLast);
+     assert.equal(arc.dirty,true);
+     const lastCloseA=copy2.close(cxLast);
+     assert.equal(arc.owner,null);
+     releaseFirstWrite();
+     await lastCloseA;
+     const savedJson=JSON.parse(rolesDisk.get(path.join(temp,'app','data','prodsovet','archive.json')));
+     assert.equal(savedJson.marks[urgentKey],'hidden','dirty change during in-flight write saved by last copy');
+
+     // Scenario B: hung write never resolves -> ~200ms timer bounds close() without hanging.
+     resetArc();
+     rolesWriteHook=null;
+     copy2=new mod.namespace.Agents();copy2.init({},cxLast);
+     await flush();
+     rolesWriteHook=async(p)=>{if(p.endsWith('archive.json'))await new Promise(()=>{});};
+     arc.mark(true);
+     arc.flush(cxLast);
+     await new Promise(r=>setImmediate(r));
+     arc.mark(true);
+     afterTimers.length=0;
+     let closedDone=false;
+     const lastCloseB=copy2.close(cxLast).then(()=>{closedDone=true;});
+     await new Promise(r=>setImmediate(r));
+     assert.equal(closedDone,false);
+     const deadline=afterTimers.find(t=>t.ms===200);
+     assert.ok(deadline,'last copy close must schedule ~200ms deadline');
+     deadline.fn();
+     await lastCloseB;
+     assert.equal(closedDone,true);
+     copy2=null;
+   } finally {
+     execFixture=null;rolesWriteHook=null;setSharedHook=null;
+     if(copy1)await copy1.close(cx1);
+     if(copy2)await copy2.close(cx2);
+     arc.disabled=true;resetArc();
+     rolesStorageOn=savedChecking;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
    }
  });
 
