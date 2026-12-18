@@ -1,5 +1,15 @@
 # Validation record
 
+## Unreleased: Git project header follows Herdr Rename (2026-12-18)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 109 Python unit tests (103 passed, 6 skipped Windows/macOS-only), and all 19 Node suites passed (`67` project-tree tests in `tests/test_projects.mjs`, including `A47` covering unnamed git project fallback to folder name, named main checkout regardless of entry order, deterministic first-named selection across multiple main-checkout spaces, reset via `named: false` and empty/whitespace `name`, worktree space names ignored in both main+worktree and worktree-only groups, non-git folders unchanged, rendered project header/tooltip/worktree branch preservation, and reset back to folder name).
+- `herdr-app check mods/prodsovet` passed (`check passed`).
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Updated `CHANGELOG.md` and `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256 --quiet` passed).
+- Not checked live in this worktree step: interactive Rename (`space.rename` / `⇧F2`) inside a running Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: Lighter sidebar render & throttled mascots (2026-12-18)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
