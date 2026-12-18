@@ -7,8 +7,9 @@ Usage:
   python3 -I mods/prodsovet/team/agent-limits.py <agent>   # exit 0=go, 1=stop, 2=no data
 
 Reads only numbers and session metadata via `mods/prodsovet/limits.py`
-(`claude()`, `codex()`, `antigravity()`, `hermes_local()`). Never calls
-`closerouter()` and never reads conversation text, prompts, tokens, or API keys.
+(`claude_status_line()`, `codex()`, `antigravity()`, `hermes_local()`). Never
+calls `claude()` (no macOS Keychain / OAuth token) or `closerouter()`, and never
+reads conversation text, prompts, tokens, or API keys.
 Hermes on an OpenAI subscription shares the OpenAI limit with Codex.
 
 Verdict rule (same for every agent):
@@ -175,6 +176,7 @@ def format_agent_line(name, windows, error, now):
 def format_hermes_line(codex_windows, codex_error, hermes_data, hermes_error, now):
     code, label, reason = evaluate_verdict(codex_windows, now=now)
     verdict = _format_verdict(label, reason)
+    _short, _weekly, items = normalize_windows(codex_windows, now)
     details = ["shares OpenAI limit with codex"]
     if isinstance(hermes_data, dict):
         day = hermes_data.get("D") if isinstance(hermes_data.get("D"), dict) else None
@@ -186,7 +188,11 @@ def format_hermes_line(codex_windows, codex_error, hermes_data, hermes_error, no
         details.append("local stats: %s" % hermes_error)
     if codex_error is not None and not codex_windows:
         details.append("codex: %s" % codex_error)
-    return "%-7s %s  %s" % ("hermes", "; ".join(details), verdict), code
+    info = "; ".join(details)
+    if items:
+        parts = "  ".join(_format_window(e) for e in items)
+        return "%-7s %s  [%s]  %s" % ("hermes", parts, info, verdict), code
+    return "%-7s %s  %s" % ("hermes", info, verdict), code
 
 
 def _shorten_home(path_str, home=None):
@@ -359,13 +365,13 @@ def fetch_sources(limits_mod, target=None):
     needed = []
     if target is None:
         needed = [
-            ("claude", limits_mod.claude),
+            ("claude", limits_mod.claude_status_line),
             ("codex", limits_mod.codex),
             ("agy", limits_mod.antigravity),
             ("hermes_local", limits_mod.hermes_local),
         ]
     elif target == "claude":
-        needed = [("claude", limits_mod.claude)]
+        needed = [("claude", limits_mod.claude_status_line)]
     elif target == "codex":
         needed = [("codex", limits_mod.codex)]
     elif target == "agy":

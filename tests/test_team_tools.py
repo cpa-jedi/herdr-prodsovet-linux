@@ -142,6 +142,94 @@ class HcApproveTests(unittest.TestCase):
             self.assertIn(extra_dir, roots)
             self.assertNotIn(fake_home, roots)
 
+    def test_broad_roots_filtered_from_all_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = os.path.realpath(os.path.join(td, "home"))
+            os.makedirs(fake_home)
+            home_link = os.path.join(td, "home-link")
+            root_link = os.path.join(td, "root-link")
+            os.symlink(fake_home, home_link)
+            os.symlink(os.sep, root_link)
+            valid_extra = os.path.realpath(os.path.join(td, "valid-extra"))
+            os.makedirs(valid_extra)
+
+            def fake_hc(*_args):
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({"cwd": home_link}), stderr="")
+
+            with patch.dict(os.environ, {"HOME": fake_home, "TMPDIR": "~"}):
+                roots = hc_approve.resolve_safe_roots(
+                    ["t1"],
+                    extra_roots=["~", "~/", os.sep, fake_home, home_link, root_link, valid_extra],
+                    hc_fn=fake_hc,
+                    home=fake_home,
+                )
+                defaults = hc_approve.default_safe_roots(home=fake_home)
+
+            self.assertNotIn(fake_home, roots)
+            self.assertNotIn(os.sep, roots)
+            self.assertNotIn(os.path.realpath(home_link), roots)
+            self.assertNotIn(os.path.realpath(root_link), roots)
+            self.assertIn(valid_extra, roots)
+            self.assertNotIn(fake_home, defaults)
+            self.assertNotIn(os.sep, defaults)
+
+            with patch.dict(os.environ, {"HOME": fake_home, "TMPDIR": os.sep}):
+                defaults_root_tmp = hc_approve.default_safe_roots(home=fake_home)
+            self.assertNotIn(os.sep, defaults_root_tmp)
+
+            # With TMPDIR=~ and --root ~, HOME itself is never added (exclude /tmp only
+            # because TemporaryDirectory lives under /tmp in this test).
+            non_tmp_roots = [r for r in roots if r != os.path.realpath("/tmp")]
+            self.assertFalse(hc_approve.decide("write", os.path.join(fake_home, "note.txt"), safe_roots=non_tmp_roots)[0])
+            self.assertFalse(hc_approve.decide("trust", os.sep, safe_roots=roots)[0])
+            self.assertFalse(hc_approve.decide("trust", fake_home, safe_roots=non_tmp_roots)[0])
+
+    def test_relative_write_paths_resolved_against_cwd(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = os.path.realpath(os.path.join(td, "proj"))
+            sub = os.path.join(proj, "sub")
+            other = os.path.realpath(os.path.join(td, "other"))
+            os.makedirs(sub)
+            os.makedirs(other)
+            roots = hc_approve.normalize_roots([proj])
+
+            # Relative paths escaping project from proj cwd -> blocked.
+            for cmd in (
+                "rm ../../file",
+                "mv x ../y",
+                "cp a ../other/b",
+                "echo hi > ../out.txt",
+                "tee ../out.txt",
+                "sed -i 's/a/b/' ../file.txt",
+                "rm ..",
+            ):
+                ok, why = hc_approve.decide("command", cmd, safe_roots=roots, cwd=proj)
+                self.assertFalse(ok, f"expected escape to block from proj: {cmd}")
+                self.assertIn("outside", why)
+
+            # Relative paths staying inside project -> allowed.
+            for cmd in (
+                "rm scratch.tmp",
+                "mv x ../y",
+                "cp ./a ../b",
+                "echo hi > ../out.txt",
+                "rm sub/../ok.txt",
+            ):
+                ok, _why = hc_approve.decide("command", cmd, safe_roots=roots, cwd=sub)
+                self.assertTrue(ok, f"expected in-project relative write to pass from sub: {cmd}")
+
+            # Relative path from cwd outside safe roots -> blocked, while absolute target inside passes.
+            self.assertFalse(hc_approve.decide("command", "rm local.txt", safe_roots=roots, cwd=other)[0])
+            self.assertTrue(hc_approve.decide("command", f"rm {proj}/local.txt", safe_roots=roots, cwd=other)[0])
+            self.assertTrue(hc_approve.decide("command", f"echo hi > {proj}/out.txt", safe_roots=roots, cwd=other)[0])
+
+            # Unknown cwd: relative paths with `..` are blocked; plain relative paths pass.
+            for cmd in ("rm ../../file", "mv x ../y", "rm ..", "echo hi > ../out.txt", "rm sub/../../file"):
+                ok, why = hc_approve.decide("command", cmd, safe_roots=roots, cwd=None)
+                self.assertFalse(ok, f"expected '..' with unknown cwd to block: {cmd}")
+                self.assertIn("outside", why)
+            self.assertTrue(hc_approve.decide("command", "rm scratch.tmp", safe_roots=roots, cwd=None)[0])
+
     def test_cli_help_and_no_args(self):
         res = subprocess.run(
             [sys.executable, "-I", str(ROOT / "mods/prodsovet/team/hc-approve.py"), "--help"],
@@ -262,8 +350,12 @@ class AgentLimitsTests(unittest.TestCase):
     def test_main_summary_single_agent_and_no_closerouter(self):
         now = 1_700_000_000.0
         fake_limits = types.SimpleNamespace(
-            claude=MagicMock(return_value={"5h": {"used": 20, "minutes": 300, "resets": now + 3600}}),
-            codex=MagicMock(return_value={"5h": {"used": 90, "minutes": 300, "resets": now + 7200}}),
+            claude=MagicMock(side_effect=AssertionError("claude() must never be called")),
+            claude_status_line=MagicMock(return_value={"5h": {"used": 20, "minutes": 300, "resets": now + 3600}}),
+            codex=MagicMock(return_value={
+                "5h": {"used": 90, "minutes": 300, "resets": now + 7200},
+                "7d": {"used": 40, "minutes": 10080, "resets": now + 86400},
+            }),
             antigravity=MagicMock(side_effect=RuntimeError("SECRET_ERROR_TEXT_123")),
             hermes_local=MagicMock(return_value={"D": {"prompt_tokens": 12345, "sessions": 2}}),
             closerouter=MagicMock(side_effect=AssertionError("closerouter must never be called")),
@@ -280,20 +372,29 @@ class AgentLimitsTests(unittest.TestCase):
             self.assertIn("codex", out)
             self.assertIn("agy", out)
             self.assertIn("hermes", out)
-            self.assertIn("shares OpenAI limit with codex", out)
-            self.assertIn("12.3k in, 2 sess", out)
+            hermes_line = next(line for line in out.splitlines() if line.startswith("hermes"))
+            self.assertIn("5H", hermes_line)
+            self.assertIn("90%", hermes_line)
+            self.assertIn("reset in 2h", hermes_line)
+            self.assertIn("7D", hermes_line)
+            self.assertIn("40%", hermes_line)
+            self.assertIn("STOP", hermes_line)
+            self.assertIn("shares OpenAI limit with codex", hermes_line)
+            self.assertIn("12.3k in, 2 sess", hermes_line)
             self.assertIn("RuntimeError", out)
             self.assertNotIn("SECRET_ERROR_TEXT_123", out)
+            fake_limits.claude.assert_not_called()
             fake_limits.closerouter.assert_not_called()
 
-            # Single agent: claude -> 0, does not invoke others.
-            for fn in (fake_limits.claude, fake_limits.codex, fake_limits.antigravity, fake_limits.hermes_local):
+            # Single agent: claude -> 0, uses claude_status_line only, does not invoke others.
+            for fn in (fake_limits.claude_status_line, fake_limits.codex, fake_limits.antigravity, fake_limits.hermes_local):
                 fn.reset_mock()
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = agent_limits.main(["claude"], limits_mod=fake_limits, now=now, codex_home=td)
             self.assertEqual(rc, 0)
-            fake_limits.claude.assert_called_once()
+            fake_limits.claude_status_line.assert_called_once()
+            fake_limits.claude.assert_not_called()
             fake_limits.codex.assert_not_called()
             fake_limits.antigravity.assert_not_called()
             fake_limits.closerouter.assert_not_called()
@@ -304,19 +405,58 @@ class AgentLimitsTests(unittest.TestCase):
                 rc = agent_limits.main(["codex"], limits_mod=fake_limits, now=now, codex_home=td)
             self.assertEqual(rc, 1)
 
-            # Single agent: hermes inherits codex's verdict -> 1.
+            # Single agent: hermes shows shared OpenAI windows and inherits codex's verdict -> 1.
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = agent_limits.main(["hermes"], limits_mod=fake_limits, now=now, codex_home=td)
+            hermes_out = buf.getvalue().splitlines()[0]
             self.assertEqual(rc, 1)
-            self.assertIn("shares OpenAI limit with codex", buf.getvalue())
+            self.assertIn("5H", hermes_out)
+            self.assertIn("90%", hermes_out)
+            self.assertIn("reset in 2h", hermes_out)
+            self.assertIn("7D", hermes_out)
+            self.assertIn("40%", hermes_out)
+            self.assertIn("STOP", hermes_out)
+            self.assertIn("shares OpenAI limit with codex", hermes_out)
 
             # Single agent: agy -> 2 (error -> no data).
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = agent_limits.main(["agy"], limits_mod=fake_limits, now=now, codex_home=td)
             self.assertEqual(rc, 2)
+            fake_limits.claude.assert_not_called()
             fake_limits.closerouter.assert_not_called()
+
+    def test_claude_never_calls_keychain_on_darwin(self):
+        now = 1_700_000_000.0
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(limits_mod.sys, "platform", "darwin"), \
+                 patch.object(limits_mod.time, "time", return_value=now), \
+                 patch.dict(os.environ, {"XDG_CACHE_HOME": td}), \
+                 patch.object(limits_mod.subprocess, "run", side_effect=AssertionError("security must not be called")) as mock_run, \
+                 patch.object(limits_mod.urllib.request, "urlopen", side_effect=AssertionError("network must not be called")) as mock_url:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = agent_limits.main(["claude"], limits_mod=limits_mod, now=now, codex_home=td)
+                self.assertEqual(rc, 2)
+                self.assertIn("NO DATA", buf.getvalue())
+                mock_run.assert_not_called()
+                mock_url.assert_not_called()
+
+                # When the status-line file exists, read it locally without calling security/network.
+                cache_dir = Path(td) / "herdr-prodsovet"
+                cache_dir.mkdir(parents=True)
+                (cache_dir / "claude-limits.json").write_text(json.dumps({
+                    "five_hour": {"used_percentage": 25, "resets_at": now + 3600},
+                }), encoding="utf-8")
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = agent_limits.main(["claude"], limits_mod=limits_mod, now=now, codex_home=td)
+                self.assertEqual(rc, 0)
+                self.assertIn("25%", buf.getvalue())
+                self.assertIn("GO", buf.getvalue())
+                mock_run.assert_not_called()
+                mock_url.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -4,10 +4,11 @@
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
 
-- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 119 Python unit tests (113 passed, 6 skipped Windows/macOS-only; new `tests/test_team_tools.py` covers `hc-approve.py` decisions and safe roots from a Git project and its worktrees without a hardcoded folder, and `agent-limits.py` verdicts, Codex session list and that `closerouter()` is never called), and all Node suites passed (`18` role tests in `tests/test_roles.mjs`, including the new orchestrator, reviewer, helper, limits and tools rules in the generated `roles-rules.md`).
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 122 Python unit tests (116 passed, 6 skipped Windows/macOS-only; `tests/test_team_tools.py` covers `hc-approve.py` decisions, safe roots from a Git project and its worktrees without a hardcoded folder, broad-root filtering for `HOME`, `/` and their symlinks across `--root`, `TMPDIR`, Git and defaults, and relative write/delete paths resolved against terminal `cwd` plus `..` rejection when `cwd` is unknown; and `agent-limits.py` verdicts, Codex session list, shared Codex/OpenAI windows on the Hermes row including single-agent `hermes`, and regression checks that `claude()` / macOS Keychain `security` and `closerouter()` are never called), and all Node suites passed (`18` role tests in `tests/test_roles.mjs`, including the new orchestrator, reviewer, helper, limits and tools rules in the generated `roles-rules.md`).
 - `herdr-app check` passed on all five mods.
-- `python3 -I mods/prodsovet/team/agent-limits.py` printed one row per agent (Claude, Codex, Antigravity, Hermes as sharing the OpenAI limit) and the Codex sessions of the current 5-hour window by folder; `agent-limits.py codex` exited `1` while Codex 5H was 83% with three hours to reset.
+- `python3 -I mods/prodsovet/team/agent-limits.py` exited `0` and printed one row per agent (Claude 5H 17% / 7D 47% `GO`, Codex 5H 85% / 7D 47% `STOP`, Antigravity 5H 25% / 7D 86% `STOP`, Hermes 5H 85% / 7D 47% sharing the OpenAI limit `STOP`) plus the Codex sessions of the current 5-hour window; `python3 -I mods/prodsovet/team/agent-limits.py hermes` printed the shared OpenAI windows and exited `1`.
 - Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Updated `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256 --quiet` passed).
 - Not checked live in this worktree step: regeneration of the installed `roles-rules.md` by the running mod (assessed after merge and install).
 
 ## Unreleased: Git project header follows Herdr Rename (2026-12-18)
