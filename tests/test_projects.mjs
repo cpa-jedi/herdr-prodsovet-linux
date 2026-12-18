@@ -1516,12 +1516,10 @@ try {
      await flush();
      assert.deepEqual(sharedWrites,[]);
    } finally {
-     setSharedHook=null;
-     if(inst)await inst.close(renderCx);
-     archiveModule.namespace.archive.disabled=true;
-     archiveModule.namespace.archive.owner=null;
-     archiveModule.namespace.archive.loaded=false;
-     archiveModule.namespace.archive.journal=null;
+     const arc=archiveModule.namespace.archive;
+     arc.disabled=true;arc.owner=null;arc.loaded=false;arc.journal=null;
+     arc.copies.clear();arc.lastObservedTerms.clear();arc.pendingRenderSnapshots.length=0;arc.urgentObservePending=false;
+     arc.loadState=null;arc.coreTask=null;arc.resolveTask=null;arc.writeState=null;arc.observeState=null;
      rolesStorageOn=savedChecking;
      sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
      if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
@@ -1538,18 +1536,34 @@ try {
    const savedChecking=rolesStorageOn;
    const arc=archiveModule.namespace.archive;
    let inRender=false;
+   const resetArc=()=>{
+     arc.owner=null;arc.loaded=false;arc.loading=false;arc.journal=null;arc.text=null;arc.readOnly=false;arc.note=null;arc.dirty=false;arc.urgent=false;
+     arc.writing=false;arc.writingPromise=null;arc.lastObserve=0;arc.mem={seen:new Set()};arc.lastSeen=new Map();arc.coreAt=Infinity;
+     arc.copies.clear();arc.lastObservedTerms.clear();arc.pendingRenderSnapshots.length=0;arc.urgentObservePending=false;
+     arc.loadState=null;arc.coreTask=null;arc.resolveTask=null;arc.writeState=null;arc.observeState=null;
+   };
    const makeObsCx=()=>{
      const timers=[];
-     let notifyCount=0;
+     const viewTasks=[];
+     let notifyCount=0,closed=false;
      const c={
        get notifyCount(){return notifyCount;},
        resetNotify(){notifyCount=0;},
        get timers(){return timers;},
-       notify(){if(inRender)throw Error('cx.notify called during render');notifyCount++;},
+       notify(){if(inRender)throw Error('cx.notify called during render');if(closed)throw Error('View closed');notifyCount++;},
        stop_propagation(){},
        timer:{every:(ms,fn)=>{const entry={ms,fn};timers.push(entry);return {cancel(){}};},after(){}},
        focus_handle:()=>({focus(){}}),
-       spawn:(fn,opts)=>spawnWithCancel(fn,opts,null),
+       spawn:(fn,opts)=>{
+         let done=false,cancelled=false,resolveFlush;
+         const flushHandle=new Promise(r=>{resolveFlush=r;});
+         const task={cancel(){cancelled=true;done=true;resolveFlush();},is_done:()=>done};
+         if(opts?.owner!==null)viewTasks.push(task);
+         Promise.resolve(fn(c)).then(r=>cancelled?new Promise(()=>{}):r).finally(()=>{done=true;resolveFlush();});
+         pending.push(flushHandle);
+         return task;
+       },
+       closeView(){closed=true;for(const t of viewTasks)t.cancel();},
      };
      return c;
    };
@@ -1557,7 +1571,7 @@ try {
    let copy1,copy2;
    try {
      rolesStorageOn=true;
-     arc.owner=null;arc.loaded=false;arc.loading=false;arc.journal=null;arc.text=null;arc.readOnly=false;arc.note=null;arc.dirty=false;arc.urgent=false;arc.lastObserve=0;arc.mem={seen:new Set()};arc.lastSeen=new Map();arc.coreAt=Infinity;
+     resetArc();
      const arcDir=path.join(temp,'arc-proj');
      fs.mkdirSync(arcDir,{recursive:true});
      git(arcDir,'init','-q');
@@ -1577,11 +1591,12 @@ try {
      await flush();
      assert.equal(arc.owner,copy1);
      assert.equal(arc.loaded,true);
-     const timer1=cx1.timers.find(t=>t.ms===1000);
-     const timer2=cx2.timers.find(t=>t.ms===1000);
+     const timer1=cx1.timers.find(t=>t.ms===200);
+     const timer2=cx2.timers.find(t=>t.ms===200);
      assert.ok(timer1&&timer2);
 
-     // Steady-state owner timer tick does not notify when nothing changed.
+     // Initial core check settles coreState; steady-state owner timer tick does not notify when nothing changed.
+     timer1.fn(cx1);await flush();
      cx1.resetNotify();cx2.resetNotify();
      timer1.fn(cx1);await flush();
      assert.equal(cx1.notifyCount,0);
@@ -1627,7 +1642,230 @@ try {
      setSharedHook=null;
      if(copy1)await copy1.close(cx1);
      if(copy2)await copy2.close(cx2);
-     arc.disabled=true;arc.owner=null;arc.loaded=false;arc.journal=null;
+     arc.disabled=true;resetArc();
+     rolesStorageOn=savedChecking;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
+   }
+ });
+
+ await test('V46: ProjectTree.sync batches Git checkouts and stale inferred never overwrites verified shared metadata',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr;
+   const savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   const projectsMod=await load(path.join(root,'mods/prodsovet/projects.js'));
+   const proj=new projectsMod.namespace.ProjectTree();
+   let notifyCount=0;
+   const sharedWrites=[];
+   const batchCx={
+     notify(){notifyCount++;},
+     timer:{every(){},after(){}},
+     spawn:(fn)=>{
+       let done=false,resolveFlush;
+       const flushHandle=new Promise(r=>{resolveFlush=r;});
+       Promise.resolve(fn(batchCx)).finally(()=>{done=true;resolveFlush();});
+       pending.push(flushHandle);
+       return {cancel(){},is_done:()=>done};
+     },
+   };
+   const d1=path.join(temp,'batch-1'),d2=path.join(temp,'batch-2'),d3=path.join(temp,'batch-3');
+   for (const d of [d1,d2,d3]) {
+     fs.mkdirSync(d,{recursive:true});
+     git(d,'init','-q');
+     git(d,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init');
+   }
+   try {
+     state.delete('projects.checkouts.v1');
+     state.set('files.workspace-roots',{b1:d1,b2:d2,b3:d3});
+     sp=[
+       {id:'b1',name:'b1',machine:null,folder:d1,tabs:[]},
+       {id:'b2',name:'b2',machine:null,folder:d2,tabs:[]},
+       {id:'b3',name:'b3',machine:null,folder:d3,tabs:[]},
+     ];
+     ps=[];ts=[];ag=[];
+     setSharedHook=(k)=>{if(k==='projects.checkouts.v1')sharedWrites.push(k);};
+     proj.init(batchCx);
+     await flush();
+     assert.equal(sharedWrites.length,1,'3 checkouts publish in a single batched setShared');
+     assert.equal(notifyCount,1,'batch notifies once on completion');
+
+     // Race: render stages inferred metadata, but verified Git identity arrives in shared before publish runs.
+     const missing='/home/test/.herdr/worktrees/batch-1/feat-x';
+     const missingKey=pathKey(null,missing);
+     sp.push({id:'bMiss',name:'feat-x',machine:null,folder:missing,tabs:[]});
+     proj.cache[missingKey]={cwd:missing,on:null,unavailable:true};
+     proj.checked.set(missingKey,Date.now());
+     const fakeOwner={tree:()=>[],status:()=>element(),folded:new Set(),since:()=>0};
+     proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
+     assert.equal(proj.cache[missingKey].inferred,true);
+
+     const verified={cwd:missing,on:null,root:missing,repo:d1+'/.git',main:d1,kind:'git',linked:true,branch:'real-verified'};
+     state.set('projects.checkouts.v1',{...state.get('projects.checkouts.v1'),[missingKey]:verified});
+     sharedWrites.length=0;
+     await flush();
+     assert.equal(sharedWrites.length,0,'stale inferred write must be cancelled when shared already holds verified identity');
+     assert.equal(state.get('projects.checkouts.v1')[missingKey].branch,'real-verified');
+     assert.equal(state.get('projects.checkouts.v1')[missingKey].inferred,undefined);
+     assert.equal(proj.cache[missingKey].branch,'real-verified');
+   } finally {
+     setSharedHook=null;
+     sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
+     if(savedRoots===undefined)state.delete('files.workspace-roots');else state.set('files.workspace-roots',savedRoots);
+     if(savedCheckouts===undefined)state.delete('projects.checkouts.v1');else state.set('projects.checkouts.v1',savedCheckouts);
+     calls.length=0;
+   }
+ });
+
+ await test('V46: fast session open/close between ticks, non-owner resume observe, stale resolver epoch, and cancelled write handoff',async()=>{
+   const savedSp=sp,savedPs=ps,savedTs=ts,savedAg=ag,savedPr=pr,savedView=state.get('projects.view.v1');
+   const savedRoots=state.get('files.workspace-roots'),savedCheckouts=state.get('projects.checkouts.v1');
+   const savedChecking=rolesStorageOn;
+   const arc=archiveModule.namespace.archive;
+   const A=await load(path.join(root,'mods/prodsovet/archive-model.js'));
+   let inRender=false;
+   const resetArc=()=>{
+     arc.owner=null;arc.loaded=false;arc.loading=false;arc.journal=null;arc.text=null;arc.readOnly=false;arc.note=null;arc.dirty=false;arc.urgent=false;
+     arc.writing=false;arc.writingPromise=null;arc.lastObserve=0;arc.mem={seen:new Set()};arc.lastSeen=new Map();arc.coreAt=Infinity;
+     arc.copies.clear();arc.lastObservedTerms.clear();arc.pendingRenderSnapshots.length=0;arc.urgentObservePending=false;
+     arc.loadState=null;arc.coreTask=null;arc.resolveTask=null;arc.writeState=null;arc.observeState=null;
+     arc.resolving=false;arc.coreBusy=false;
+   };
+   const makeObsCx=()=>{
+     const timers=[];
+     const viewTasks=[];
+     let notifyCount=0,closed=false;
+     const c={
+       get notifyCount(){return notifyCount;},
+       resetNotify(){notifyCount=0;},
+       get timers(){return timers;},
+       notify(){if(inRender)throw Error('cx.notify called during render');if(closed)throw Error('View closed');notifyCount++;},
+       stop_propagation(){},
+       timer:{every:(ms,fn)=>{timers.push({ms,fn});return {cancel(){}};},after(){}},
+       focus_handle:()=>({focus(){}}),
+       spawn:(fn,opts)=>{
+         let done=false,cancelled=false,resolveFlush;
+         const flushHandle=new Promise(r=>{resolveFlush=r;});
+         const task={cancel(){cancelled=true;done=true;resolveFlush();},is_done:()=>done};
+         if(opts?.owner!==null)viewTasks.push(task);
+         Promise.resolve(fn(c)).then(r=>cancelled?new Promise(()=>{}):r).finally(()=>{done=true;resolveFlush();});
+         pending.push(flushHandle);
+         return task;
+       },
+       closeView(){closed=true;for(const t of viewTasks)t.cancel();},
+     };
+     return c;
+   };
+   const cx1=makeObsCx(),cx2=makeObsCx();
+   let copy1,copy2;
+   try {
+     rolesStorageOn=true;
+     resetArc();
+     const fastDir=path.join(temp,'arc-fast');
+     fs.mkdirSync(fastDir,{recursive:true});
+     sp=[{id:'spFast',name:'arc-fast',machine:null,folder:fastDir,active:true,tabs:[{id:'tbFast',name:'Fast task',named:true}]}];
+     ps=[];ts=[];ag=[];
+     state.set('files.workspace-roots',{spFast:fastDir});
+     state.set('projects.checkouts.v1',{[pathKey(null,fastDir)]:{cwd:fastDir,on:null,kind:'folder'}});
+     pr={role:'projects'};
+     setSharedHook=(k)=>{if(inRender)throw Error(`setShared(${k}) during render`);};
+
+     copy1=new mod.namespace.Agents();copy1.init({},cx1);
+     copy2=new mod.namespace.Agents();copy2.init({},cx2);
+     await flush();
+     const timer2=cx2.timers.find(t=>t.ms===200);
+
+     // 1) Fast session opens during render and closes immediately BEFORE any timer tick runs.
+     ps=[{pane:'pFast',tab:'tbFast',terminal:'tFast',cwd:fastDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     ts=[{address:'tFast',pid:701,created_ms:1000,state:'live',cwd:fastDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:702,name:'claude',argv:['claude'],cwd:fastDir},argv:['claude'],labels:{'herdr.space':'spFast','herdr.tab':'tbFast'},title:'Fast task'}];
+     ag=[{address:'tFast',pane:'pFast',space:'spFast',space_name:'arc-fast',tab:'tbFast',status:'idle',program:{key:'claude',agent:true,name:'Claude'},pinned:false}];
+     cx1.resetNotify();cx2.resetNotify();
+     inRender=true;
+     copy1.render(cx1);
+     inRender=false;
+     assert.equal(cx1.notifyCount,0);
+     // Session closes right after render, with zero timer ticks fired!
+     ps=[];ts=[];ag=[];
+     await flush();
+     const fastClosed=Object.values(arc.journal.entries).find(e=>e.address==='tFast');
+     assert.equal(fastClosed?.state,'closed');
+     assert.ok(cx1.notifyCount>=1);
+     assert.equal(cx2.notifyCount,0,'non-owner must not observe or notify');
+
+     // 2) Stale resolver matched response (epoch changed) must NOT trigger notify or flush.
+     const liveTk='/tEpoch/1000/1';
+     const liveKey='/tEpoch/1000/1/1';
+     arc.journal.entries[liveKey]={
+       key:liveKey,tk:liveTk,gen:1,kind:'claude',address:'tEpoch',machine:null,state:'live',
+       launchCwd:fastDir,agentCwd:fastDir,createdMs:1000,firstSeenMs:1000,agentEndedMs:null,terminalClosedMs:null,
+       profile:null,agentPid:801,epoch:0,resolve:{tries:0,next:0,closedTried:false,final:false},
+     };
+     const resolverPath=path.join(temp,'app','mods','prodsovet','sessions.py');
+     rolesDisk.set(resolverPath,'# stub');
+     const fakeReq={version:A.namespace.VERSION,requestId:'r-stale',entries:[{entryId:liveKey,kind:'claude',cwd:fastDir,pid:801,createdMs:1000,startedMs:1000,endedMs:null,state:'live',profile:null}],taken:[]};
+     const sentCtx=A.namespace.resolverContext(arc.journal,fakeReq);
+     arc.journal.entries[liveKey].epoch=1; // recovery bumped epoch before response came back
+     execFixture=async(cmd)=>({code:0,stdout:JSON.stringify({version:A.namespace.VERSION,requestId:'r-stale',results:{[liveKey]:{status:'matched',sessionId:'0b5c2f8e-1a2b-4c3d-9e8f-0123456789ab',evidence:'process'}}}),stderr:''});
+     const writesBefore=calls.filter(c=>c.write).length;
+     cx1.resetNotify();
+     arc.resolve(cx1,Date.now());
+     await flush();
+     assert.equal(cx1.notifyCount,0,'stale matched response rejected by epoch must not notify');
+     assert.equal(calls.filter(c=>c.write).length,writesBefore,'stale matched response must not flush');
+     assert.equal(arc.journal.entries[liveKey].sessionId,undefined);
+
+     // 3) Urgent observe from resume() on a non-owner copy routes to owner (copy1), not copy2.
+     execFixture=async(cmd,args)=>{
+       if(cmd==='herdr-app'){
+         ps=[{pane:'pRes',tab:'tbFast',terminal:'tResumed',cwd:fastDir,program:{agent:true,key:'claude',name:'Claude'}}];
+         ts=[{address:'tResumed',pid:851,created_ms:Date.now(),state:'live',cwd:fastDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:852,name:'claude',argv:['claude'],cwd:fastDir},argv:['claude'],labels:{'herdr.space':'spFast','herdr.tab':'tbFast'},title:'Resumed'}];
+         return {code:0,stdout:'',stderr:'bad-answer'};
+       }
+       return {code:0,stdout:'',stderr:''};
+     };
+     cx1.resetNotify();cx2.resetNotify();
+     const urgentKey=fastClosed.key;
+     arc.resume(urgentKey,cx2);
+     await flush();
+     assert.equal(cx1.notifyCount>=1,true,'owner executed urgent observe');
+     assert.ok(arc.journal.marks[urgentKey]?.resumedBy,'owner urgent observe confirmed uncertain launch');
+
+     // 4) Cancelled write during owner close releases ownership immediately and lets copy2 recover & flush.
+     execFixture=null;
+     let releaseHungWrite;
+     const hungWriteStarted=new Promise(r=>{releaseHungWrite=r;});
+     rolesWriteHook=async(p)=>{if(p.endsWith('archive.json'))await new Promise(()=>{});};
+     arc.mark(true);
+     arc.flush(cx1);
+     await Promise.resolve();
+     assert.equal(arc.writing,true);
+     assert.ok(arc.writeState);
+
+     // Simulate Herdr closing copy1 and cancelling copy1's tasks after 250ms while writeTextFile hangs.
+     const closePromise=copy1.close(cx1);
+     assert.equal(arc.owner,null,'owner must be released before awaiting hung writingPromise');
+     await closePromise;
+     cx1.closeView();
+     assert.equal(arc.writeState.task.is_done(),true);
+
+     // copy2 takes over, recovers cancelled writing state, observes a new terminal, and writes cleanly.
+     rolesWriteHook=null;
+     ts=[{address:'tAfter',pid:901,created_ms:3000,state:'live',cwd:fastDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:902,name:'claude',argv:['claude'],cwd:fastDir},argv:['claude'],labels:{'herdr.space':'spFast','herdr.tab':'tbFast'},title:'After cancel'}];
+     ps=[{pane:'pAfter',tab:'tbFast',terminal:'tAfter',cwd:fastDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     cx2.resetNotify();
+     timer2.fn(cx2);
+     await flush();
+     assert.equal(arc.owner,copy2);
+     assert.equal(arc.writing,false);
+     assert.equal(Object.values(arc.journal.entries).some(e=>e.address==='tAfter'),true);
+     assert.ok(rolesDisk.has(path.join(temp,'app','data','prodsovet','archive.json')));
+     releaseHungWrite?.();
+   } finally {
+     execFixture=null;rolesWriteHook=null;setSharedHook=null;
+     if(copy1)await copy1.close(cx1);
+     if(copy2)await copy2.close(cx2);
+     arc.disabled=true;resetArc();
      rolesStorageOn=savedChecking;
      sp=savedSp;ps=savedPs;ts=savedTs;ag=savedAg;pr=savedPr;
      if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);

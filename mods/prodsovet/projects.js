@@ -11,9 +11,11 @@ import { px, current, hovered, glitchy, typed } from "./agency.js";
 import { mono, projectTile } from "./project-ui.js";
 import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-context.js";
 import { pathKey, leaf, inspectCheckout, projectGroups } from "./project-model.js";
-import { ArchiveView } from "./archive.js";
+import { archive, ArchiveView } from "./archive.js";
 import { roles } from "./roles.js";
 import { normalizeAgentType } from "./roles-model.js";
+
+const isAuthoritative = m => Boolean(m) && !m.inferred && (!m.unavailable || Boolean(m.repo));
 
 const CACHE = "projects.checkouts.v1";
 const FOLDS = "projects.folded.v1";
@@ -63,9 +65,7 @@ export class ProjectTree {
     cx.timer.every(15000, cx => { if (window().active) { this.publishShared(); this.sync(cx); } });
   }
 
-  entries(list = [], { persist = false } = {}) {
-    const spaceList = spaces();
-    const allPanes = panes();
+  entries(list = [], { persist = false, spaces: spaceList = spaces(), panes: allPanes = panes() } = {}) {
     return spaceList.map(space => {
       const cwd = workspace(space.id, { persist, spaces: spaceList, panes: allPanes }).cwd || space.folder;
       return {
@@ -82,8 +82,15 @@ export class ProjectTree {
     // Recover only Herdr's managed path convention, with one unambiguous local
     // repository. Cached Git identity takes precedence; never match arbitrary basenames.
     const updates = new Map();
+    const saved = shared(CACHE) ?? {};
     for (const e of entries) {
       if (e.space.machine || !e.meta?.unavailable || e.meta.repo) continue;
+      const key = pathKey(null, e.cwd);
+      if (isAuthoritative(saved[key])) {
+        e.meta = saved[key];
+        this.cache[key] = saved[key];
+        continue;
+      }
       const managed = join(join(home(), ".herdr"), "worktrees");
       if (!within(e.cwd, managed) || within(managed, e.cwd)) continue;
       const parts = native(e.cwd).slice(native(managed).length + 1).split(/[/\\]/);
@@ -93,7 +100,6 @@ export class ProjectTree {
         const main = [...candidates.values()][0];
         const nextMeta = { ...e.meta, repo: main.repo, main: main.main, root: e.cwd, linked: true, inferred: true };
         e.meta = nextMeta;
-        const key = pathKey(null, e.cwd);
         this.cache[key] = nextMeta;
         updates.set(key, nextMeta);
       }
@@ -101,22 +107,39 @@ export class ProjectTree {
     return updates;
   }
 
-  publishShared() {
-    syncWorkspaceRoots();
-    syncSpaceColors();
-    const inferred = this.inferManaged(this.entries([], { persist: false }));
-    for (const [key, meta] of inferred) this.pendingCache.set(key, meta);
-    if (!this.pendingCache.size) return;
+  flushCache() {
+    if (!this.pendingCache.size) return false;
     const saved = shared(CACHE) ?? {};
     let next = null;
     for (const [key, meta] of this.pendingCache) {
-      if (JSON.stringify(saved[key]) !== JSON.stringify(meta)) {
+      const savedMeta = saved[key];
+      const localMeta = this.cache[key];
+      if (!isAuthoritative(meta) && isAuthoritative(savedMeta)) {
+        this.cache[key] = savedMeta;
+        continue;
+      }
+      if (!isAuthoritative(meta) && isAuthoritative(localMeta)) {
+        continue;
+      }
+      if (JSON.stringify(savedMeta) !== JSON.stringify(meta)) {
         if (!next) next = { ...saved };
         next[key] = meta;
       }
     }
     this.pendingCache.clear();
-    if (next) setShared(CACHE, next);
+    if (!next) return false;
+    setShared(CACHE, next);
+    return true;
+  }
+
+  publishShared() {
+    syncWorkspaceRoots();
+    syncSpaceColors();
+    const inferred = this.inferManaged(this.entries([], { persist: false }));
+    for (const [key, meta] of inferred) {
+      if (!this.pendingCache.has(key)) this.pendingCache.set(key, meta);
+    }
+    this.flushCache();
   }
 
   schedulePublish(cx) {
@@ -148,16 +171,25 @@ export class ProjectTree {
             this.pending.add(key);
             try {
               const next = await inspectCheckout(exec, cwd, on, this.cache[key]);
-              this.cache[key] = next;
               const saved = shared(CACHE) ?? {};
-              if (JSON.stringify(saved[key]) !== JSON.stringify(next)) setShared(CACHE, { ...saved, [key]: next });
+              if (!isAuthoritative(next) && isAuthoritative(saved[key])) {
+                this.cache[key] = saved[key];
+              } else {
+                this.cache[key] = next;
+                this.pendingCache.set(key, next);
+              }
             } finally {
               this.checked.set(key, Date.now());
               this.pending.delete(key);
-              cx.notify();
             }
           }
-        } finally { this.workers--; }
+        } finally {
+          this.workers--;
+          if (this.workers === 0 && !this.queue.size) {
+            this.flushCache();
+            cx.notify();
+          }
+        }
       });
     }
   }
@@ -205,11 +237,14 @@ export class ProjectTree {
 
   render(cx, owner, list, withKids, collapsed, t, all) {
     this.sync(cx);
-    const entries = this.entries(list, { persist: false });
+    const spaceList = spaces(), allPanes = panes();
+    archive.scheduleFromRender(all, spaceList, allPanes);
+    const entries = this.entries(list, { persist: false, spaces: spaceList, panes: allPanes });
     const inferred = this.inferManaged(entries);
-    for (const [key, meta] of inferred) this.pendingCache.set(key, meta);
-    const spaceList = entries.map(e => e.space);
-    if (this.pendingCache.size || hasPendingWorkspaceRoots(spaceList) || hasPendingSpaceColors(spaceList)) {
+    for (const [key, meta] of inferred) {
+      if (!this.pendingCache.has(key)) this.pendingCache.set(key, meta);
+    }
+    if (this.pendingCache.size || hasPendingWorkspaceRoots(spaceList, allPanes) || hasPendingSpaceColors(spaceList)) {
       this.schedulePublish(cx);
     }
     const projects = byOrder(projectGroups(entries), p => p.key, listOr(shared(PROJECT_ORDER)));
