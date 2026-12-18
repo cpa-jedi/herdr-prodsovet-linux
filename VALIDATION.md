@@ -1,5 +1,15 @@
 # Validation record
 
+## Unreleased: Team rules for every role and shared team tools (2026-12-18)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 119 Python unit tests (113 passed, 6 skipped Windows/macOS-only; new `tests/test_team_tools.py` covers `hc-approve.py` decisions and safe roots from a Git project and its worktrees without a hardcoded folder, and `agent-limits.py` verdicts, Codex session list and that `closerouter()` is never called), and all Node suites passed (`18` role tests in `tests/test_roles.mjs`, including the new orchestrator, reviewer, helper, limits and tools rules in the generated `roles-rules.md`).
+- `herdr-app check` passed on all five mods.
+- `python3 -I mods/prodsovet/team/agent-limits.py` printed one row per agent (Claude, Codex, Antigravity, Hermes as sharing the OpenAI limit) and the Codex sessions of the current 5-hour window by folder; `agent-limits.py codex` exited `1` while Codex 5H was 83% with three hours to reset.
+- Personal username / home path scan (`git grep`) exited `1` (no matches).
+- Not checked live in this worktree step: regeneration of the installed `roles-rules.md` by the running mod (assessed after merge and install).
+
 ## Unreleased: Git project header follows Herdr Rename (2026-12-18)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
