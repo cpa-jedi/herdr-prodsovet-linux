@@ -28,7 +28,7 @@ Windows и Linux: проекты и сессии агентов в одной б
 ```sh
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.4                  # последний релиз, см. Releases
+git checkout v0.7.0-linux.5                  # последний релиз, см. Releases
 python3 install.py --apply           # или --apply --with-limits, см. ниже
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -60,7 +60,7 @@ PowerShell:
 winget install BurntSushi.ripgrep.MSVC   # если rg ещё нет; затем перезапустите Herdr
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.4                      # последний релиз
+git checkout v0.7.0-linux.5                      # последний релиз
 py install.py --apply                    # или --apply --with-limits (Codex и Antigravity)
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -92,7 +92,7 @@ Linux поддерживается в этой редакции. Провере�
 sudo apt install git ripgrep
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.4                  # тег релиза
+git checkout v0.7.0-linux.5                  # тег релиза
 python3 install.py --apply           # или --apply --with-limits
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -118,7 +118,7 @@ herdr-app do layout.switch --name PA-Advanced
 
 ```sh
 git fetch --tags
-git checkout v0.7.0-linux.4                  # номер нового релиза
+git checkout v0.7.0-linux.5                  # номер нового релиза
 python3 install.py --update --apply
 ```
 
