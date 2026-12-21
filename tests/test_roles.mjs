@@ -253,13 +253,16 @@ try {
     assert.ok(md.includes('**Сохранить**'));
     assert.ok(md.includes('**Спросить пользователя**'));
     // New team rules and sections (HPS-A48).
-    assert.ok(md.includes('отдельный `git worktree` и ветку'));
+    assert.ok(md.includes('Каждому, кто правит файлы проекта, выдаёт отдельный `git worktree` и ветку'));
+    assert.ok(md.includes('без исключений'));
     assert.ok(md.includes('новую сессию (новый терминал) на каждую задачу'));
     assert.ok(md.includes('до 4 раундов ревью'));
     assert.ok(md.includes('`git diff --stat`'));
     assert.ok(md.includes('python3 -I /tmp/custom-herdr/mods/prodsovet/team/agent-limits.py <agent>'));
     assert.ok(md.includes('`hc-approve.py`'));
-    assert.ok(md.includes('Работает только в выданном `worktree`'));
+    assert.ok(md.includes('Правит файлы только в выданном `worktree`'));
+    assert.ok(md.includes('даже если кажется, что больше никто не правит'));
+    assert.ok(md.includes('только слияние и установка'));
     assert.ok(md.includes('Читает только дифф из задачи и названные файлы'));
     assert.ok(md.includes('один раз за раунд, на проверяемом коммите'));
     assert.ok(md.includes('40 шагов'));
