@@ -10,7 +10,7 @@ import { h_flex, v_flex } from "gpui-base";
 import * as herdr from "herdr";
 import { appearance, fontSize, L, radius } from "./appearance.js";
 import { python, workspace, spaceLabel } from "./filesystem.js";
-import { pathKey } from "./project-model.js";
+import { pathKey, checkoutBranch } from "./project-model.js";
 import * as A from "./archive-model.js";
 import { SESSION_NAMES_KEY, customSessionName } from "./session-names.js";
 
@@ -274,7 +274,10 @@ class ArchiveService {
     this.spaceMeta = new Map(spaceList.map(space => {
       const cwd = workspace(space.id, { persist: false, spaces: spaceList, panes: paneList }).cwd || space.folder;
       const label = spaceLabel(space, { persist: false, spaces: spaceList, panes: paneList });
-      return [space.id, { space, cwd, label, meta: cache[pathKey(space.machine, cwd)] }];
+      const meta = cache[pathKey(space.machine, cwd)];
+      const tabs = new Set(space.tabs.map(t => t.id));
+      const branch = checkoutBranch(space, meta?.root || cwd, paneList.filter(p => tabs.has(p.tab)));
+      return [space.id, { space, cwd, label, meta, branch }];
     }));
   }
 
@@ -320,14 +323,14 @@ class ArchiveService {
     return { ...r, enriched: enriched.changed, closedChanged: enriched.closedChanged, notify: shouldNotify };
   }
 
-  // Project, checkout and branch from the project tree's cache.
+  // Project and checkout from the cache, branch from Herdr's live metadata.
   // Live records track updates; closed records without metadata fill in once.
   enrich() {
     let changed = false, closedChanged = false;
     const apply = (e, m) => {
       const meta = m.meta ?? {};
       const root = meta.root ?? null, project = meta.repo ? meta.main?.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? null : m.label ?? null;
-      const branch = meta.branch ?? null;
+      const branch = m.branch ?? null;
       if (e.checkoutRoot !== root || e.project !== project || e.branch !== branch) {
         e.checkoutRoot = root; e.project = project; e.branch = branch; changed = true;
         return true;

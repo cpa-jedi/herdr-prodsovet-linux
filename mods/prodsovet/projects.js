@@ -10,7 +10,7 @@ import { appearance, fontSize, labelFont, L, radius } from "./appearance.js";
 import { px, current, hovered, glitchy, typed } from "./agency.js";
 import { mono, projectTile } from "./project-ui.js";
 import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-context.js";
-import { pathKey, leaf, inspectCheckout, projectGroups } from "./project-model.js";
+import { pathKey, leaf, inspectCheckout, projectGroups, checkoutBranch } from "./project-model.js";
 import { archive, ArchiveView } from "./archive.js";
 import { roles } from "./roles.js";
 import { normalizeAgentType } from "./roles-model.js";
@@ -18,6 +18,7 @@ import { normalizeAgentType } from "./roles-model.js";
 const hasVerifiedIdentity = m => Boolean(m) && !m.inferred && (!m.unavailable || Boolean(m.repo));
 
 const CACHE = "projects.checkouts.v1";
+const RETRY_MINUTES = [1, 5, 15];
 const FOLDS = "projects.folded.v1";
 // Which sidebar tab PA-Advanced shows: "projects" (the tree), "sessions" (one flat list)
 // or "archive" (closed sessions and terminals).
@@ -58,7 +59,7 @@ export class ProjectTree {
     this.publishScheduled = false;
     this.queue = new Map();
     this.workers = 0;
-    this.checked = new Map();
+    this.folderBranchChecks = new Set();
     this.pressed = null; // { kind, id, scope, moved } while a row is being dragged
     this.archiveView = new ArchiveView();
     this.over = null;
@@ -75,35 +76,37 @@ export class ProjectTree {
       bucket.push(a);
     }
     let tabPanesMap = panesByTab;
-    let resolvedPanes = allPanes;
+    if (!tabPanesMap) {
+      tabPanesMap = new Map();
+      for (const p of allPanes ?? panes()) {
+        if (!p.tab) continue;
+        let bucket = tabPanesMap.get(p.tab);
+        if (!bucket) { bucket = []; tabPanesMap.set(p.tab, bucket); }
+        bucket.push(p);
+      }
+    }
     let homePath = null;
     return spaceList.map(space => {
       const info = spaceInfo?.get(space.id);
+      const spacePanes = space.tabs.flatMap(t => tabPanesMap.get(t.id) ?? []);
       let cwd, label;
       if (info) {
         cwd = info.cwd;
         label = info.label;
       } else {
-        if (!tabPanesMap) {
-          if (!resolvedPanes) resolvedPanes = panes();
-          tabPanesMap = new Map();
-          for (const p of resolvedPanes) {
-            if (!p.tab) continue;
-            let bucket = tabPanesMap.get(p.tab);
-            if (!bucket) { bucket = []; tabPanesMap.set(p.tab, bucket); }
-            bucket.push(p);
-          }
-        }
         if (homePath === null) homePath = home();
-        const root = workspace(space.id, { persist, spaces: [space], panes: space.tabs.flatMap(t => tabPanesMap.get(t.id) ?? []) }).cwd;
+        const root = workspace(space.id, { persist, spaces: [space], panes: spacePanes }).cwd;
         cwd = root || space.folder;
         label = space.named ? (space.name ?? "") : (!root ? space.name : (!space.machine && samePath(root, homePath) ? "~" : basename(root) || space.name));
       }
+      const meta = this.cache[pathKey(space.machine, cwd)];
+      const branch = checkoutBranch(space, meta?.root || cwd, spacePanes);
       return {
         space,
         cwd,
         label,
-        meta: this.cache[pathKey(space.machine, cwd)],
+        meta,
+        branch,
         members: membersBySpace.get(space.id) ?? [],
       };
     });
@@ -213,21 +216,43 @@ export class ProjectTree {
   }
 
   sync(cx, entries = null) {
+    const candidates = new Map();
     for (const e of entries ?? this.entries([], { persist: false })) {
+      if (!e.cwd) continue;
       const on = e.space.machine ?? null, key = pathKey(on, e.cwd);
-      if (!e.cwd || this.pending.has(key) || Date.now() - (this.checked.get(key) ?? 0) < 60000) continue;
-      this.queue.set(key, { cwd: e.cwd, on });
+      const branch = Boolean(e.branch || candidates.get(key)?.branch);
+      candidates.set(key, { cwd: e.cwd, on, branch });
     }
-    while (this.queue.size && this.workers < 6) {
+    const now = Date.now();
+    for (const [key, candidate] of candidates) {
+      const meta = this.cache[key];
+      if (!candidate.branch) this.folderBranchChecks.delete(key);
+      if (this.pending.has(key) || this.queue.has(key)) continue;
+      const needsCheck = meta?.unavailable ? now >= (meta.retryAt ?? 0)
+        : !meta || (meta.kind === "folder" && candidate.branch && !this.folderBranchChecks.has(key));
+      if (!needsCheck) continue;
+      if (candidate.branch) this.folderBranchChecks.add(key);
+      this.queue.set(key, candidate);
+    }
+    while (this.queue.size && this.workers < 2) {
       this.workers++;
       cx.spawn(async cx => {
         try {
+          // spawn calls its body synchronously. Yield before the first Git exec
+          // so even a new checkout discovered by render runs in a task scope.
+          await Promise.resolve();
           while (this.queue.size) {
             const [key, { cwd, on }] = this.queue.entries().next().value;
             this.queue.delete(key);
             this.pending.add(key);
             try {
-              const next = await inspectCheckout(exec, cwd, on, this.cache[key]);
+              const previous = this.cache[key];
+              const next = await inspectCheckout(exec, cwd, on, previous);
+              if (next.unavailable) {
+                const attempt = Math.min((previous?.retryAttempt ?? -1) + 1, RETRY_MINUTES.length - 1);
+                next.retryAttempt = attempt;
+                next.retryAt = Date.now() + RETRY_MINUTES[attempt] * 60000;
+              }
               const saved = shared(CACHE) ?? {};
               if (!next.repo && next.unavailable && saved[key]?.repo && !saved[key]?.inferred) {
                 this.cache[key] = saved[key];
@@ -237,7 +262,6 @@ export class ProjectTree {
                 this.pendingSyncCache.set(key, next);
               }
             } finally {
-              this.checked.set(key, Date.now());
               this.pending.delete(key);
             }
           }
@@ -443,8 +467,8 @@ export class ProjectTree {
           rows.push(...members.flatMap(a => withKids(a, index.get(a.address))));
           continue;
         }
-        const tip = [main?.root || project.main, main?.meta.branch && L(`Branch: ${main.meta.branch}`, `Ветка: ${main.meta.branch}`)].filter(Boolean).join("\n");
-        rows.push(this.drag(head(id, project.name, members, active, target, false, tip, main?.meta.branch), t, "project", project.key, JSON.stringify(machine), peers,
+        const tip = [main?.root || project.main, main?.branch && L(`Branch: ${main.branch}`, `Ветка: ${main.branch}`)].filter(Boolean).join("\n");
+        rows.push(this.drag(head(id, project.name, members, active, target, false, tip, main?.branch), t, "project", project.key, JSON.stringify(machine), peers,
           (from, to) => setShared(PROJECT_ORDER, moved(allProjectKeys, from, to))));
         if (this.folded.has(id)) continue;
         // Everything a project owns hangs on one rail under its fold arrow: the
@@ -453,7 +477,7 @@ export class ProjectTree {
         for (const c of project.checkouts) {
           const cid = `checkout-${c.key}`, nested = Boolean(c.meta.linked);
           const part = [];
-          if (nested) part.push(head(cid, c.meta.branch || leaf(c.root), c.members, c.spaces.some(s => s.active), preferredSpace(c.spaces, allPanes, agentTabs), true, `${c.root}\n${L("Git worktree of this project", "Git worktree этого проекта")}`, null));
+          if (nested) part.push(head(cid, c.branch || leaf(c.root), c.members, c.spaces.some(s => s.active), preferredSpace(c.spaces, allPanes, agentTabs), true, `${c.root}\n${L("Git worktree of this project", "Git worktree этого проекта")}`, null));
           if (!nested || !this.folded.has(cid)) {
             if (c.meta.unavailable) part.push(h_flex().pl(10).pb(4).gap(6).items_center().font_family(mono()).text_size(10).text_color(t.blocked)
               .child(div().size(5).flex_none().bg(t.blocked)).child(L("Folder unavailable", "Папка недоступна")));
@@ -599,7 +623,7 @@ export class ProjectTree {
     owner.caption = new Map(flat.map(a => {
       const where = home.get(a.space);
       const name = where?.p.name ?? leaf(cwdOf.get(a.space) ?? "");
-      const branch = where?.c.meta.linked ? where.c.meta.branch || leaf(where.c.root) : null;
+      const branch = where?.c.meta.linked ? where.c.branch || leaf(where.c.root) : null;
       return [a.address, h_flex().min_w(0).gap(5).items_center().tooltip(where?.c.root || cwdOf.get(a.space) || name)
         .child(projectTile(t, where?.tile, name, 13, colorMap))
         .child(div().min_w(0).truncate().text_color(t.muted).child(name))

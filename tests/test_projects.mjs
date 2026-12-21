@@ -146,7 +146,7 @@ try {
  git(repo,'worktree','add','-qb','feature/dashboard',wt);
  const main=await inspectCheckout(host.exec,repo,null),linked=await inspectCheckout(host.exec,wt,null);
  await test('real Git links checkout to its main repository, not its folder name',()=>{
-   assert.equal(main.repo,linked.repo);assert.equal(main.linked,false);assert.equal(linked.linked,true);assert.equal(linked.branch,'feature/dashboard');
+   assert.equal(main.repo,linked.repo);assert.equal(main.linked,false);assert.equal(linked.linked,true);assert.equal(linked.branch,undefined);
  });
  await test('unavailable checkout keeps its last verified identity',async()=>{
    const fail=async()=>{throw Error('offline');};const result=await inspectCheckout(fail,wt,null,linked);
@@ -200,8 +200,8 @@ try {
      {id:'wt',name:'feature',machine:null,folder:wt,tabs:[{id:'feature',name:'1'},{id:'child',name:'2'}]}];
  ps=[{pane:'p0',tab:'shell',terminal:'shell',cwd:'/home/test',program:{shell:true,name:'zsh',key:'zsh'}},
      {pane:'p1',tab:'agent',terminal:'a1',cwd:repo,program:{agent:true,name:'Codex',key:'codex'},title:'Task'},
-     {pane:'p2',tab:'feature',terminal:'a2',cwd:wt,program:{agent:true,name:'Codex',key:'codex'}},
-     {pane:'p3',tab:'child',terminal:'a3',cwd:wt,program:{agent:true,name:'Claude',key:'claude-code'}},
+     {pane:'p2',tab:'feature',terminal:'a2',cwd:wt,branch:'feature/dashboard',program:{agent:true,name:'Codex',key:'codex'}},
+     {pane:'p3',tab:'child',terminal:'a3',cwd:wt,branch:'feature/dashboard',program:{agent:true,name:'Claude',key:'claude-code'}},
      {pane:'pd',tab:'doc',mod:'file-tab'}];
  ts=ps.filter(p=>p.terminal).map(p=>({address:p.terminal,state:'live',program:p.program,parent:p.terminal==='a3'?'a2':null}));
  ag=ps.filter(p=>p.program?.agent).map(p=>({...p,address:p.terminal,space:p.tab==='agent'?'main':'wt',space_name:'~',status:p.terminal==='a3'?'blocked':'idle',pinned:false}));
@@ -451,8 +451,7 @@ try {
  await test('legacy missing managed checkout is grouped once and retains provenance',async()=>{
    const missing='/home/test/.herdr/worktrees/project/old';
    sp.push({id:'old',name:'old',machine:null,folder:missing,tabs:[]});
-   owner.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true};
-   owner.projects.checked.set(pathKey(null,missing),Date.now());
+   owner.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true,retryAt:Date.now()+60000};
    tree=owner.render(cx);assert.ok(byId(tree,`checkout-${pathKey(null,missing)}`));
    assert.ok(text(tree).includes('Папка недоступна'));
    await flush();
@@ -635,7 +634,7 @@ try {
    pr={role:'agents'};state.set('layout','PA-Light');const old=new mod.namespace.Agents();old.init({},cx);await flush();tree=old.render(cx);
    assert.equal(old.projects,undefined);assert.ok(text(tree).includes('МАСТЕРСКАЯ'));assert.ok(!byId(tree,'project-list'));assert.ok(!byId(tree,'ag-shell'));
  });
- await test('project scans cap concurrent checkouts at six and deduplicate overlapping refreshes',async()=>{
+ await test('project scans cap concurrent checkouts at two and deduplicate overlapping refreshes',async()=>{
    const tree=new (await load(path.join(root,'mods/prodsovet/projects.js'))).namespace.ProjectTree();
    const entries=Array.from({length:14},(_,i)=>({space:{},cwd:'/project/'+i}));
    tree.entries=()=>entries;
@@ -648,14 +647,103 @@ try {
      return {code:1,stdout:'',stderr:'not a git repository'};
    };
    try {
-     tree.init(cx);tree.sync(cx);assert.equal(starts.length,6);
+     tree.init(cx);tree.sync(cx);assert.equal(starts.length,0);
+     await new Promise(resolve=>setImmediate(resolve));assert.equal(starts.length,2);
      while(starts.length<entries.length){
        releases.shift()();await new Promise(resolve=>setImmediate(resolve));tree.sync(cx);
-       assert.ok(releases.length<=6);
+       assert.ok(releases.length<=2);
      }
      releases.splice(0).forEach(resolve=>resolve());await flush();
      assert.equal(new Set(starts).size,14);assert.equal(starts.length,14);
    } finally {execFixture=null;}
+ });
+ await test('A49: render queues new paths without exec, reuses cached identities and checks a folder once when Herdr reports a branch',async()=>{
+   const saved=[sp,ps,ts,ag,pr], savedState=new Map(state);
+   const originalNow=Date.now;
+   const ProjectTree=(await load(path.join(root,'mods/prodsovet/projects.js'))).namespace.ProjectTree;
+   const proj=new ProjectTree(), starts=[];
+   const fakeOwner={tree:()=>[],status:()=>element(),folded:new Set(),since:()=>0};
+   let now=originalNow(), inRender=false, isRepo=false;
+   const folder='/check/new', key=pathKey(null,folder);
+   try {
+     Date.now=()=>now;
+     sp=[];ps=[];ts=[];ag=[];pr={role:'projects'};
+     state.set('projects.checkouts.v1',{});
+     state.set('projects.view.v1','projects');
+     execFixture=async(cmd,args,opts)=>{
+       assert.equal(inRender,false,'exec must start after render');
+       assert.equal(cmd,'git');
+       assert.ok(!args.includes('symbolic-ref'));
+       if(args.includes('--show-toplevel'))starts.push(opts.cwd);
+       return isRepo
+         ? {code:0,stdout:args.includes('--show-toplevel')?folder:folder+'/.git',stderr:''}
+         : {code:128,stdout:'',stderr:'not a git repository'};
+     };
+     proj.init(cx);
+     sp=[{id:'fresh',folder,name:'new',machine:null,tabs:[]}];
+     state.set('files.workspace-roots',{fresh:folder});
+     const render=()=>{
+       inRender=true;
+       try {proj.render(cx,fakeOwner,[],()=>[],false,theme(),[]);}
+       finally {inRender=false;}
+     };
+     render();render();
+     assert.equal(starts.length,0);
+     await flush();
+     assert.deepEqual(starts,[folder]);
+     assert.equal(proj.cache[key].kind,'folder');
+     now+=24*60*60000;
+     render();proj.sync(cx);await flush();
+     assert.equal(starts.length,1);
+     // A new tree after reload trusts the persisted successful folder result.
+     const reopened=new ProjectTree();
+     reopened.init(cx);await flush();
+     assert.equal(starts.length,1);
+     isRepo=true;sp[0].branch='feature/new';
+     render();render();await flush();
+     assert.deepEqual(starts,[folder,folder]);
+     assert.equal(proj.cache[key].kind,'git');
+     now+=24*60*60000;sp[0].branch='feature/next';
+     render();proj.sync(cx);await flush();
+     assert.equal(starts.length,2);
+     assert.equal(proj.entries()[0].branch,'feature/next');
+   } finally {
+     Date.now=originalNow;execFixture=null;[sp,ps,ts,ag,pr]=saved;
+     state.clear();for(const [k,v] of savedState)state.set(k,v);
+   }
+ });
+ await test('A49: unavailable checkout retries after 1, 5, 15 and 15 minutes; success clears backoff',async()=>{
+   const savedState=new Map(state), originalNow=Date.now;
+   const ProjectTree=(await load(path.join(root,'mods/prodsovet/projects.js'))).namespace.ProjectTree;
+   let now=originalNow(), starts=0, available=false;
+   const folder='/check/offline', key=pathKey('remote',folder);
+   const proj=new ProjectTree();
+   proj.entries=()=>[{space:{machine:'remote'},cwd:folder,branch:'remote-branch'}];
+   try {
+     Date.now=()=>now;state.set('projects.checkouts.v1',{});
+     execFixture=async(cmd,args)=>{
+       assert.equal(cmd,'git');
+       if(args.includes('--show-toplevel'))starts++;
+       if(!available)throw Error('timeout');
+       return {code:0,stdout:args.includes('--show-toplevel')?folder:folder+'/.git'};
+     };
+     proj.init(cx);await flush();
+     assert.equal(starts,1);
+     for(const [i,minutes] of [1,5,15,15].entries()){
+       const delay=minutes*60000;
+       assert.equal(proj.cache[key].retryAt,now+delay);
+       now+=delay-1;proj.sync(cx);await flush();assert.equal(starts,i+1);
+       now++;available=i===3;proj.sync(cx);proj.sync(cx);await flush();
+       assert.equal(starts,i+2);
+     }
+     assert.equal(proj.cache[key].kind,'git');
+     assert.equal(proj.cache[key].retryAt,undefined);
+     now+=24*60*60000;proj.sync(cx);await flush();
+     assert.equal(starts,5);
+   } finally {
+     Date.now=originalNow;execFixture=null;
+     state.clear();for(const [k,v] of savedState)state.set(k,v);
+   }
  });
  await test('invalid saved values recover independently while valid panel preferences survive',async()=>{
    storage.set('panels','{"keep":"files"}');storage.set('changed','{');storage.set('pins','null');
@@ -1464,8 +1552,6 @@ try {
      ];
      pr={role:'projects'};
      inst=new mod.namespace.Agents();inst.init({},renderCx);await flush();
-     inst.projects.checked.set(pathKey(null,repo),Date.now());
-     inst.projects.checked.set(pathKey(null,dirA),Date.now());
      spacesView=new spacesModule.namespace.Spaces();spacesView.init({},renderCx);
      pickerView=new pickerModule.namespace.Picker();pickerView.init({},renderCx);
      pr={role:'new-menu',space:'rMain'};
@@ -1478,9 +1564,8 @@ try {
      ps.push({pane:'pLate',tab:'tLate',terminal:'aLate',cwd:dirB,program:{agent:true,key:'codex',name:'Codex'}});
      ts.push({address:'aLate',state:'live',cwd:dirB,program:{agent:true,key:'codex',name:'Codex'}});
      ag.push({address:'aLate',pane:'pLate',space:'rLate',space_name:'late',tab:'tLate',status:'idle',program:{agent:true,key:'codex',name:'Codex'},pinned:false});
-     inst.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true};
-     inst.projects.checked.set(pathKey(null,dirB),Date.now());
-     inst.projects.checked.set(pathKey(null,missing),Date.now());
+     inst.projects.cache[pathKey(null,dirB)]={cwd:dirB,on:null,kind:'folder'};
+     inst.projects.cache[pathKey(null,missing)]={cwd:missing,on:null,unavailable:true,retryAt:Date.now()+60000};
      state.set('space.colors',{stale:'ansi1'});
 
      setSharedHook=(k,v)=>{
@@ -1579,7 +1664,7 @@ try {
      git(arcDir,'-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','init');
      git(arcDir,'checkout','-qb','feat/a45');
      sp=[{id:'spArc',name:'arc-proj',machine:null,folder:arcDir,active:true,tabs:[{id:'tbArc',name:'Claude task',named:true}]}];
-     ps=[{pane:'pArc',tab:'tbArc',terminal:'tArc',cwd:arcDir,program:{agent:true,key:'claude',name:'Claude'}}];
+     ps=[{pane:'pArc',tab:'tbArc',terminal:'tArc',cwd:arcDir,branch:'feat/a45',program:{agent:true,key:'claude',name:'Claude'}}];
      ts=[{address:'tArc',pid:501,created_ms:1000,state:'live',cwd:arcDir,program:{key:'claude',agent:true,shell:false},foreground:{pid:502,name:'claude',argv:['claude'],cwd:arcDir},argv:['claude'],labels:{'herdr.space':'spArc','herdr.tab':'tbArc'},title:'Claude task'}];
      ag=[{address:'tArc',pane:'pArc',space:'spArc',space_name:'arc-proj',tab:'tbArc',status:'idle',program:{key:'claude',agent:true,name:'Claude'},pinned:false}];
      state.set('files.workspace-roots',{spArc:arcDir});
@@ -1699,11 +1784,11 @@ try {
      proj.init(batchCx);
      const fakeOwner={tree:()=>[],status:()=>element(),folded:new Set(),since:()=>0};
      const waitUntil=async(pred)=>{for(let i=0;i<20&&!pred();i++)await new Promise(r=>setImmediate(r));assert.ok(pred());};
-     await waitUntil(()=>resolvers.size===3);
+     await waitUntil(()=>resolvers.size===2);
 
      // Staggered worker responses with render() + publishShared() in between must NOT split the Git batch.
      resolvers.get(d1)();
-     await waitUntil(()=>Boolean(proj.cache[pathKey(null,d1)]?.repo));
+     await waitUntil(()=>Boolean(proj.cache[pathKey(null,d1)]?.repo) && resolvers.has(d3));
      proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
      await Promise.resolve();
      assert.equal(sharedWrites.length,0,'worker 1 alone must not publish while worker 2 and 3 run');
@@ -1727,13 +1812,11 @@ try {
      const dOther=path.join(temp,'batch-other');
      fs.mkdirSync(dOther,{recursive:true});
      const otherKey=pathKey(null,dOther);
-     sp.push({id:'bPlain',name:'plain',machine:null,folder:dPlain,tabs:[]});
+     sp.push({id:'bPlain',name:'plain',machine:null,folder:dPlain,branch:'new-branch',tabs:[]});
      sp.push({id:'bOther',name:'other',machine:null,folder:dOther,tabs:[]});
      state.set('files.workspace-roots',{...state.get('files.workspace-roots'),bPlain:dPlain,bOther:dOther});
      state.set('projects.checkouts.v1',{...state.get('projects.checkouts.v1'),[plainKey]:{cwd:dPlain,on:null,kind:'folder'}});
      proj.cache[plainKey]={cwd:dPlain,on:null,kind:'folder'};
-     proj.checked.delete(plainKey);
-     proj.checked.delete(otherKey);
      const twoResolvers=new Map();
      execFixture=async (_cmd,args,opts)=>{
        if(args.includes('--show-toplevel')){
@@ -1769,8 +1852,7 @@ try {
      const missing='/home/test/.herdr/worktrees/batch-1/feat-x';
      const missingKey=pathKey(null,missing);
      sp.push({id:'bMiss',name:'feat-x',machine:null,folder:missing,tabs:[]});
-     proj.cache[missingKey]={cwd:missing,on:null,unavailable:true};
-     proj.checked.set(missingKey,Date.now());
+     proj.cache[missingKey]={cwd:missing,on:null,unavailable:true,retryAt:Date.now()+60000};
      proj.render(batchCx,fakeOwner,[],()=>[],false,theme(),[]);
      assert.equal(proj.cache[missingKey].inferred,true);
 
@@ -2083,7 +2165,6 @@ try {
      state.set('prodsovet.sessionNames.v1',{'snap-a-0-0':'Custom Zero'});
      const inst=new mod.namespace.Agents();inst.init({},cx);
      const now=Date.now();
-     for(let p=0;p<5;p++)inst.projects.checked.set(pathKey(null,`/snap/proj-${p}`),now);
      arc.disabled=false;arc.loaded=true;arc.journal=A.namespace.emptyJournal();
      for(let i=0;i<15;i++){
        const k=`/arc-${i}/1000/1/1`;
@@ -2156,7 +2237,6 @@ try {
      const spriteTimer=timers.find(t=>t.ms===SPRITE_INTERVAL_MS);
      assert.ok(spriteTimer,'250 ms sprite timer registered');
      inst.hasArt=true;
-     inst.projects.checked.set(pathKey(null,'/m1'),Date.now());
      focusNow=()=>({space:'m1',terminal:'ma1',agent:'ma1'});
      inst.render(tcx);
      notifies=0;const t0=inst.tick;
@@ -2215,7 +2295,6 @@ try {
        ts.push({address:addr,state:'live',program:{agent:true,key:'codex',name:'Codex'},parent:null,status,cwd:folder});
        ag.push({address:addr,pane:pid,space:sid,space_name:`big-${i}`,tab:tid,status,program:{agent:true,key:'codex',name:'Codex'},pinned:false,focused:i===0});
        roots[sid]=folder;checkouts[pathKey(null,folder)]={repo:`${folder}/.git`,main:folder,root:folder,linked:false};
-       inst.projects.checked.set(pathKey(null,folder),Date.now());
      }
      state.set('files.workspace-roots',roots);
      state.set('projects.checkouts.v1',checkouts);
@@ -2269,7 +2348,6 @@ try {
      state.set('projects.checkouts.v1',{[pathKey(null,'/hs')]:{repo:'/hs/.git',main:'/hs',root:'/hs',linked:false}});
      state.delete('files.agents');
      const inst=new mod.namespace.Agents();inst.init({},cx);
-     inst.projects.checked.set(pathKey(null,'/hs'),Date.now());
      // 1) PROJECTS focused on A -> remembers A.
      state.set('projects.view.v1','projects');
      focusNow=()=>({space:'hs',terminal:'aa',pane:'pa',tab:'ta',agent:'aa'});
@@ -2326,6 +2404,7 @@ try {
    const savedMain={named:sp[0].named,name:sp[0].name};
    const savedWt={named:sp[1].named,name:sp[1].name};
    const savedView=state.get('projects.view.v1');
+   const savedBranches=ps.map(p=>p.branch);
    try {
      state.set('projects.view.v1','projects');
      sp[0].named=true;sp[0].name='Renamed Project';
@@ -2342,6 +2421,14 @@ try {
      assert.ok(text(wtRow).includes('feature/dashboard'));
      assert.ok(!text(wtRow).includes('Renamed Worktree'));
      assert.ok(!text(wtRow).includes('Renamed Project'));
+     const mainPane=ps.find(p=>p.cwd===repo), worktreePanes=ps.filter(p=>p.cwd===wt);
+     mainPane.branch='live-main';
+     worktreePanes.forEach(p=>p.branch='(detached)');
+     const liveTree=owner.render(cx);
+     assert.ok(nodes(byId(liveTree,pid)).some(n=>String(n.attrs.tooltip).includes('live-main')));
+     assert.ok(text(byId(liveTree,cid)).includes('(detached)'));
+     worktreePanes.forEach(p=>p.branch=null);
+     assert.ok(text(byId(owner.render(cx),cid)).includes(path.basename(wt)));
      // Reset via named=false restores folder name in rendered header.
      sp[0].named=false;sp[0].name='~';
      const resetTree=owner.render(cx);
@@ -2351,6 +2438,7 @@ try {
    } finally {
      sp[0].named=savedMain.named;sp[0].name=savedMain.name;
      sp[1].named=savedWt.named;sp[1].name=savedWt.name;
+     ps.forEach((p,i)=>p.branch=savedBranches[i]);
      if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
      tree=owner.render(cx);
    }

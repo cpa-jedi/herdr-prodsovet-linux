@@ -1,5 +1,15 @@
 # Validation record
 
+## Unreleased: Check project Git identity once in background tasks (2026-12-21)
+
+On Linux (Herdr 0.1.21, Python 3.12.3, Node.js v26.8.1).
+
+- Before (HPS-R21, approximately 3 minutes): three abandoned PROJECTS renders, with Git identity sync taking 263, 266 and 229 ms at approximately 60-second intervals; a completed render reached 172 ms. Herdr's render budget is 50 ms.
+- After (HPS-A49, four-minute live measurement using the same temporary instrumentation and 12 spaces / 13 agents / 35 panes): completed PROJECTS render maxima per logged interval were 24, 36, 31, 32 and 30 ms; zero logged renders over 50 ms, zero abandoned spans, and no project sync samples over 20 ms. The probe logs only samples over 20 ms and flushes maxima once a minute. Archive timer/task peaks of 86 and 85 ms occurred outside render. The temporary instrumentation and its log were removed and the clean build reinstalled.
+- `python3 -I -B verify.py`: 122 Python tests, `OK (skipped=6)`, all 19 Node suites including 69 project tree tests and 18 role tests, `All package checks passed.` Project regressions cover no time-based refresh, no exec in render, live pane and space branches, folder-to-Git discovery, 1/5/15/15-minute backoff, and two concurrent checkout checks.
+- `herdr-app check` passed on all five mods; the native checker reported reload-stranded task warnings while reloading other mods.
+- Personal username / home path scan (`git grep`) exited `1` (no matches); `git diff --check` and `sha256sum -c CHECKSUMS.sha256 --quiet` passed.
+
 ## Unreleased: Team rules for every role and shared team tools (2026-12-18)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
