@@ -1,5 +1,13 @@
 # Validation record
 
+## Unreleased: OPEN PROJECT multi-role toggles, per-role models and sidebar display (2026-12-22)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 139 Python unit tests (`OK (skipped=6)` Windows/macOS-only), and all 20 Node suites (`72` tests in `tests/test_projects.mjs`, adding HPS-A56 coverage for multi-role toggles, `Unassigned` clearing roles and collapsing model rows, suggestion chip fill, effort toggle-off on second click, `hermes` having no effort buttons, single role without model saving as a string, invalid model blocking save and space open without writing, prefill from saved project entry without overwriting user-edited drafts, deleting a saved override by toggling off its only role, first-session `argv` via `launchSpec` with/without flags and remote unchanged, preview caption `Откроется с: Claude · claude-opus-5-6 · high`, sidebar `+N` badge with full models tooltip, single non-orchestrator role for a parented terminal vs `+2` when two non-orchestrator roles remain, and multi-role clicks / `verifyAndCycleProjectRole` returning `{ ok: false, reason: "multi" }` without writing; `45` themes in `tests/test_theme_matrix.mjs` validating `1766` color attrs per theme including the new model input, effort buttons, and suggestion chips across `PA-Advanced` and `PA-Light`), `All package checks passed.`
+- Personal username / home path scan (`git grep`) exited `1` (no matches); `git diff --check` exited `0`.
+- `CHECKSUMS.sha256` was updated for the 8 files touched by this task (5 unrelated entries already differed on base `fa7a579`).
+
 ## Unreleased: Several roles per agent and a model per role (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

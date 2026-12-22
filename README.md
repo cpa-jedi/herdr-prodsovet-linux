@@ -188,7 +188,15 @@ and attach a model and effort level to each role: an entry is a role string, `nu
 (no role in this project) or an object `{ "roles": ["orchestrator", "helper"],
 "models": { "orchestrator": { "model": "claude-opus-5-6", "effort": "high" },
 "helper": { "model": "claude-sonnet-5-6" } } }` (version 1 files still load and are
-rewritten as version 2). When an agent has several roles, a user-opened session takes
+rewritten as version 2). In `OPEN PROJECT` (block `03 ROLES`), the role buttons toggle
+multiple roles, `Unassigned` clears all roles (`null`), `Default` applies to the whole
+agent entry, and each selected role expands a compact row with a model field, effort
+buttons (click again to clear) and up to 5 suggestion chips; the first local session
+launches with the primary role's flags (`launchSpec`) and previews the model and effort
+in the caption under the folder. In the `SESSIONS` sidebar, multi-role agents show
+`+<N>` beside the primary role (all roles and models in the tooltip), terminals launched
+by a parent show the sole non-orchestrator role when there is exactly one, and clicking
+a multi-role project badge makes no change (edit in `OPEN PROJECT`). When an agent has several roles, a user-opened session takes
 `orchestrator` if present (otherwise the first role in `orchestrator, helper,
 reviewer` order), while a session launched by the lead takes the role named in the
 task file (it must be in the list, otherwise `BLOCKED`; unnamed tasks fall back to
