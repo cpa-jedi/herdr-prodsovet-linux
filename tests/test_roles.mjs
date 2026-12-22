@@ -293,7 +293,12 @@ try {
     // New team rules and sections (HPS-A48).
     assert.ok(md.includes('Каждому, кто правит файлы проекта, выдаёт отдельный `git worktree` и ветку'));
     assert.ok(md.includes('без исключений'));
-    assert.ok(md.includes('новую сессию (новый терминал) на каждую задачу'));
+    assert.ok(md.includes('новую сессию (новый терминал) на **каждый раунд** ревью'));
+    assert.ok(!md.includes('в той же сессии можно только следующие раунды'));
+    assert.ok(md.includes('Задача на раунд со 2-го содержит только: диапазон коммитов исправлений'));
+    assert.ok(md.includes('Длинная сессия перечитывает весь накопленный контекст на каждом шаге, её стоимость растёт быстрее числа шагов'));
+    assert.ok(md.includes('Ревьюеру не давать большие файлы целиком (историю ревью, логи, сборки)'));
+    assert.ok(md.includes('отчёт прошлого раунда — только раздел обязательных исправлений'));
     assert.ok(md.includes('до 4 раундов ревью'));
     assert.ok(md.includes('`git diff --stat`'));
     assert.ok(md.includes('python3 -I /tmp/custom-herdr/mods/prodsovet/team/agent-limits.py <agent>'));
@@ -303,7 +308,10 @@ try {
     assert.ok(md.includes('только слияние и установка'));
     assert.ok(md.includes('Читает только дифф из задачи и названные файлы'));
     assert.ok(md.includes('один раз за раунд, на проверяемом коммите'));
-    assert.ok(md.includes('40 шагов'));
+    assert.ok(md.includes('Работает экономно: проверки одной командой, файлы читает нужными участками'));
+    assert.ok(md.includes('одна сессия — один раунд'));
+    assert.ok(md.includes('перевалила за ~40 шагов — выносит вердикт по проверенному и заканчивает'));
+    assert.ok(!md.includes('Примерно после 40 шагов'));
     assert.ok(md.includes('по сути исследование, а не ревью'));
     assert.ok(md.includes('## Лимиты'));
     assert.ok(md.includes('делят один лимит OpenAI'));
