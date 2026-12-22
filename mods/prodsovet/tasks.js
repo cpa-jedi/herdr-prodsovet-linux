@@ -21,11 +21,16 @@ const TASK_LINE_RE = /^([ \t]*)(-\s*\[([ ~xX])\])([ \t]+)(.*)$/;
 const LEGACY_WIP_RE = /^\(в работе(?:\s*,[^)]*|\s*)\)/i;
 const RELEASE_SUFFIX_RE = / \(выпуск ([^)\r\n]+)\)$/;
 
-const KNOWN_SECTIONS = {
-  "новые": "new",
-  "потом": "later",
-  "сделано": "done",
-};
+const KNOWN_SECTIONS = new Map([
+  ["новые", "new"],
+  ["потом", "later"],
+  ["сделано", "done"],
+]);
+
+const sectionKind = (title) => KNOWN_SECTIONS.get(String(title ?? "").trim().toLowerCase()) ?? "other";
+const emptyParsed = () => ({ sections: [], tasks: [], openCount: 0 });
+const joinLines = (lines) => lines.map((l) => l.content + l.eol).join("");
+export const detectEol = (text) => (String(text ?? "").includes("\r\n") ? "\r\n" : "\n");
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -33,7 +38,7 @@ function location() {
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
   return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on, space: space?.id ?? null };
 }
-const locationKey = (place = location()) => JSON.stringify([place.cwd, place.on]);
+const locationKey = (place = location()) => JSON.stringify([place.space, place.cwd, place.on]);
 
 // Split text into `{ content, eol }` entries so untouched lines rejoin byte-for-byte.
 export function splitLines(text) {
@@ -55,9 +60,6 @@ export function splitLines(text) {
   return out;
 }
 
-const joinLines = (lines) => lines.map((l) => l.content + l.eol).join("");
-export const detectEol = (text) => (String(text ?? "").includes("\r\n") ? "\r\n" : "\n");
-
 function fenceStep(line, current) {
   const m = FENCE_RE.exec(line);
   if (!m) return current;
@@ -67,8 +69,71 @@ function fenceStep(line, current) {
   return current;
 }
 
-function sectionKind(title) {
-  return KNOWN_SECTIONS[String(title ?? "").trim().toLowerCase()] ?? "other";
+// Single pass classifying headings, fenced code blocks, and unclosed fences.
+function scanDocument(lines) {
+  const rows = [];
+  const sections = [];
+  let fence = null;
+  let curSection = null;
+  let curKind = "other";
+  let curTitle = "";
+
+  for (let i = 0; i < lines.length; i++) {
+    const content = lines[i].content;
+    const nextFence = fenceStep(content, fence);
+    if (nextFence !== fence) {
+      fence = nextFence;
+      rows.push({ inFence: true, isHeading: false, sectionKind: curKind, sectionTitle: curTitle });
+      continue;
+    }
+    if (fence) {
+      rows.push({ inFence: true, isHeading: false, sectionKind: curKind, sectionTitle: curTitle });
+      continue;
+    }
+    const h = HEADING_RE.exec(content);
+    if (h) {
+      if (curSection) {
+        curSection.endIdx = i;
+        curSection.unclosedFence = false;
+      }
+      curTitle = h[1].trim();
+      curKind = sectionKind(curTitle);
+      curSection = { headIdx: i, endIdx: lines.length, kind: curKind, title: curTitle, unclosedFence: false };
+      sections.push(curSection);
+      rows.push({ inFence: false, isHeading: true, sectionKind: curKind, sectionTitle: curTitle });
+      continue;
+    }
+    rows.push({ inFence: false, isHeading: false, sectionKind: curKind, sectionTitle: curTitle });
+  }
+  if (curSection) {
+    curSection.endIdx = lines.length;
+    curSection.unclosedFence = fence !== null;
+  }
+  return { rows, sections, endsInFence: fence !== null };
+}
+
+function sectionInsertIndex(lines, section) {
+  let last = section.headIdx;
+  for (let i = section.headIdx + 1; i < section.endIdx; i++) {
+    if (lines[i].content.trim() !== "") last = i;
+  }
+  return last + 1;
+}
+
+function insertLineAt(lines, at, lineObj, eol, trailingAtEof) {
+  if (at === lines.length) {
+    if (lines.length > 0 && lines[at - 1].eol === "") lines[at - 1].eol = eol;
+    lines.push({ content: lineObj.content, eol: trailingAtEof ? eol : "" });
+    return;
+  }
+  lines.splice(at, 0, { content: lineObj.content, eol });
+}
+
+function appendSection(lines, heading, content, eol, hadTrailingEol) {
+  if (lines.length > 0 && lines[lines.length - 1].eol === "") lines[lines.length - 1].eol = eol;
+  if (lines.length > 0 && lines[lines.length - 1].content.trim() !== "") lines.push({ content: "", eol });
+  lines.push({ content: heading, eol });
+  lines.push({ content, eol: hadTrailingEol ? eol : "" });
 }
 
 function parseTaskLine(rawLine) {
@@ -94,42 +159,21 @@ function parseTaskLine(rawLine) {
   return { indent, marker, box, gap, core, text, release, trailing, status, legacyWip, rawLine };
 }
 
-function findSectionRange(lines, kind) {
-  let fence = null;
-  let start = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const nextFence = fenceStep(lines[i].content, fence);
-    if (nextFence !== fence) { fence = nextFence; continue; }
-    if (fence) continue;
-    const h = HEADING_RE.exec(lines[i].content);
-    if (!h) continue;
-    if (start >= 0) return { headIdx: start, endIdx: i };
-    if (sectionKind(h[1]) === kind) start = i;
-  }
-  return start >= 0 ? { headIdx: start, endIdx: lines.length } : null;
+function resolveTarget(text, lines, doc, target) {
+  if (!target || typeof target !== "object") return null;
+  if (typeof target.snapshot === "string" && target.snapshot !== text) return null;
+  const line = lines[target.lineIndex];
+  const row = doc.rows[target.lineIndex];
+  if (!line || !row || row.inFence || row.isHeading) return null;
+  if (line.content !== target.rawLine) return null;
+  if (target.sectionKind !== undefined && row.sectionKind !== target.sectionKind) return null;
+  if (target.sectionTitle !== undefined && row.sectionTitle !== target.sectionTitle) return null;
+  const parsed = parseTaskLine(line.content);
+  return parsed ? { line, row, parsed } : null;
 }
 
-function firstHeadingIndex(lines) {
-  let fence = null;
-  for (let i = 0; i < lines.length; i++) {
-    const nextFence = fenceStep(lines[i].content, fence);
-    if (nextFence !== fence) { fence = nextFence; continue; }
-    if (!fence && HEADING_RE.test(lines[i].content)) return i;
-  }
-  return -1;
-}
-
-function sectionInsertIndex(lines, range) {
-  let last = range.headIdx;
-  for (let i = range.headIdx + 1; i < range.endIdx; i++) {
-    if (lines[i].content.trim() !== "") last = i;
-  }
-  return last + 1;
-}
-
-function replaceBoxChar(marker, statusChar) {
-  return marker.replace(/\[[ ~xX]\]/, `[${statusChar}]`);
-}
+const replaceBoxChar = (marker, statusChar) => marker.replace(/\[[ ~xX]\]/, `[${statusChar}]`);
+const blockedFence = (text) => ({ conflict: false, blocked: true, reason: "unclosed-fence", changed: false, text });
 
 export function nextStatus(status) {
   if (status === "new") return "wip";
@@ -145,35 +189,23 @@ export function createTemplate(projectName = "") {
 // Parse Markdown into display sections ordered: Новые, Потом, other headings, Сделано.
 export function parseTasks(text) {
   const lines = splitLines(text);
+  const doc = scanDocument(lines);
   const tasks = [];
   const otherBuckets = new Map();
-  const buckets = { new: [], later: [], done: [] };
-  let fence = null;
-  let curKind = "other";
-  let curTitle = "";
+  const buckets = Object.assign(Object.create(null), { new: [], later: [], done: [] });
 
   for (let i = 0; i < lines.length; i++) {
-    const content = lines[i].content;
-    const nextFence = fenceStep(content, fence);
-    if (nextFence !== fence) { fence = nextFence; continue; }
-    if (fence) continue;
-
-    const h = HEADING_RE.exec(content);
-    if (h) {
-      curTitle = h[1].trim();
-      curKind = sectionKind(curTitle);
-      continue;
-    }
-
-    const parsed = parseTaskLine(content);
+    const row = doc.rows[i];
+    if (row.inFence || row.isHeading) continue;
+    const parsed = parseTaskLine(lines[i].content);
     if (!parsed) continue;
-    const task = { ...parsed, lineIndex: i, sectionKind: curKind, sectionTitle: curTitle };
+    const task = { ...parsed, lineIndex: i, sectionKind: row.sectionKind, sectionTitle: row.sectionTitle };
     tasks.push(task);
-    if (curKind === "other") {
-      if (!otherBuckets.has(curTitle)) otherBuckets.set(curTitle, []);
-      otherBuckets.get(curTitle).push(task);
+    if (row.sectionKind === "other") {
+      if (!otherBuckets.has(row.sectionTitle)) otherBuckets.set(row.sectionTitle, []);
+      otherBuckets.get(row.sectionTitle).push(task);
     } else {
-      buckets[curKind].push(task);
+      buckets[row.sectionKind].push(task);
     }
   }
 
@@ -185,77 +217,50 @@ export function parseTasks(text) {
   }
   if (buckets.done.length) sections.push({ id: "done", kind: "done", title: "", tasks: buckets.done });
 
-  const openCount = tasks.filter((t) => t.status !== "done").length;
-  return { sections, tasks, openCount };
+  return { sections, tasks, openCount: tasks.filter((t) => t.status !== "done").length };
 }
 
 export function addTaskToText(text, taskText) {
   const clean = String(taskText ?? "").replace(/\r?\n/g, " ").trim();
-  if (!clean) return { text, changed: false };
+  if (!clean) return { conflict: false, blocked: false, text, changed: false };
   const eol = detectEol(text);
   const newContent = `-[ ] ${clean}`;
   const lines = splitLines(text);
   if (!lines.length) {
-    return { text: `## Новые${eol}${newContent}${eol}`, changed: true };
+    return { conflict: false, blocked: false, text: `## Новые${eol}${newContent}${eol}`, changed: true };
   }
 
-  const range = findSectionRange(lines, "new");
-  if (range) {
-    const at = sectionInsertIndex(lines, range);
-    if (at === lines.length) {
-      const prev = lines[at - 1];
-      if (prev.eol === "") {
-        prev.eol = eol;
-        lines.push({ content: newContent, eol: "" });
-      } else {
-        lines.push({ content: newContent, eol });
-      }
-    } else {
-      lines.splice(at, 0, { content: newContent, eol });
-    }
-    return { text: joinLines(lines), changed: true };
+  const doc = scanDocument(lines);
+  const newSec = doc.sections.find((s) => s.kind === "new");
+  if (newSec) {
+    if (newSec.unclosedFence) return blockedFence(text);
+    insertLineAt(lines, sectionInsertIndex(lines, newSec), { content: newContent }, eol, text.endsWith("\n"));
+    return { conflict: false, blocked: false, text: joinLines(lines), changed: true };
   }
 
-  const firstHead = firstHeadingIndex(lines);
-  if (firstHead >= 0) {
+  if (doc.sections.length > 0) {
+    const firstHead = doc.sections[0].headIdx;
     if (firstHead > 0 && lines[firstHead - 1].eol === "") lines[firstHead - 1].eol = eol;
     lines.splice(firstHead, 0,
       { content: "## Новые", eol },
       { content: newContent, eol },
       { content: "", eol },
     );
-    return { text: joinLines(lines), changed: true };
+    return { conflict: false, blocked: false, text: joinLines(lines), changed: true };
   }
 
-  const last = lines[lines.length - 1];
-  const hadTrailingEol = last.eol !== "";
-  if (!hadTrailingEol) last.eol = eol;
-  if (last.content.trim() !== "") lines.push({ content: "", eol });
-  lines.push({ content: "## Новые", eol });
-  lines.push({ content: newContent, eol: hadTrailingEol ? eol : "" });
-  return { text: joinLines(lines), changed: true };
-}
-
-function sectionKindAtLine(lines, lineIndex) {
-  let fence = null;
-  let kind = "other";
-  for (let i = 0; i < lineIndex; i++) {
-    const nextFence = fenceStep(lines[i].content, fence);
-    if (nextFence !== fence) { fence = nextFence; continue; }
-    if (fence) continue;
-    const h = HEADING_RE.exec(lines[i].content);
-    if (h) kind = sectionKind(h[1]);
-  }
-  return kind;
+  if (doc.endsInFence) return blockedFence(text);
+  appendSection(lines, "## Новые", newContent, eol, text.endsWith("\n"));
+  return { conflict: false, blocked: false, text: joinLines(lines), changed: true };
 }
 
 export function setTaskStatusInText(text, target, status) {
   const lines = splitLines(text);
-  const line = lines[target?.lineIndex];
-  if (!line || line.content !== target.rawLine) return { conflict: true, changed: false, text };
-  const parsed = parseTaskLine(line.content);
-  if (!parsed) return { conflict: true, changed: false, text };
+  const doc = scanDocument(lines);
+  const resolved = resolveTarget(text, lines, doc, target);
+  if (!resolved) return { conflict: true, blocked: false, changed: false, text };
 
+  const { line, row, parsed } = resolved;
   const boxChar = status === "done" ? "x" : status === "wip" ? "~" : " ";
   const nextMarker = replaceBoxChar(parsed.marker, boxChar);
   let nextCore = parsed.core;
@@ -265,50 +270,41 @@ export function setTaskStatusInText(text, target, status) {
     nextCore = stripped + suffix;
   }
   const updatedContent = `${parsed.indent}${nextMarker}${parsed.gap}${nextCore}${parsed.trailing}`;
-  const curKind = sectionKindAtLine(lines, target.lineIndex);
 
-  if (status === "done" && curKind !== "done") {
+  if (status === "done" && row.sectionKind !== "done") {
+    const doneBefore = doc.sections.find((s) => s.kind === "done");
+    if (doneBefore ? doneBefore.unclosedFence : doc.endsInFence) return blockedFence(text);
     const eol = detectEol(text);
     const hadTrailingEol = text.endsWith("\n");
     const [moved] = lines.splice(target.lineIndex, 1);
     moved.content = updatedContent;
-    const doneRange = findSectionRange(lines, "done");
-    if (doneRange) {
-      const at = sectionInsertIndex(lines, doneRange);
-      if (at === lines.length) {
-        if (lines[at - 1].eol === "") lines[at - 1].eol = eol;
-        moved.eol = hadTrailingEol ? eol : "";
-      } else {
-        moved.eol = eol;
-      }
-      lines.splice(at, 0, moved);
+    const afterDoc = scanDocument(lines);
+    const doneSec = afterDoc.sections.find((s) => s.kind === "done");
+    if (doneSec) {
+      insertLineAt(lines, sectionInsertIndex(lines, doneSec), moved, eol, hadTrailingEol);
     } else {
-      if (lines.length > 0 && lines[lines.length - 1].eol === "") lines[lines.length - 1].eol = eol;
-      if (lines.length > 0 && lines[lines.length - 1].content.trim() !== "") lines.push({ content: "", eol });
-      lines.push({ content: "## Сделано", eol });
-      moved.eol = hadTrailingEol ? eol : "";
-      lines.push(moved);
+      appendSection(lines, "## Сделано", updatedContent, eol, hadTrailingEol);
     }
   } else {
     line.content = updatedContent;
   }
 
   const out = joinLines(lines);
-  return { conflict: false, changed: out !== text, text: out };
+  return { conflict: false, blocked: false, changed: out !== text, text: out };
 }
 
 export function setTaskReleaseInText(text, target, rawTag) {
   const lines = splitLines(text);
-  const line = lines[target?.lineIndex];
-  if (!line || line.content !== target.rawLine) return { conflict: true, changed: false, text };
-  const parsed = parseTaskLine(line.content);
-  if (!parsed) return { conflict: true, changed: false, text };
+  const doc = scanDocument(lines);
+  const resolved = resolveTarget(text, lines, doc, target);
+  if (!resolved) return { conflict: true, blocked: false, changed: false, text };
 
+  const { line, parsed } = resolved;
   const tag = String(rawTag ?? "").replace(/[\r\n]/g, " ").replace(/[()]/g, "").trim();
   const nextCore = tag ? `${parsed.text} (выпуск ${tag})` : parsed.text;
   line.content = `${parsed.indent}${parsed.marker}${parsed.gap}${nextCore}${parsed.trailing}`;
   const out = joinLines(lines);
-  return { conflict: false, changed: out !== text, text: out };
+  return { conflict: false, blocked: false, changed: out !== text, text: out };
 }
 
 export class Tasks {
@@ -320,11 +316,13 @@ export class Tasks {
     this.space = null;
     this.state = "loading"; // "loading" | "no-folder" | "not-git" | "missing" | "ready" | "error"
     this.rawText = null;
-    this.parsed = { sections: [], tasks: [], openCount: 0 };
+    this.parsed = emptyParsed();
     this.error = null;
     this.note = null;
     this.loading = false;
     this.busy = false;
+    this.refreshPending = false;
+    this.refreshQueued = false;
     this.closed = false;
     this.watcher = null;
     this.watched = null;
@@ -342,7 +340,7 @@ export class Tasks {
   }
 
   current(context) {
-    return !this.closed && this.context === context && context?.key === locationKey();
+    return !this.closed && Boolean(context) && this.context === context && context.key === locationKey();
   }
 
   close() {
@@ -351,10 +349,20 @@ export class Tasks {
     this.watcher?.cancel();
   }
 
+  makeTarget(task) {
+    return {
+      lineIndex: task.lineIndex,
+      rawLine: task.rawLine,
+      sectionKind: task.sectionKind,
+      sectionTitle: task.sectionTitle,
+      snapshot: this.rawText,
+    };
+  }
+
   publishCount(spaceId, count) {
     if (!spaceId) return;
     const prev = shared(COUNTS_KEY) ?? {};
-    const cur = Object.prototype.hasOwnProperty.call(prev, spaceId) ? prev[spaceId] : null;
+    const cur = Object.hasOwn(prev, spaceId) ? prev[spaceId] : null;
     if (cur === count) return;
     const next = { ...prev };
     if (count === null) delete next[spaceId];
@@ -362,20 +370,57 @@ export class Tasks {
     setShared(COUNTS_KEY, next);
   }
 
-  watch(root, file, cx) {
+  setContent(text, spaceId) {
+    this.state = "ready";
+    this.error = null;
+    this.rawText = text;
+    this.parsed = parseTasks(text);
+    this.publishCount(spaceId, this.parsed.openCount);
+  }
+
+  clearContent(state, spaceId, { error = null, note = null } = {}) {
+    this.state = state;
+    this.error = error;
+    if (note !== null) this.note = note;
+    this.rawText = null;
+    this.parsed = emptyParsed();
+    this.editingRelease = null;
+    this.editingTarget = null;
+    this.publishCount(spaceId, null);
+  }
+
+  drainPending(context, cx) {
+    if (!this.refreshPending || !this.current(context)) return;
+    this.refreshPending = false;
+    this.refresh(cx, true);
+  }
+
+  // Defer refresh triggered by render() into a microtask so render never touches
+  // watchers, processes, files, shared state, timers, or synchronous notify().
+  scheduleRefresh(cx) {
+    if (this.refreshQueued || !cx?.spawn) return;
+    this.refreshQueued = true;
+    cx.spawn(async (acx) => {
+      await Promise.resolve();
+      this.refreshQueued = false;
+      if (this.closed) return;
+      this.refresh(acx, true);
+    });
+  }
+
+  watch(root, file, context, cx) {
     if (this.on || this.watched === root || !cx?.spawn) return;
     this.watcher?.cancel();
     this.watched = root;
-    const context = this.context;
-    cx.spawn(async (cx) => {
+    cx.spawn(async (acx) => {
       try {
         while (this.current(context) && this.watched === root) {
           this.watcher = watchFolder(root);
           const paths = await this.watcher;
           if (!this.current(context)) return;
-          if (paths?.some((p) => samePath(p, file) || samePath(p, root)) && !this.busy) {
-            this.refresh(cx, true);
-          }
+          if (!paths?.some((p) => samePath(p, file) || samePath(p, root))) continue;
+          if (this.busy || this.loading) this.refreshPending = true;
+          else this.refresh(acx, true);
         }
       } catch { /* Focus changes trigger the next refresh when folder watching is unavailable. */ } finally {
         if (this.context === context && this.watched === root) this.watched = null;
@@ -383,175 +428,153 @@ export class Tasks {
     });
   }
 
+  resetContext(place, nextKey) {
+    this.watcher?.cancel();
+    this.watched = null;
+    this.context = { key: nextKey, space: place.space, cwd: place.cwd, on: place.on };
+    this.root = null;
+    this.file = null;
+    this.on = place.on;
+    this.space = place.space;
+    this.rawText = null;
+    this.parsed = emptyParsed();
+    this.error = null;
+    this.note = null;
+    this.loading = false;
+    this.busy = false;
+    this.refreshPending = false;
+    this.editingRelease = null;
+    this.editingTarget = null;
+    this.newInput.set_value("");
+    this.releaseInput.set_value("");
+    this.state = place.cwd ? "loading" : "no-folder";
+  }
+
   refresh(cx, quiet = false) {
+    if (this.closed) return;
     const place = location(), nextKey = locationKey(place);
-    if (nextKey !== this.context?.key) {
-      this.watcher?.cancel();
-      this.watched = null;
-      this.context = { key: nextKey };
-      this.root = null;
-      this.file = null;
-      this.on = place.on;
-      this.space = place.space;
-      this.rawText = null;
-      this.parsed = { sections: [], tasks: [], openCount: 0 };
-      this.error = null;
-      this.note = null;
-      this.loading = false;
-      this.busy = false;
-      this.editingRelease = null;
-      this.editingTarget = null;
-      this.state = place.cwd ? "loading" : "no-folder";
-    }
+    if (nextKey !== this.context?.key) this.resetContext(place, nextKey);
+    const context = this.context;
     if (!place.cwd) {
-      this.state = "no-folder";
+      this.clearContent("no-folder", place.space);
       if (!quiet) cx?.notify?.();
       return;
     }
-    if (this.loading || this.busy) return;
-    const context = this.context;
+    if (this.loading || this.busy) {
+      this.refreshPending = true;
+      return;
+    }
     this.loading = true;
+    this.refreshPending = false;
     if (!quiet) cx?.notify?.();
-    cx.spawn(async (cx) => {
+    cx.spawn(async (acx) => {
       try {
         if (!this.root) {
           const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: place.cwd, on: place.on, timeout: 15000 });
           if (!this.current(context)) return;
           if (top.code !== 0 || !top.stdout.trim()) {
-            this.state = "not-git";
-            this.error = null;
-            this.rawText = null;
-            this.parsed = { sections: [], tasks: [], openCount: 0 };
-            this.publishCount(place.space, null);
+            this.clearContent("not-git", context.space);
             return;
           }
           this.root = native(top.stdout.trim());
           this.file = join(this.root, FILENAME);
           this.on = place.on;
-          this.space = place.space;
+          this.space = context.space;
         }
+        // Arm the watcher before reading so edits during the read are queued.
+        this.watch(this.root, this.file, context, acx);
         const text = await readTextFile(this.file, { on: this.on });
         if (!this.current(context)) return;
-        this.error = null;
-        if (text === null) {
-          this.state = "missing";
-          this.rawText = null;
-          this.parsed = { sections: [], tasks: [], openCount: 0 };
-          this.editingRelease = null;
-          this.editingTarget = null;
-          this.publishCount(place.space, null);
-        } else {
-          this.state = "ready";
-          this.rawText = text;
-          this.parsed = parseTasks(text);
-          this.publishCount(place.space, this.parsed.openCount);
-        }
-        this.watch(this.root, this.file, cx);
+        if (text === null) this.clearContent("missing", context.space);
+        else this.setContent(text, context.space);
       } catch (e) {
-        if (this.current(context)) {
-          this.state = "error";
-          this.error = String(e?.message ?? e);
-          this.publishCount(place.space, null);
-        }
+        if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
       } finally {
         if (this.context === context) this.loading = false;
-        cx?.notify?.();
+        acx?.notify?.();
+        this.drainPending(context, acx);
       }
     });
   }
 
   createFile(cx) {
-    if (!this.file || this.on || this.busy || this.state !== "missing") return;
-    const context = this.context, file = this.file, spaceId = this.space;
+    const context = this.context;
+    if (!this.file || this.on || this.busy || this.state !== "missing" || !this.current(context)) return;
+    const file = this.file, spaceId = context.space;
     const content = createTemplate(basename(this.root));
     this.busy = true;
     this.note = null;
     cx?.notify?.();
-    cx.spawn(async (cx) => {
+    cx.spawn(async (acx) => {
       try {
         await writeTextFile(file, content, null);
         if (!this.current(context)) return;
-        this.state = "ready";
-        this.rawText = content;
-        this.parsed = parseTasks(content);
-        this.publishCount(spaceId, this.parsed.openCount);
+        this.setContent(content, spaceId);
       } catch (e) {
         if (this.current(context)) {
           this.note = String(e?.message ?? e);
-          this.busy = false;
-          this.refresh(cx, true);
+          this.refreshPending = true;
         }
       } finally {
         if (this.context === context) this.busy = false;
-        cx?.notify?.();
+        acx?.notify?.();
+        this.drainPending(context, acx);
       }
     });
   }
 
   mutate(cx, applyFn, { onSuccess = null, retryOnCas = false } = {}) {
-    if (!this.file || this.on || this.busy || this.state !== "ready") return;
-    const context = this.context, file = this.file, spaceId = this.space;
+    const context = this.context;
+    if (!this.file || this.on || this.busy || this.state !== "ready" || !this.current(context)) return;
+    const file = this.file, spaceId = context.space;
     this.busy = true;
     this.note = null;
     cx?.notify?.();
-    cx.spawn(async (cx) => {
+    cx.spawn(async (acx) => {
       try {
         const attempts = retryOnCas ? 2 : 1;
         for (let attempt = 0; attempt < attempts; attempt++) {
           const fresh = await readTextFile(file, { on: null });
           if (!this.current(context)) return;
           if (fresh === null) {
-            this.state = "missing";
-            this.rawText = null;
-            this.parsed = { sections: [], tasks: [], openCount: 0 };
-            this.editingRelease = null;
-            this.editingTarget = null;
-            this.note = L(`${FILENAME} was removed or exceeds 1 MB.`, `Файл ${FILENAME} удалён или больше 1 МБ.`);
-            this.publishCount(spaceId, null);
+            this.clearContent("missing", spaceId, {
+              note: L(`${FILENAME} was removed or exceeds 1 MB.`, `Файл ${FILENAME} удалён или больше 1 МБ.`),
+            });
             return;
           }
           const res = applyFn(fresh);
+          if (res.blocked) {
+            this.setContent(fresh, spaceId);
+            this.note = L(`Cannot insert: unclosed code block in ${FILENAME}.`, `Нельзя вставить: незакрытый блок кода в ${FILENAME}.`);
+            return;
+          }
           if (res.conflict) {
-            this.rawText = fresh;
-            this.parsed = parseTasks(fresh);
+            this.setContent(fresh, spaceId);
             this.editingRelease = null;
             this.editingTarget = null;
             this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
-            this.publishCount(spaceId, this.parsed.openCount);
             return;
           }
           if (!res.changed) {
-            this.rawText = fresh;
-            this.parsed = parseTasks(fresh);
-            this.publishCount(spaceId, this.parsed.openCount);
+            this.setContent(fresh, spaceId);
             onSuccess?.();
             return;
           }
           try {
             await writeTextFile(file, res.text, fresh);
-          } catch (e) {
+          } catch {
             if (retryOnCas && attempt + 1 < attempts) continue;
             const latest = await readTextFile(file, { on: null }).catch(() => null);
             if (!this.current(context)) return;
-            if (latest !== null) {
-              this.rawText = latest;
-              this.parsed = parseTasks(latest);
-              this.publishCount(spaceId, this.parsed.openCount);
-            } else {
-              this.state = "missing";
-              this.rawText = null;
-              this.parsed = { sections: [], tasks: [], openCount: 0 };
-              this.publishCount(spaceId, null);
-            }
+            if (latest !== null) this.setContent(latest, spaceId);
+            else this.clearContent("missing", spaceId);
             this.editingRelease = null;
             this.editingTarget = null;
             this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
             return;
           }
           if (!this.current(context)) return;
-          this.rawText = res.text;
-          this.parsed = parseTasks(res.text);
-          this.publishCount(spaceId, this.parsed.openCount);
+          this.setContent(res.text, spaceId);
           onSuccess?.();
           return;
         }
@@ -559,7 +582,8 @@ export class Tasks {
         if (this.current(context)) this.note = String(e?.message ?? e);
       } finally {
         if (this.context === context) this.busy = false;
-        cx?.notify?.();
+        acx?.notify?.();
+        this.drainPending(context, acx);
       }
     });
   }
@@ -574,7 +598,7 @@ export class Tasks {
   }
 
   cycleTask(task, cx) {
-    const target = { lineIndex: task.lineIndex, rawLine: task.rawLine };
+    const target = this.makeTarget(task);
     const next = nextStatus(task.status);
     this.mutate(cx, (fresh) => setTaskStatusInText(fresh, target, next), {
       onSuccess: () => {
@@ -587,7 +611,7 @@ export class Tasks {
   }
 
   openReleaseEditor(task, cx) {
-    if (this.on || this.busy) return;
+    if (this.on || this.busy || !this.current(this.context)) return;
     if (this.editingRelease === task.lineIndex) {
       this.editingRelease = null;
       this.editingTarget = null;
@@ -595,7 +619,7 @@ export class Tasks {
       return;
     }
     this.editingRelease = task.lineIndex;
-    this.editingTarget = { lineIndex: task.lineIndex, rawLine: task.rawLine };
+    this.editingTarget = this.makeTarget(task);
     this.releaseInput.set_value(task.release ?? "");
     cx?.timer?.after?.(20, () => this.releaseInput.focus());
     cx?.notify?.();
@@ -730,7 +754,7 @@ export class Tasks {
     const keyChanged = locationKey() !== this.context?.key;
     const regainsFocus = active && this.winActive === false;
     this.winActive = active;
-    if (cx && (keyChanged || regainsFocus)) this.refresh(cx, true);
+    if (cx && (keyChanged || regainsFocus)) this.scheduleRefresh(cx);
 
     const t = safeTheme(theme());
     const head = (text) => div().font_weight(appearance().weights.semibold).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(text);
@@ -756,7 +780,9 @@ export class Tasks {
           .child(String(this.parsed.openCount))))
         .child(div().flex_1().min_w(0).truncate().px(4).text_size(fontSize("files.meta")).text_color(t.dim).child(this.root ? basename(this.root) : ""))
         .when(this.loading || this.busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
-        .when(ready && Boolean(this.file), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${FILENAME}`, `Открыть ${FILENAME}`), () => openFile(this.file, this.on, this.space))))
+        .when(ready && Boolean(this.file), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${FILENAME}`, `Открыть ${FILENAME}`), () => {
+          if (this.current(this.context)) openFile(this.file, this.on, this.context.space);
+        })))
         .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.refresh(cx))))
       .when(ready && canEdit, (el) => el.child(div().flex_none().p(6).border_b(1).border_color(t.border)
         .child(this.field(t, Input.new(this.newInput).h(20).text_size(12).text_color(t.foreground)))))

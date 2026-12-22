@@ -22,6 +22,9 @@ let rendering = false;
 let inputCreates = 0;
 let setSharedDuringRender = 0;
 let notifyDuringRender = 0;
+let timerDuringRender = 0;
+let ioDuringRender = 0;
+let watchCancelDuringRender = 0;
 let activeSpace = { id: 's1', name: 'demo', folder: '/repo', machine: null, active: true, tabs: [] };
 let activePanes = [];
 let activeFocus = { cwd: '/repo', space: 's1' };
@@ -34,9 +37,14 @@ const disk = new Map();
 const sharedState = new Map([['ui.lang', activeLang], ['layout', activeProfile]]);
 const elements = new Map();
 const texts = [];
+const runs = [];
+const execCalls = [];
+const readCalls = [];
 let onBeforeWrite = null;
-let watchResolver = null;
-const watchCalls = [];
+let onAfterWrite = null;
+let onExec = null;
+let onRead = null;
+let watchEntries = [];
 
 function element(tag = 'div') {
   const state = { tag, events: {}, _children: [], _props: {} };
@@ -99,7 +107,7 @@ const host = {
     sharedState.set(k, v);
   },
   theme: () => new Proxy({}, { get: () => '#888888' }),
-  run: noop,
+  run: (name, args) => runs.push({ name, args }),
   openOverlay: noop,
   closeOverlay: noop,
   props: () => ({}),
@@ -113,26 +121,40 @@ const host = {
   terminalRows: () => null,
   notify: noop,
   playSound: noop,
-  exec: async (cmd, args) => {
+  exec: async (cmd, args, opts) => {
+    if (rendering) ioDuringRender++;
+    execCalls.push({ cmd, args, opts });
+    if (onExec) return onExec(cmd, args, opts);
     if (cmd === 'git' && args[0] === 'rev-parse') return gitResult;
     return { code: 1, stdout: '', stderr: 'unexpected' };
   },
-  readTextFile: async (p) => (disk.has(p) ? disk.get(p) : null),
+  readTextFile: async (p, opts) => {
+    if (rendering) ioDuringRender++;
+    readCalls.push({ path: p, opts });
+    if (onRead) return onRead(p, opts);
+    return disk.has(p) ? disk.get(p) : null;
+  },
   writeTextFile: async (p, content, expected) => {
+    if (rendering) ioDuringRender++;
     if (onBeforeWrite) await onBeforeWrite(p, content, expected);
     const cur = disk.has(p) ? disk.get(p) : null;
     if (cur !== expected) throw new Error('CAS conflict');
     disk.set(p, content);
+    if (onAfterWrite) await onAfterWrite(p, content, expected);
     return null;
   },
   watchFolder: (dir) => {
-    watchCalls.push(dir);
-    let cancel = noop;
+    if (rendering) ioDuringRender++;
+    const entry = { dir, cancelled: false, resolve: null };
     const promise = new Promise((resolve) => {
-      watchResolver = resolve;
-      cancel = () => resolve([]);
+      entry.resolve = resolve;
     });
-    promise.cancel = cancel;
+    promise.cancel = () => {
+      if (rendering) watchCancelDuringRender++;
+      entry.cancelled = true;
+      entry.resolve([]);
+    };
+    watchEntries.push(entry);
     return promise;
   },
 };
@@ -190,11 +212,19 @@ function resetHost() {
   sharedState.set('layout', activeProfile);
   elements.clear();
   texts.length = 0;
+  runs.length = 0;
+  execCalls.length = 0;
+  readCalls.length = 0;
   onBeforeWrite = null;
-  watchCalls.length = 0;
-  watchResolver = null;
+  onAfterWrite = null;
+  onExec = null;
+  onRead = null;
+  watchEntries = [];
   setSharedDuringRender = 0;
   notifyDuringRender = 0;
+  timerDuringRender = 0;
+  ioDuringRender = 0;
+  watchCancelDuringRender = 0;
   inputCreates = 0;
   activeSpace = { id: 's1', name: 'demo', folder: '/repo', machine: null, active: true, tabs: [] };
   activePanes = [];
@@ -209,8 +239,12 @@ function makeCx() {
     notify() { if (rendering) notifyDuringRender++; },
     stop_propagation: noop,
     timer: {
-      every: noop,
-      after: (ms, fn) => { timers.push({ ms, fn }); return { cancel: noop }; },
+      every: () => { if (rendering) timerDuringRender++; return { cancel: noop }; },
+      after: (ms, fn) => {
+        if (rendering) timerDuringRender++;
+        timers.push({ ms, fn });
+        return { cancel: noop };
+      },
     },
     spawn: (fn) => { fn(cx); return { cancel: noop }; },
   };
@@ -518,13 +552,297 @@ await test('folder watcher reloads BACKLOG.local.md changes without any render t
   const { cx } = makeCx();
   view.init({}, cx);
   await flush();
-  assert.ok(watchCalls.includes('/repo'));
+  assert.ok(watchEntries.some((w) => w.dir === '/repo'));
   assert.equal(view.parsed.openCount, 1);
 
   disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] first\n-[ ] second\n');
-  watchResolver(['/repo/BACKLOG.local.md']);
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
   await flush();
   assert.equal(view.parsed.openCount, 2);
   assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 2);
   view.close();
+});
+
+await test('R1: stale duplicate line, inserted fence, stale release snapshot, and CAS race abort without overwriting', async () => {
+  // Duplicate task: external deletion of first "-[ ] A" must NOT toggle the surviving second task.
+  resetHost();
+  const dup = '## Новые\n-[ ] A\n-[ ] A\n';
+  disk.set('/repo/BACKLOG.local.md', dup);
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  const firstTask = view.parsed.tasks[0];
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] A\n');
+  view.cycleTask(firstTask, cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), '## Новые\n-[ ] A\n');
+  assert.ok(view.note);
+  assert.equal(view.parsed.tasks.length, 1);
+  assert.equal(view.parsed.tasks[0].status, 'new');
+
+  // External opening fence placed before the task must block the edit.
+  const fenced = '## Новые\n```md\n-[ ] A\n';
+  disk.set('/repo/BACKLOG.local.md', fenced);
+  view.cycleTask(view.parsed.tasks[0], cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), fenced);
+  assert.ok(view.note);
+  assert.equal(view.parsed.tasks.length, 0);
+
+  // Release editor opened on snapshot X must abort when disk changes before submit.
+  const doneFile = '## Сделано\n-[x] Ship\n-[x] Ship\n';
+  disk.set('/repo/BACKLOG.local.md', doneFile);
+  view.refresh(cx);
+  await flush();
+  view.openReleaseEditor(view.parsed.tasks[0], cx);
+  disk.set('/repo/BACKLOG.local.md', '## Сделано\n-[x] Ship\n');
+  view.releaseInput.text = 'v9.9';
+  view.saveRelease(cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), '## Сделано\n-[x] Ship\n');
+  assert.equal(view.editingRelease, null);
+  assert.ok(view.note);
+
+  // Concurrent write between readTextFile and writeTextFile triggers CAS conflict without overwriting.
+  const base = '## Новые\n-[ ] original\n';
+  disk.set('/repo/BACKLOG.local.md', base);
+  view.refresh(cx);
+  await flush();
+  const targetTask = view.parsed.tasks[0];
+  let injected = false;
+  onBeforeWrite = async () => {
+    if (!injected) {
+      injected = true;
+      disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] written-during-save\n');
+    }
+  };
+  view.cycleTask(targetTask, cx);
+  await flush();
+  assert.equal(injected, true);
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), '## Новые\n-[ ] written-during-save\n');
+  assert.equal(view.parsed.tasks[0].text, 'written-during-save');
+  assert.ok(view.note);
+  view.close();
+});
+
+await test('R2: unclosed fenced code blocks refuse invisible inserts and moves while preserving bytes', async () => {
+  const openNew = '## Новые\n```md\nпример\n';
+  const r1 = addTaskToText(openNew, 'hidden task');
+  assert.equal(r1.blocked, true);
+  assert.equal(r1.changed, false);
+  assert.equal(r1.text, openNew);
+
+  const openDone = '## Новые\n-[~] visible\n\n## Сделано\n```md\nпример\n';
+  const vis = parseTasks(openDone).tasks[0];
+  const r2 = setTaskStatusInText(openDone, { lineIndex: vis.lineIndex, rawLine: vis.rawLine, sectionKind: vis.sectionKind, sectionTitle: vis.sectionTitle, snapshot: openDone }, 'done');
+  assert.equal(r2.blocked, true);
+  assert.equal(r2.changed, false);
+  assert.equal(r2.text, openDone);
+
+  const openEofNoNew = '# Задачи demo\n```md\nпример\n';
+  const r3 = addTaskToText(openEofNoNew, 'hidden heading');
+  assert.equal(r3.blocked, true);
+  assert.equal(r3.changed, false);
+  assert.equal(r3.text, openEofNoNew);
+
+  const openEofNoDone = '## Новые\n-[~] task\n```md\nпример\n';
+  const t = parseTasks(openEofNoDone).tasks[0];
+  const r4 = setTaskStatusInText(openEofNoDone, { lineIndex: t.lineIndex, rawLine: t.rawLine, sectionKind: t.sectionKind, sectionTitle: t.sectionTitle, snapshot: openEofNoDone }, 'done');
+  assert.equal(r4.blocked, true);
+  assert.equal(r4.changed, false);
+  assert.equal(r4.text, openEofNoDone);
+
+  // In UI, blocked add keeps the input value and shows a note without touching disk.
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', openNew);
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  view.newInput.text = 'keep my draft';
+  view.addTask(cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), openNew);
+  assert.equal(view.newInput.text, 'keep my draft');
+  assert.ok(view.note);
+  view.close();
+});
+
+await test('R3: prototype-named headings like constructor and __proto__ parse as ordinary custom sections', () => {
+  const md = '## constructor\n-[ ] ctor task\n\n## __proto__\n-[~] proto task\n\n## toString\n-[x] str task\n';
+  const p = parseTasks(md);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(p.sections.map((s) => `${s.kind}:${s.title}:${s.tasks.length}`))),
+    ['other:constructor:1', 'other:__proto__:1', 'other:toString:1'],
+  );
+  assert.equal(p.openCount, 2);
+});
+
+await test('R4: switching spaces with same cwd/on updates counter, cancels old watcher, ignores stale reply, and resets no-folder count', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] one\n-[ ] two\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 2);
+  const w1 = watchEntries.at(-1);
+  assert.equal(w1.cancelled, false);
+
+  // Switch space s1 -> s2 with identical /repo cwd and machine=null.
+  view.newInput.text = 'draft from s1';
+  view.editingRelease = 1;
+  activeSpace = { id: 's2', name: 'demo-2', folder: '/repo', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/repo', space: 's2' };
+  renderSafely(view, cx);
+  assert.equal(ioDuringRender, 0);
+  assert.equal(watchCancelDuringRender, 0);
+  await flush();
+  assert.equal(w1.cancelled, true);
+  assert.equal(view.context.space, 's2');
+  assert.equal(view.newInput.text, '');
+  assert.equal(view.editingRelease, null);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s2, 2);
+
+  // Open button passes s2 (not stale s1).
+  renderSafely(view, cx);
+  elements.get('tasks-open').events.on_click({}, cx);
+  const openRun = runs.find((r) => r.name === 'tab.new');
+  assert.equal(openRun.args.space, 's2');
+
+  // Late response from s2 must be ignored after switching to /repo2 (s3).
+  let resolveSlowRead;
+  onRead = () => new Promise((r) => { resolveSlowRead = r; });
+  view.refresh(cx);
+  await Promise.resolve();
+  activeSpace = { id: 's3', name: 'other', folder: '/repo2', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/repo2', space: 's3' };
+  gitResult = { code: 0, stdout: '/repo2\n', stderr: '' };
+  onRead = null;
+  disk.set('/repo2/BACKLOG.local.md', '## Новые\n-[ ] only\n');
+  renderSafely(view, cx);
+  await flush();
+  resolveSlowRead('## Новые\n-[ ] stale1\n-[ ] stale2\n-[ ] stale3\n');
+  await flush();
+  assert.equal(view.parsed.openCount, 1);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s3, 1);
+
+  // Switching s3 to no-folder clears s3's published count.
+  activeFocus = { cwd: null, space: 's3' };
+  activeSpace = { id: 's3', name: 'other', folder: null, machine: null, active: true, tabs: [] };
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(view.state, 'no-folder');
+  assert.equal(Object.hasOwn(sharedState.get('prodsovet.tasks.counts'), 's3'), false);
+  view.close();
+});
+
+await test('R5: watcher events arriving during save or load trigger an automatic follow-up reload', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] first\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.parsed.openCount, 1);
+
+  // Event arriving after atomic write commits while mutate is still busy must reload after save finishes.
+  let releaseAfterWrite;
+  onAfterWrite = async (p, content) => {
+    disk.set(p, `${content}-[ ] third-external\n`);
+    await new Promise((resolve) => { releaseAfterWrite = resolve; });
+  };
+  view.newInput.text = 'second';
+  view.addTask(cx);
+  await flush();
+  assert.equal(view.busy, true);
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
+  await flush();
+  onAfterWrite = null;
+  releaseAfterWrite();
+  await flush();
+  assert.equal(view.parsed.openCount, 3);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 3);
+
+  // Event arriving during readTextFile (loading=true) must also reload after read finishes.
+  let releaseRead;
+  let reads = 0;
+  onRead = async (p) => {
+    reads++;
+    if (reads === 1) {
+      await new Promise((resolve) => { releaseRead = resolve; });
+      return '## Новые\n-[ ] old-read\n';
+    }
+    return disk.get(p);
+  };
+  view.refresh(cx);
+  await flush();
+  assert.equal(view.loading, true);
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
+  await flush();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] after-read\n-[ ] plus-one\n');
+  releaseRead();
+  await flush();
+  assert.equal(view.parsed.openCount, 2);
+  assert.equal(view.parsed.tasks[0].text, 'after-read');
+  view.close();
+});
+
+await test('R6: render triggers zero IO, watcher cancels, timers, InputState, setShared, or notify; remote mode and v2 migration behave cleanly', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] a\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+
+  // Context switch during render: zero IO/watcher cancel/timers/notify/setShared/InputState.
+  activeSpace = { id: 's2', name: 'remote-space', folder: '/srv/app', machine: 'box1', active: true, tabs: [] };
+  activeFocus = { cwd: '/srv/app', space: 's2' };
+  activeWindow = { platform: 'linux', active: false, visible: true, buttons: false };
+  renderSafely(view, cx);
+  assert.equal(ioDuringRender, 0);
+  assert.equal(watchCancelDuringRender, 0);
+  assert.equal(timerDuringRender, 0);
+  assert.equal(notifyDuringRender, 0);
+  assert.equal(setSharedDuringRender, 0);
+  assert.equal(inputCreates, 2);
+  await flush();
+  assert.ok(execCalls.some((c) => c.opts?.on === 'box1'));
+  assert.ok(readCalls.some((c) => c.opts?.on === 'box1'));
+  assert.equal(view.on, 'box1');
+  renderSafely(view, cx);
+  assert.ok(!elements.has('tasks-create'));
+
+  // Window regaining focus schedules deferred refresh without IO in render.
+  activeWindow = { platform: 'linux', active: true, visible: true, buttons: false };
+  const readsBefore = readCalls.length;
+  renderSafely(view, cx);
+  assert.equal(ioDuringRender, 0);
+  assert.equal(readCalls.length, readsBefore);
+  await flush();
+  assert.ok(readCalls.length > readsBefore);
+  view.close();
+
+  // Migration from prodsovet.panels=2 preserves custom panel list and never re-enables tasks once removed.
+  resetHost();
+  sharedState.set('prodsovet.panels', 2);
+  sharedState.set('workspace.panels', ['files', 'github']);
+  const tabs = new Tabs();
+  tabs.init({}, cx);
+  renderSafely(tabs, cx);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(sharedState.get('workspace.panels'))),
+    ['files', 'github', 'tasks'],
+  );
+  assert.equal(sharedState.get('prodsovet.panels'), 3);
+
+  sharedState.set('workspace.panels', ['files', 'github']);
+  renderSafely(tabs, cx);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(sharedState.get('workspace.panels'))),
+    ['files', 'github'],
+  );
+  assert.ok(!elements.has('panel-tasks'));
 });

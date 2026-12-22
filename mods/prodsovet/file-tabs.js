@@ -339,7 +339,8 @@ export default class Tabs extends View {
       setShared("prodsovet.panels", 3);
     }
     const enabled = listOr(shared("workspace.panels"), ["files", "changes"]).filter((id) => find(root, id));
-    const taskCount = space?.id ? (shared("prodsovet.tasks.counts")?.[space.id] ?? null) : null;
+    const taskCounts = shared("prodsovet.tasks.counts");
+    const taskCount = space?.id && taskCounts && Object.hasOwn(taskCounts, space.id) ? taskCounts[space.id] : null;
     this.syncPanel(unified && space ? { ...space, id: context.key } : space, panel, body, enabled);
     const panelButton = (id, label, glyph, count = null) => {
       const on = panel && !panel.hidden && body?.active === id;
