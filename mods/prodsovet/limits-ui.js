@@ -48,6 +48,9 @@ function heavySessionsFromSnapshot(snapshot) {
   );
 }
 
+export const CODEX_WARN_ICON_SIZE = 9;
+const CODEX_WARN_ICON_GAP = 1;
+
 export function formatCodexHeavyTooltip(heavy, guardInfo = null) {
   return heavy.map((item) => {
     const info = typeof item.session === "string" && guardInfo instanceof Map
@@ -56,6 +59,7 @@ export function formatCodexHeavyTooltip(heavy, guardInfo = null) {
     const project = typeof info?.project === "string" ? info.project.trim() : "";
     const terminal = typeof info?.terminal === "string" && info.terminal.trim() ? info.terminal.trim() : null;
     const sent = info?.sent === true;
+    const reason = info?.reason ?? "";
     const tokText = fmtTokens(item.tokens);
     const lines = [L("Heavy Codex session", "Тяжёлая сессия Codex")];
     lines.push(project ? `${project} · ${item.cwd}` : item.cwd);
@@ -66,6 +70,15 @@ export function formatCodexHeavyTooltip(heavy, guardInfo = null) {
     lines.push([termPart, sincePart, L(`${tokText} input tokens`, `${tokText} входных токенов`)].filter(Boolean).join(" · "));
     if (sent) {
       lines.push(L("Warning sent to the lead.", "Ведущему отправлено предупреждение."));
+    } else if (reason === "already-notified") {
+      lines.push(L("Warning was already sent.", "Предупреждение уже отправлялось."));
+    } else if (reason === "unconfirmed") {
+      lines.push(L("Delivery not confirmed.", "Доставка не подтверждена."));
+    } else if (reason === "no-parent" && terminal) {
+      lines.push(L(
+        "Warning not sent: lead terminal not found.",
+        "Предупреждение не отправлено: ведущий не найден.",
+      ));
     } else if (!terminal) {
       lines.push(L(
         "Warning not sent: terminal could not be determined.",
@@ -383,9 +396,9 @@ export class LimitsView {
           .when(showHeavyIcon, (el) =>
             el.child(
               h_flex().id("limits-codex-heavy-icon")
-                .absolute().top(0).bottom(0).left(codexNameW > 0 ? codexNameW + 2 : 0)
+                .absolute().top(0).bottom(0).left(codexNameW > 0 ? codexNameW + CODEX_WARN_ICON_GAP : 0)
                 .items_center()
-                .text_size(fontSize("limits.meta"))
+                .text_size(CODEX_WARN_ICON_SIZE)
                 .text_color(t.blocked)
                 .tooltip(formatCodexHeavyTooltip(heavy, limitsService.guardInfo))
                 .child("⚠"),

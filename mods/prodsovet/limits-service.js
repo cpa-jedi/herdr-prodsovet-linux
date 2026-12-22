@@ -176,22 +176,23 @@ function toEpochMs(value) {
   return value < 1e11 ? Math.round(value * 1000) : Math.round(value);
 }
 
-export async function findCodexTerminal(
+export async function inspectCodexTerminal(
   sessionCwd,
   terminals,
   { home = null, resolvePath = null, sessionStartedMs = null, getCreatedMs = null } = {},
 ) {
+  const missing = { status: "no-terminal", address: null, parent: null, project: "" };
   if (!Array.isArray(terminals) || !terminals.length || typeof sessionCwd !== "string" || !sessionCwd.trim()) {
-    return null;
+    return missing;
   }
   const startMs = toEpochMs(sessionStartedMs);
-  if (startMs === null) return null;
+  if (startMs === null) return missing;
 
   const cache = new Map();
   const resolver = resolvePath ?? ((p) => resolvePhysicalPath(p, cache));
   const targetExpanded = expandHomePath(sessionCwd, home);
   const targetPhys = await resolver(targetExpanded);
-  if (!targetPhys) return null;
+  if (!targetPhys) return missing;
 
   const byAddr = new Map();
   for (const term of terminals) {
@@ -212,7 +213,7 @@ export async function findCodexTerminal(
     if (!termPhys || termPhys !== targetPhys) continue;
     sameCwd.push(term);
   }
-  if (!sameCwd.length) return null;
+  if (!sameCwd.length) return missing;
 
   const eligible = [];
   for (const term of sameCwd) {
@@ -222,22 +223,34 @@ export async function findCodexTerminal(
     }
     if (createdMs === null) {
       // Cannot prove whether this Codex terminal existed before the session started.
-      return null;
+      return missing;
     }
     if (createdMs - GUARD_CLOCK_SKEW_MS <= startMs && startMs <= createdMs + GUARD_LAUNCH_WINDOW_MS) {
       eligible.push(term);
     }
   }
   // Require an unambiguous match among live Codex terminals started within the launch window.
-  if (eligible.length !== 1) return null;
+  if (eligible.length !== 1) return missing;
 
   const match = eligible[0];
-  const parent = typeof match.parent === "string" ? match.parent.trim() : "";
-  if (!parent || !SAFE_ADDRESS_RE.test(parent) || parent === match.address) return null;
-  const parentTerm = byAddr.get(parent);
-  if (!parentTerm || parentTerm.state !== "live") return null;
   const project = projectNameFromTerminal(match);
-  return project ? { address: match.address, parent, project } : { address: match.address, parent };
+  const parent = typeof match.parent === "string" ? match.parent.trim() : "";
+  if (!parent || !SAFE_ADDRESS_RE.test(parent) || parent === match.address) {
+    return { status: "no-parent", address: match.address, parent: null, project };
+  }
+  const parentTerm = byAddr.get(parent);
+  if (!parentTerm || parentTerm.state !== "live") {
+    return { status: "no-parent", address: match.address, parent: null, project };
+  }
+  return { status: "matched", address: match.address, parent, project };
+}
+
+export async function findCodexTerminal(sessionCwd, terminals, opts = {}) {
+  const res = await inspectCodexTerminal(sessionCwd, terminals, opts);
+  if (res.status !== "matched") return null;
+  return res.project
+    ? { address: res.address, parent: res.parent, project: res.project }
+    : { address: res.address, parent: res.parent };
 }
 
 async function ensureDataDir() {
@@ -417,7 +430,8 @@ export class LimitsService {
         !prevInfo ||
         prevInfo.terminal !== info.terminal ||
         prevInfo.project !== info.project ||
-        prevInfo.sent !== info.sent
+        prevInfo.sent !== info.sent ||
+        prevInfo.reason !== info.reason
       ) {
         this.guardInfo.set(session, info);
         infoChanged = true;
@@ -441,6 +455,7 @@ export class LimitsService {
           : {};
 
       const pending = [];
+      const lookupOnly = [];
       for (const entry of heavy) {
         if (!entry || typeof entry !== "object") continue;
         const session = typeof entry.session === "string" ? entry.session.trim() : "";
@@ -451,10 +466,20 @@ export class LimitsService {
         const level = codexWarnLevel(tokens, warnTokens);
         if (level <= 0) continue;
         const prev = typeof this.guardNotified[session] === "number" ? this.guardNotified[session] : 0;
-        if (level <= prev) continue;
         const startedMs = toEpochMs(startedMap[session]);
+        if (level <= prev) {
+          // After restart, resolve terminal/project once for tooltip without re-sending.
+          if (!this.guardInfo.has(session)) {
+            if (startedMs === null) {
+              setInfo(session, { terminal: null, project: "", sent: null, reason: "already-notified" });
+            } else {
+              lookupOnly.push({ session, cwd, startedMs });
+            }
+          }
+          continue;
+        }
         if (startedMs === null) {
-          setInfo(session, { terminal: null, project: "", sent: false });
+          setInfo(session, { terminal: null, project: "", sent: false, reason: "no-terminal" });
           continue;
         }
         pending.push({ session, cwd, tokens, level, startedMs });
@@ -465,14 +490,22 @@ export class LimitsService {
           infoChanged = true;
         }
       }
-      if (!pending.length) return;
+      if (!pending.length && !lookupOnly.length) return;
 
       const lsRes = await hcRun(["ls", "--json"], GUARD_TIMEOUT_MS);
-      if (lsRes?.code !== 0) return;
+      if (lsRes?.code !== 0) {
+        for (const item of lookupOnly) {
+          setInfo(item.session, { terminal: null, project: "", sent: null, reason: "already-notified" });
+        }
+        return;
+      }
       const terminals = parseHcTerminals(lsRes.stdout);
       if (!terminals.length) {
         for (const item of pending) {
-          setInfo(item.session, { terminal: null, project: "", sent: false });
+          setInfo(item.session, { terminal: null, project: "", sent: false, reason: "no-terminal" });
+        }
+        for (const item of lookupOnly) {
+          setInfo(item.session, { terminal: null, project: "", sent: null, reason: "already-notified" });
         }
         return;
       }
@@ -497,39 +530,63 @@ export class LimitsService {
         return value;
       };
 
-      for (const item of pending) {
-        const match = await findCodexTerminal(item.cwd, terminals, {
+      for (const item of lookupOnly) {
+        const res = await inspectCodexTerminal(item.cwd, terminals, {
           home,
           resolvePath,
           sessionStartedMs: item.startedMs,
           getCreatedMs,
         });
-        if (!match) {
-          setInfo(item.session, { terminal: null, project: "", sent: false });
+        setInfo(item.session, {
+          terminal: res.address,
+          project: res.project || "",
+          sent: null,
+          reason: "already-notified",
+        });
+      }
+
+      for (const item of pending) {
+        const res = await inspectCodexTerminal(item.cwd, terminals, {
+          home,
+          resolvePath,
+          sessionStartedMs: item.startedMs,
+          getCreatedMs,
+        });
+        if (res.status === "no-terminal") {
+          setInfo(item.session, { terminal: null, project: "", sent: false, reason: "no-terminal" });
+          continue;
+        }
+        if (res.status === "no-parent") {
+          setInfo(item.session, { terminal: res.address, project: res.project || "", sent: false, reason: "no-parent" });
           continue;
         }
 
-        const project = match.project || "";
+        const project = res.project || "";
         // Persist threshold BEFORE sending so a timeout (possible delivery) or IO failure never spams.
         const prev = typeof this.guardNotified[item.session] === "number" ? this.guardNotified[item.session] : 0;
         if (item.level <= prev) continue;
         this.guardNotified[item.session] = item.level;
         const saved = await this.writeGuardUpdates({ [item.session]: item.level });
         if (!saved) {
-          setInfo(item.session, { terminal: match.address, project, sent: false });
+          setInfo(item.session, { terminal: res.address, project, sent: false, reason: "send-failed" });
           continue;
         }
 
-        const msg = `⚠ Сторож Codex: сессия ${match.address} (${item.cwd}) набрала ${formatTokensShort(item.tokens)} входных токенов. Каждый следующий шаг в ней дороже прежнего и ест общий лимит Codex. Текущий шаг не прерывай. Когда он закончится, запиши итог и оставшиеся исправления в отчёт или файл задачи. Потом закрой эту сессию и продолжай в новой, дав ей этот файл.`;
+        const msg = `⚠ Сторож Codex: сессия ${res.address} (${item.cwd}) набрала ${formatTokensShort(item.tokens)} входных токенов. Каждый следующий шаг в ней дороже прежнего и ест общий лимит Codex. Текущий шаг не прерывай. Когда он закончится, запиши итог и оставшиеся исправления в отчёт или файл задачи. Потом закрой эту сессию и продолжай в новой, дав ей этот файл.`;
         let sent = false;
+        let reason = "send-failed";
         try {
-          const sendRes = await hcRun(["send", match.parent, msg], GUARD_SEND_TIMEOUT_MS);
-          sent = sendRes?.code === 0;
+          const sendRes = await hcRun(["send", res.parent, msg], GUARD_SEND_TIMEOUT_MS);
+          if (sendRes?.code === 0) {
+            sent = true;
+            reason = "sent";
+          }
         } catch {
           // Timeout or transport error may still deliver (draft wait up to 60s): keep recorded threshold.
-          sent = false;
+          sent = null;
+          reason = "unconfirmed";
         }
-        setInfo(item.session, { terminal: match.address, project, sent });
+        setInfo(item.session, { terminal: res.address, project, sent, reason });
       }
     } catch {
       // Never break the limits poller or UI block when hc is unavailable or fails.

@@ -217,11 +217,11 @@ const cfg = cfgMod.namespace;
 
 const svcMod = await load(path.join(root, 'mods/prodsovet/limits-service.js'));
 await svcMod.evaluate();
-const { limitsService, codexWarnLevel, formatTokensShort, expandHomePath, findCodexTerminal, GUARD_SEND_TIMEOUT_MS } = svcMod.namespace;
+const { limitsService, codexWarnLevel, formatTokensShort, expandHomePath, findCodexTerminal, inspectCodexTerminal, GUARD_SEND_TIMEOUT_MS } = svcMod.namespace;
 
 const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
 await uiMod.evaluate();
-const { resetIn, toResetSec, formatLimitPercent, formatCodexHeavyTooltip } = uiMod.namespace;
+const { resetIn, toResetSec, formatLimitPercent, formatCodexHeavyTooltip, CODEX_WARN_ICON_SIZE } = uiMod.namespace;
 
 const fsMod = await load(path.join(root, 'mods/prodsovet/filesystem.js'));
 await fsMod.evaluate();
@@ -987,19 +987,19 @@ await test('Codex session guard config, zero-layout-shift warning icon, and tool
     assert.equal(findById(cleanTree, 'limits-codex-heavy-0'), null);
     assert.equal(findById(cleanTree, 'limits-codex-heavy-more'), null);
 
-    // Measure name widths (Claude widest, Codex narrower).
-    findById(cleanTree, 'limits-name-claude').events.on_size_change({ width: 46, height: 18 }, dummyCx);
+    // Measure name widths with realistic 4 px Claude/Codex delta (e.g. 43 vs 39 px).
+    findById(cleanTree, 'limits-name-claude').events.on_size_change({ width: 43, height: 18 }, dummyCx);
     findById(cleanTree, 'limits-name-codex').events.on_size_change({ width: 39, height: 18 }, dummyCx);
     const cleanMeasured = view.render(dummyCx);
     const cleanCodexRow = findById(cleanMeasured, 'limits-agent-codex');
     const cleanNameSlotW = cleanCodexRow._children[0].attrs.min_w;
     const cleanHeight = findLayoutNode(layoutTree, 'limits').size.px;
-    assert.equal(cleanNameSlotW, 46);
+    assert.equal(cleanNameSlotW, 43);
 
-    // With codexHeavy: small absolute icon right after "Codex", NO extra rows, identical widths & height.
+    // With codexHeavy: small 9px absolute icon right after "Codex", NO extra rows, identical widths & height.
     limitsService.guardInfo = new Map([
-      ['s1', { terminal: 't20', project: 'CPA jedi', sent: true }],
-      ['s2', { terminal: null, project: '', sent: false }],
+      ['s1', { terminal: 't20', project: 'CPA jedi', sent: true, reason: 'sent' }],
+      ['s2', { terminal: null, project: '', sent: false, reason: 'no-terminal' }],
     ]);
     limitsService.data = heavySnap;
     sharedState.set('prodsovet.limits.v1', heavySnap);
@@ -1020,9 +1020,14 @@ await test('Codex session guard config, zero-layout-shift warning icon, and tool
     const icon = findById(heavyTree, 'limits-codex-heavy-icon');
     assert.ok(icon);
     assert.equal(icon.attrs.absolute, true);
-    assert.equal(icon.attrs.left, 41); // 39 + 2
+    assert.equal(icon.attrs.left, 40); // 39 + 1
     assert.equal(icon.attrs.text_color, host.theme().blocked);
-    assert.ok(icon.attrs.text_size <= 12);
+    assert.equal(icon.attrs.text_size, CODEX_WARN_ICON_SIZE);
+    assert.equal(CODEX_WARN_ICON_SIZE, 9);
+    // With 4px Claude/Codex difference + 6px column gap, bar starts at 43 + 6 = 49px.
+    const estimatedIconRight = icon.attrs.left + icon.attrs.text_size * 0.9;
+    const barStart = cleanNameSlotW + 6;
+    assert.ok(estimatedIconRight <= barStart, `icon right (${estimatedIconRight}) must not overlap bar start (${barStart})`);
     assert.deepEqual(collectText(icon), ['⚠']);
     assert.equal(
       icon.attrs.tooltip,
@@ -1044,6 +1049,11 @@ await test('Codex session guard config, zero-layout-shift warning icon, and tool
       [{ cwd: '~/solo', tokens: 5000000, since: '09:00', session: 's3' }],
       new Map([['s3', { terminal: 't9', project: '', sent: false }]]),
     );
+    // No live lead: keeps terminal and project, states lead not found.
+    const noParentTip = formatCodexHeavyTooltip(
+      [{ cwd: '~/solo', tokens: 5000000, since: '09:00', session: 's4' }],
+      new Map([['s4', { terminal: 't9', project: 'Solo Proj', sent: false, reason: 'no-parent' }]]),
+    );
     assert.equal(
       noProjTip,
       [
@@ -1053,6 +1063,27 @@ await test('Codex session guard config, zero-layout-shift warning icon, and tool
         'Предупреждение не отправлено.',
       ].join('\n'),
     );
+    assert.equal(
+      noParentTip,
+      [
+        'Тяжёлая сессия Codex',
+        'Solo Proj · ~/solo',
+        'терминал t9 · с 09:00 · 5.0M входных токенов',
+        'Предупреждение не отправлено: ведущий не найден.',
+      ].join('\n'),
+    );
+    // Already-notified (after restart) and unconfirmed (timeout) tooltips never lie "not sent".
+    const alreadyTip = formatCodexHeavyTooltip(
+      [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 's5' }],
+      new Map([['s5', { terminal: 't20', project: 'Demo App', sent: null, reason: 'already-notified' }]]),
+    );
+    assert.ok(alreadyTip.includes('Предупреждение уже отправлялось.'));
+    assert.ok(!alreadyTip.includes('не отправлено'));
+    const unconfirmedTip = formatCodexHeavyTooltip(
+      [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 's6' }],
+      new Map([['s6', { terminal: 't20', project: 'Demo App', sent: null, reason: 'unconfirmed' }]]),
+    );
+    assert.ok(unconfirmedTip.includes('Доставка не подтверждена.'));
     // Non-codex rows never get the icon.
     assert.equal(findById(findById(heavyTree, 'limits-agent-claude'), 'limits-codex-heavy-icon'), null);
 
@@ -1233,9 +1264,54 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     assert.equal(sends1.length, 1);
     assert.equal(sends1[0][1], 't10');
     assert.equal(sends1[0][2], '⚠ Сторож Codex: сессия t20 (~/app) набрала 5.2M входных токенов. Каждый следующий шаг в ней дороже прежнего и ест общий лимит Codex. Текущий шаг не прерывай. Когда он закончится, запиши итог и оставшиеся исправления в отчёт или файл задачи. Потом закрой эту сессию и продолжай в новой, дав ей этот файл.');
-    assert.deepEqual(plain(limitsService.guardInfo.get('sess-1')), { terminal: 't20', project: 'Demo App', sent: true });
-    assert.deepEqual(plain(limitsService.guardInfo.get('sess-orphan')), { terminal: null, project: '', sent: false });
+    assert.deepEqual(plain(limitsService.guardInfo.get('sess-1')), { terminal: 't20', project: 'Demo App', sent: true, reason: 'sent' });
+    assert.deepEqual(plain(limitsService.guardInfo.get('sess-orphan')), { terminal: 't21', project: '', sent: false, reason: 'no-parent' });
     assert.deepEqual(plain(JSON.parse(files.get(guardPath))), { version: 1, notified: { 'sess-1': 5000000 } });
+
+    // O2 (HPS-V54b): inspectCodexTerminal distinguishes no-parent vs no-terminal while keeping project.
+    const noParentRes = await inspectCodexTerminal('~/app', [
+      { address: 't20', agent: 'codex', cwd: '/home/tester/app', state: 'live', where: 'Demo App / Codex' },
+    ], { home: '/home/tester', resolvePath: async (p) => p, sessionStartedMs: t1000 + 2000, getCreatedMs: async () => t1000 });
+    assert.deepEqual(plain(noParentRes), { status: 'no-parent', address: 't20', parent: null, project: 'Demo App' });
+    const orphanTip = formatCodexHeavyTooltip(
+      [{ cwd: '~/orphan', tokens: 9000000, since: '10:05', session: 'sess-orphan' }],
+      limitsService.guardInfo,
+    );
+    assert.ok(orphanTip.includes('терминал t21'));
+    assert.ok(orphanTip.includes('Предупреждение не отправлено: ведущий не найден.'));
+
+    // O1 (HPS-V54b): restart clears in-memory guardInfo & guardNotified -> looks up terminal/project once,
+    // does NOT re-send, and tooltip says warning was already sent (never falsely "not sent").
+    hcCalls.length = 0;
+    limitsService.guardInfo = new Map();
+    limitsService.guardNotified = {};
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-1' }],
+      codexHeavyStartedMs: { 'sess-1': t1000 + 2000 },
+    });
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 0);
+    assert.deepEqual(plain(limitsService.guardInfo.get('sess-1')), {
+      terminal: 't20',
+      project: 'Demo App',
+      sent: null,
+      reason: 'already-notified',
+    });
+    const afterRestartTip = formatCodexHeavyTooltip(
+      [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-1' }],
+      limitsService.guardInfo,
+    );
+    assert.ok(afterRestartTip.includes('Demo App · ~/app'));
+    assert.ok(afterRestartTip.includes('терминал t20'));
+    assert.ok(afterRestartTip.includes('Предупреждение уже отправлялось.'));
+    assert.ok(!afterRestartTip.includes('не отправлено'));
+
+    // Second tick after restart needs zero hc calls (guardInfo already populated).
+    hcCalls.length = 0;
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-1' }],
+      codexHeavyStartedMs: { 'sess-1': t1000 + 2000 },
+    });
+    assert.equal(hcCalls.length, 0);
 
     // Growth to 8.9M (still < 10M): must NOT re-notify and must NOT call hc ls.
     hcCalls.length = 0;
@@ -1284,6 +1360,7 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     }
     assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 1);
     assert.equal(JSON.parse(files.get(guardPath)).notified['sess-timeout'], 5000000);
+    assert.equal(limitsService.guardInfo.get('sess-timeout')?.reason, 'unconfirmed');
     sendThrow = null;
 
     // O1: send returning non-zero with LIVE parent in list keeps recorded threshold -> 1 send across 3 calls.
