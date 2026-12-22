@@ -540,7 +540,7 @@ function renderAllViews(themeName, profileName) {
   ];
   openProj.loading = false;
   openProj.error = 'Sample error';
-  openProj.roleDraft.set('claude', { role: 'orchestrator', asDefault: true });
+  openProj.roleDraft.set('claude', { roles: ['orchestrator'], none: false, models: {}, asDefault: true });
   openProj.render(cx);
 
   // 6. GitHub, Issues, Changes

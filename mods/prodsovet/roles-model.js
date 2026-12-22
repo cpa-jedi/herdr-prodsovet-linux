@@ -3,10 +3,12 @@
 // operation-queued CAS conflict replay, and roles-rules.md generation.
 // No `herdr` import: roles.js wires IO/UI and tests drive these functions directly.
 
-export const VERSION = 1;
+export const VERSION = 2;
 export const MAX_BYTES = 900 * 1024;
 export const ROLES = ["orchestrator", "helper", "reviewer"];
 export const PROJECT_STATES = [undefined, "orchestrator", "helper", "reviewer", null];
+export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._:/()+-]{0,99}$/;
+export const EFFORT_PATTERN = /^[a-z]{1,12}$/;
 
 const utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 export function byteLength(s) {
@@ -27,6 +29,8 @@ export function byteLength(s) {
 
 const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
 const isStr = v => typeof v === "string";
+export const isValidModel = v => isStr(v) && MODEL_PATTERN.test(v);
+export const isValidEffort = v => isStr(v) && EFFORT_PATTERN.test(v);
 
 // Windows path rules match mods/prodsovet/filesystem.js and project-model.js.
 const WINDOWS_PATH = /^(?:[A-Za-z]:(?:[\\/]|$)|[\\/]{2}[^\\/]+[\\/][^\\/]+)/;
@@ -128,6 +132,76 @@ export function emptyRoles() {
   return { version: VERSION, defaults: {}, projects: {} };
 }
 
+// One normalization path shared by parse, serialize, resolve and applyOperations.
+// Returns the canonical string/object/null/undefined value or an error code.
+function normalizeEntry(value, { allowNull = true } = {}) {
+  if (value === null) return allowNull ? { ok: true, value: null } : { ok: false, error: "invalid-role" };
+  if (isStr(value)) return ROLES.includes(value) ? { ok: true, value } : { ok: false, error: "invalid-role" };
+  if (!isObj(value) || !Array.isArray(value.roles)) return { ok: false, error: "invalid-role" };
+  const present = new Set();
+  for (const role of value.roles) {
+    if (!ROLES.includes(role)) return { ok: false, error: "invalid-role" };
+    present.add(role);
+  }
+  const roles = ROLES.filter(role => present.has(role));
+  if (roles.length === 0) return { ok: true, value: undefined };
+  if (value.models !== undefined && value.models !== null && !isObj(value.models)) return { ok: false, error: "invalid-role" };
+  const rawModels = isObj(value.models) ? value.models : {};
+  const models = {};
+  for (const role of roles) {
+    if (!Object.hasOwn(rawModels, role)) continue;
+    const raw = rawModels[role];
+    if (!isObj(raw)) return { ok: false, error: "invalid-model" };
+    const clean = {};
+    for (const field of ["model", "effort"]) {
+      const v = raw[field];
+      if (v === undefined || v === null || v === "") continue;
+      if (field === "model") {
+        if (!isValidModel(v)) return { ok: false, error: "invalid-model" };
+      } else if (!isValidEffort(v)) {
+        return { ok: false, error: "invalid-effort" };
+      }
+      clean[field] = v;
+    }
+    if (Object.keys(clean).length > 0) models[role] = clean;
+  }
+  if (roles.length === 1 && Object.keys(models).length === 0) return { ok: true, value: roles[0] };
+  return { ok: true, value: Object.keys(models).length > 0 ? { roles, models } : { roles } };
+}
+
+export function entryRoles(value) {
+  if (isStr(value)) return ROLES.includes(value) ? [value] : [];
+  if (!isObj(value) || !Array.isArray(value.roles)) return [];
+  const present = new Set(value.roles.filter(role => ROLES.includes(role)));
+  return ROLES.filter(role => present.has(role));
+}
+
+export function entryModels(value) {
+  if (!isObj(value) || !isObj(value.models)) return {};
+  const out = {};
+  for (const role of entryRoles(value)) {
+    const raw = value.models[role];
+    if (!isObj(raw)) continue;
+    const clean = {};
+    if (isValidModel(raw.model)) clean.model = raw.model;
+    if (isValidEffort(raw.effort)) clean.effort = raw.effort;
+    if (Object.keys(clean).length > 0) out[role] = clean;
+  }
+  return out;
+}
+
+export function primaryRole(roles) {
+  const list = Array.isArray(roles) ? roles : entryRoles(roles);
+  for (const role of ROLES) if (list.includes(role)) return role;
+  return null;
+}
+
+export function makeEntry(roles, models) {
+  const norm = normalizeEntry({ roles: Array.isArray(roles) ? roles : [], models: models ?? {} }, { allowNull: false });
+  if (!norm.ok) throw new Error(`Invalid role entry: ${norm.error}`);
+  return norm.value;
+}
+
 export function parseRoles(text) {
   if (text === null) return { status: "empty", data: emptyRoles() };
   if (!isStr(text) || !text.trim()) return { status: "corrupt", error: "invalid-json" };
@@ -143,10 +217,12 @@ export function parseRoles(text) {
     const seenDefaults = new Set();
     for (const [k, v] of Object.entries(raw.defaults)) {
       const type = normalizeAgentType(k);
-      if (!type || !ROLES.includes(v)) return { status: "corrupt", error: "invalid-role" };
+      if (!type) return { status: "corrupt", error: "invalid-role" };
       if (seenDefaults.has(type)) return { status: "corrupt", error: "duplicate-agent-key" };
+      const norm = normalizeEntry(v, { allowNull: false });
+      if (!norm.ok) return { status: "corrupt", error: norm.error };
       seenDefaults.add(type);
-      out.defaults[type] = v;
+      if (norm.value !== undefined) out.defaults[type] = norm.value;
     }
   }
   if (raw.projects !== undefined) {
@@ -162,10 +238,12 @@ export function parseRoles(text) {
       const seenAgents = new Set();
       for (const [k, v] of Object.entries(entry)) {
         const type = normalizeAgentType(k);
-        if (!type || (v !== null && !ROLES.includes(v))) return { status: "corrupt", error: "invalid-role" };
+        if (!type) return { status: "corrupt", error: "invalid-role" };
         if (seenAgents.has(type)) return { status: "corrupt", error: "duplicate-agent-key" };
+        const norm = normalizeEntry(v, { allowNull: true });
+        if (!norm.ok) return { status: "corrupt", error: norm.error };
         seenAgents.add(type);
-        clean[type] = v;
+        if (norm.value !== undefined) clean[type] = norm.value;
       }
       if (Object.keys(clean).length > 0) out.projects[pk] = clean;
     }
@@ -176,8 +254,8 @@ export function parseRoles(text) {
 export function serializeRoles(data) {
   const defaults = {};
   for (const k of Object.keys(data?.defaults ?? {}).sort()) {
-    const v = data.defaults[k];
-    if (ROLES.includes(v)) defaults[k] = v;
+    const norm = normalizeEntry(data.defaults[k], { allowNull: false });
+    if (norm.ok && norm.value !== undefined) defaults[k] = norm.value;
   }
   const projects = {};
   for (const pk of Object.keys(data?.projects ?? {}).sort()) {
@@ -185,41 +263,60 @@ export function serializeRoles(data) {
     if (!isObj(entry)) continue;
     const clean = {};
     for (const k of Object.keys(entry).sort()) {
-      const v = entry[k];
-      if (v === null || ROLES.includes(v)) clean[k] = v;
+      const norm = normalizeEntry(entry[k], { allowNull: true });
+      if (norm.ok && norm.value !== undefined) clean[k] = norm.value;
     }
     if (Object.keys(clean).length > 0) projects[pk] = clean;
   }
   return JSON.stringify({ version: VERSION, defaults, projects }, null, 2) + "\n";
 }
 
-// Resolve effective role for `(agentType, projKey)`.
-// Project key has 3 states: absent (undefined -> inherit default), role, or explicit null (no role).
+// Resolve effective roles and models for `(agentType, projKey)`.
+// Project key has 3 states: absent (undefined -> inherit default), role entry, or explicit null (no role).
 export function resolveRole(data, agentType, projKey = null) {
   const type = normalizeAgentType(agentType);
-  if (!type) return { type: null, role: null, source: "none", projectState: undefined, defaultRole: null };
+  if (!type) return { type: null, role: null, roles: [], models: {}, source: "none", projectState: undefined, defaultRole: null };
   const defaults = isObj(data?.defaults) ? data.defaults : null;
-  const def = defaults && Object.hasOwn(defaults, type) ? defaults[type] : undefined;
-  const defaultRole = ROLES.includes(def) ? def : null;
+  const rawDef = defaults && Object.hasOwn(defaults, type) ? defaults[type] : undefined;
+  const defNorm = rawDef === undefined ? null : normalizeEntry(rawDef, { allowNull: false });
+  const defVal = defNorm?.ok ? defNorm.value : undefined;
+  const defaultRoles = entryRoles(defVal);
+  const defaultRole = primaryRole(defaultRoles);
   const pk = projKey ? normalizePath(projKey) : null;
   const projects = isObj(data?.projects) ? data.projects : null;
   const proj = pk && projects && Object.hasOwn(projects, pk) ? projects[pk] : null;
   if (isObj(proj) && Object.hasOwn(proj, type)) {
     const val = proj[type];
-    if (val === null) return { type, role: null, source: "project", projectState: null, defaultRole };
-    if (ROLES.includes(val)) return { type, role: val, source: "project", projectState: val, defaultRole };
+    if (val === null) return { type, role: null, roles: [], models: {}, source: "project", projectState: null, defaultRole };
+    const norm = normalizeEntry(val, { allowNull: true });
+    if (norm.ok && norm.value !== undefined && norm.value !== null) {
+      const roles = entryRoles(norm.value);
+      if (roles.length > 0) {
+        return { type, role: primaryRole(roles), roles, models: entryModels(norm.value), source: "project", projectState: norm.value, defaultRole };
+      }
+    }
   }
-  if (defaultRole) return { type, role: defaultRole, source: "default", projectState: undefined, defaultRole };
-  return { type, role: null, source: "none", projectState: undefined, defaultRole: null };
+  if (defaultRole) return { type, role: defaultRole, roles: defaultRoles, models: entryModels(defVal), source: "default", projectState: undefined, defaultRole };
+  return { type, role: null, roles: [], models: {}, source: "none", projectState: undefined, defaultRole: null };
 }
 
 // Cycle on card click: inherit default (undefined) -> orchestrator -> helper -> reviewer -> none (null) -> inherit default.
+// Multi-role project entries are not cycled ("multi"); single-role entries carry their model to the new role.
 export function nextProjectState(currentState) {
   if (currentState === undefined) return "orchestrator";
-  if (currentState === "orchestrator") return "helper";
-  if (currentState === "helper") return "reviewer";
-  if (currentState === "reviewer") return null;
-  return undefined;
+  if (currentState === null) return undefined;
+  const roles = entryRoles(currentState);
+  if (roles.length > 1) return "multi";
+  const role = roles[0] ?? (ROLES.includes(currentState) ? currentState : null);
+  if (!role) return undefined;
+  const nextRole = role === "orchestrator" ? "helper" : role === "helper" ? "reviewer" : null;
+  if (nextRole === null) return null;
+  if (isObj(currentState)) {
+    const models = entryModels(currentState);
+    const carried = models[role] ? { [nextRole]: models[role] } : {};
+    return makeEntry([nextRole], carried);
+  }
+  return nextRole;
 }
 
 function opKey(op) {
@@ -241,13 +338,15 @@ export function coalesceOperations(ops) {
 export function applyOperations(baseData, ops) {
   const out = emptyRoles();
   for (const [k, v] of Object.entries(baseData?.defaults ?? {})) {
-    if (ROLES.includes(v)) out.defaults[k] = v;
+    const norm = normalizeEntry(v, { allowNull: false });
+    if (norm.ok && norm.value !== undefined) out.defaults[k] = norm.value;
   }
   for (const [pk, entry] of Object.entries(baseData?.projects ?? {})) {
     if (!isObj(entry)) continue;
     const clean = {};
     for (const [k, v] of Object.entries(entry)) {
-      if (v === null || ROLES.includes(v)) clean[k] = v;
+      const norm = normalizeEntry(v, { allowNull: true });
+      if (norm.ok && norm.value !== undefined) clean[k] = norm.value;
     }
     if (Object.keys(clean).length > 0) out.projects[pk] = clean;
   }
@@ -255,9 +354,14 @@ export function applyOperations(baseData, ops) {
     const type = normalizeAgentType(op.agentType);
     if (!type) throw new Error("Invalid agent type in role operation");
     if (op.scope === "default") {
-      if (ROLES.includes(op.value)) out.defaults[type] = op.value;
-      else if (op.value === undefined || op.value === null) delete out.defaults[type];
-      else throw new Error(`Invalid role value: ${op.value}`);
+      if (op.value === undefined || op.value === null) {
+        delete out.defaults[type];
+      } else {
+        const norm = normalizeEntry(op.value, { allowNull: false });
+        if (!norm.ok) throw new Error(`Invalid role value (${norm.error})`);
+        if (norm.value === undefined) delete out.defaults[type];
+        else out.defaults[type] = norm.value;
+      }
     } else if (op.scope === "project") {
       const pk = normalizePath(op.projectKey);
       if (!pk) throw new Error("Invalid project key in role operation");
@@ -266,11 +370,18 @@ export function applyOperations(baseData, ops) {
           delete out.projects[pk][type];
           if (Object.keys(out.projects[pk]).length === 0) delete out.projects[pk];
         }
-      } else if (op.value === null || ROLES.includes(op.value)) {
-        out.projects[pk] ??= {};
-        out.projects[pk][type] = op.value;
       } else {
-        throw new Error(`Invalid role value: ${op.value}`);
+        const norm = normalizeEntry(op.value, { allowNull: true });
+        if (!norm.ok) throw new Error(`Invalid role value (${norm.error})`);
+        if (norm.value === undefined) {
+          if (out.projects[pk]) {
+            delete out.projects[pk][type];
+            if (Object.keys(out.projects[pk]).length === 0) delete out.projects[pk];
+          }
+        } else {
+          out.projects[pk] ??= {};
+          out.projects[pk][type] = norm.value;
+        }
       }
     } else {
       throw new Error(`Unknown operation scope: ${op.scope}`);
@@ -322,11 +433,26 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
     "   - если ключ проекта определён, проверь `projects[projectRoot][agentType]`: значение `\"orchestrator\"`, `\"helper\"` или `\"reviewer\"` задаёт роль; значение `null` явно отключает роль в этом проекте (поиск останавливается, `defaults` не применяются);",
     "   - если ключа в `projects[projectRoot]` нет (или это `HOME` / ключ неизвестен), проверь `defaults[agentType]`;",
     "   - если записи нет нигде — роль не назначена (работай как обычно без ограничений роли).",
+    "7. **Формат значения агента** (`projects[projectRoot][agentType]` и `defaults[agentType]`): строка роли (`\"orchestrator\"`, `\"helper\"`, `\"reviewer\"`), `null` (только в `projects` — явно без роли) или объект `{ \"roles\": [...], \"models\": { \"<роль>\": { \"model\": \"...\", \"effort\": \"...\" } } }`. Пример: в проекте Claude — оркестратор на Opus и помощник-кодер на Sonnet 5.6, Pi — помощник на DeepSeek: `\"claude\": { \"roles\": [\"orchestrator\", \"helper\"], \"models\": { \"orchestrator\": { \"model\": \"claude-opus-5-6\", \"effort\": \"high\" }, \"helper\": { \"model\": \"claude-sonnet-5-6\", \"effort\": \"medium\" } } }` и `\"pi\": { \"roles\": [\"helper\"], \"models\": { \"helper\": { \"model\": \"deepseek/deepseek-v4.1-flash-1214\" } } }`.",
+    "8. **Если ролей несколько**:",
+    "   - сессия, которую открыл пользователь (задача пришла не от ведущего), берёт `orchestrator`, если он есть в списке, иначе первую по порядку `orchestrator, helper, reviewer`;",
+    "   - сессия, запущенная ведущим с задачей (`<hc from=...>` или файл задачи в handoff), берёт роль, названную в файле задачи; она должна быть в списке, иначе `BLOCKED`. Если в задаче роль не названа — `helper`, если он есть в списке, иначе `reviewer`.",
     "",
     "## Правила ролей",
     "",
     "### Оркестратор (`orchestrator`)",
     "- Обсуждает задачу с пользователем, составляет план и файлы задач, раздаёт задачи помощникам и ревьюерам через `hc` (см. `hc --skill`) и принимает результаты (читает отчёт, вердикт и `git diff`).",
+    "- В каждом файле задачи пиши роль исполнителя (`helper` или `reviewer`). Запуская помощника или ревьюера, бери модель и уровень из `models[<роль>]` этого агента и передавай флагами (параметры `hc run` — до команды агента):",
+    "",
+    "| Агент | Флаги |",
+    "| --- | --- |",
+    "| `claude` | `--model M --effort E` |",
+    "| `codex` | `-m M -c model_reasoning_effort=\"E\"` |",
+    "| `agy` | `--model M --effort E` |",
+    "| `pi` | `--model M --thinking E` |",
+    "| `hermes` | `-m M` (уровень не передаётся) |",
+    "",
+    "- Если модели нет — запускай без флагов (модель агента по умолчанию).",
     "- **Не правит файлы проекта сам**, не запускает проверки/тесты, не делает уборку и не сливает ветки — это делают помощники и ревьюеры.",
     "- **Одобряет рутинные запросы разрешений у помощников и ревьюеров сам**, если действие остаётся внутри проекта, его worktree, папки handoff или временной папки и является одним из следующих: чтение файлов (кроме секретов), запись или удаление файлов в этих папках, запуск тестов/линтеров/сборок/локальных dev-серверов, команды `git` без `push`, команды `hc`, read-only веб-запросы.",
     "- **Спрашивает пользователя**, если требуется: `sudo`, системные пакеты или службы, любые действия в `/etc`, `/usr`, `/boot`, `/opt`; удаление или перезапись вне указанных папок; остановка или перенастройка программ, которые команда не запускала; чтение или отправка секретов (`.env`, `auth.json`, токены, ключи); `git push`, слияние в основную ветку, публикация, запись во внешние сервисы или платные API; глобальная установка пакетов. При любых сомнениях — спрашивает пользователя.",

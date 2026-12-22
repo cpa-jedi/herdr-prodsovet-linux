@@ -220,7 +220,7 @@ try {
     assert.equal(M.parseRoles('{').status, 'corrupt');
     assert.equal(M.parseRoles('[]').status, 'corrupt');
     assert.equal(M.parseRoles(JSON.stringify({ defaults: {} })).status, 'corrupt');
-    assert.equal(M.parseRoles(JSON.stringify({ version: 2, defaults: {} })).status, 'newer');
+    assert.equal(M.parseRoles(JSON.stringify({ version: 3, defaults: {} })).status, 'newer');
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, defaults: { claude: 'boss' } })).status, 'corrupt');
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, defaults: { claude: null } })).status, 'corrupt');
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, projects: { '/x': 'bad' } })).status, 'corrupt');
@@ -250,21 +250,177 @@ try {
 
     // Default fallback
     assert.deepEqual(M.resolveRole(parsed.data, 'pi', '/work/other'), {
-      type: 'pi', role: 'helper', source: 'default', projectState: undefined, defaultRole: 'helper',
+      type: 'pi', role: 'helper', roles: ['helper'], models: {}, source: 'default', projectState: undefined, defaultRole: 'helper',
     });
     assert.equal(M.resolveRole(parsed.data, 'pi-coding-agent', '/work/other').role, 'helper');
     // Project override
     assert.deepEqual(M.resolveRole(parsed.data, { program: { key: 'pi' } }, '/work/coder'), {
-      type: 'pi', role: 'orchestrator', source: 'project', projectState: 'orchestrator', defaultRole: 'helper',
+      type: 'pi', role: 'orchestrator', roles: ['orchestrator'], models: {}, source: 'project', projectState: 'orchestrator', defaultRole: 'helper',
     });
     // Explicit null disables role despite default
     assert.deepEqual(M.resolveRole(parsed.data, { program: { key: 'pi-coding-agent' } }, '/work/muted'), {
-      type: 'pi', role: null, source: 'project', projectState: null, defaultRole: 'helper',
+      type: 'pi', role: null, roles: [], models: {}, source: 'project', projectState: null, defaultRole: 'helper',
     });
     // Serialization normalizes to canonical `pi` key
     const roundTrip = M.parseRoles(M.serializeRoles(parsed.data));
     assert.equal(roundTrip.status, 'ok');
     assert.deepEqual(roundTrip.data, parsed.data);
+  });
+
+  await test('roles.json v1 reads without loss and serializes as v2; v2 single-role objects write as strings', () => {
+    const v1 = JSON.stringify({
+      version: 1,
+      defaults: { claude: 'orchestrator', pi: 'helper' },
+      projects: { '/work/old': { claude: 'helper', codex: null } },
+    });
+    const parsed = M.parseRoles(v1);
+    assert.equal(parsed.status, 'ok');
+    assert.equal(parsed.data.version, 2);
+    const out = JSON.parse(M.serializeRoles(parsed.data));
+    assert.equal(out.version, 2);
+    assert.deepEqual(out.defaults, { claude: 'orchestrator', pi: 'helper' });
+    assert.deepEqual(out.projects, { '/work/old': { claude: 'helper', codex: null } });
+
+    const withObj = M.applyOperations(M.emptyRoles(), [
+      { scope: 'project', projectKey: '/work/p', agentType: 'claude', value: { roles: ['helper'], models: {} } },
+      { scope: 'project', projectKey: '/work/p', agentType: 'pi', value: { roles: ['helper'], models: { helper: { model: 'deepseek/deepseek-v4.1-flash-1214' } } } },
+    ]);
+    assert.equal(withObj.projects['/work/p'].claude, 'helper');
+    assert.deepEqual(withObj.projects['/work/p'].pi, {
+      roles: ['helper'], models: { helper: { model: 'deepseek/deepseek-v4.1-flash-1214' } },
+    });
+    const round = JSON.parse(M.serializeRoles(withObj));
+    assert.equal(round.version, 2);
+    assert.equal(round.projects['/work/p'].claude, 'helper');
+    assert.deepEqual(round.projects['/work/p'].pi, withObj.projects['/work/p'].pi);
+    assert.deepEqual(M.parseRoles(JSON.stringify(round)).data, withObj);
+
+    // Raw single-role objects normalize to strings on parse and serialize
+    const raw = { version: 1, defaults: {}, projects: { '/work/p': { claude: { roles: ['helper'], models: {} } } } };
+    assert.equal(M.parseRoles(JSON.stringify(raw)).data.projects['/work/p'].claude, 'helper');
+    assert.equal(JSON.parse(M.serializeRoles(raw)).projects['/work/p'].claude, 'helper');
+  });
+
+  await test('entry helpers normalize roles/models and empty role lists delete entries', () => {
+    assert.equal(M.makeEntry(['helper'], {}), 'helper');
+    assert.equal(M.makeEntry(['helper'], { helper: {} }), 'helper');
+    assert.deepEqual(M.makeEntry(['reviewer', 'orchestrator', 'helper', 'orchestrator'], {
+      orchestrator: { model: 'claude-opus-5-6', effort: 'high' },
+      helper: { model: 'claude-sonnet-5-6', effort: '' },
+      reviewer: {},
+      agy: { model: 'x' },
+    }), {
+      roles: ['orchestrator', 'helper', 'reviewer'],
+      models: {
+        orchestrator: { model: 'claude-opus-5-6', effort: 'high' },
+        helper: { model: 'claude-sonnet-5-6' },
+      },
+    });
+    assert.equal(M.makeEntry([], {}), undefined);
+    assert.deepEqual(M.entryRoles('helper'), ['helper']);
+    assert.deepEqual(M.entryRoles({ roles: ['reviewer', 'orchestrator'] }), ['orchestrator', 'reviewer']);
+    assert.deepEqual(M.entryRoles(null), []);
+    assert.deepEqual(M.entryModels({
+      roles: ['helper'],
+      models: { helper: { model: 'm1', effort: 'low' }, reviewer: { model: 'm2' } },
+    }), { helper: { model: 'm1', effort: 'low' } });
+    assert.deepEqual(M.entryModels('helper'), {});
+    assert.equal(M.primaryRole(['helper', 'reviewer']), 'helper');
+    assert.equal(M.primaryRole(['reviewer', 'helper', 'orchestrator']), 'orchestrator');
+    assert.equal(M.primaryRole([]), null);
+
+    // Empty roles list deletes the entry (like undefined); explicit null stays null
+    const data = M.applyOperations(M.emptyRoles(), [
+      { scope: 'project', projectKey: '/work/p', agentType: 'claude', value: 'helper' },
+      { scope: 'project', projectKey: '/work/p', agentType: 'claude', value: { roles: [], models: {} } },
+      { scope: 'default', agentType: 'pi', value: { roles: [], models: {} } },
+    ]);
+    assert.equal(data.projects['/work/p'], undefined);
+    assert.deepEqual(data.defaults, {});
+    const parsedEmpty = M.parseRoles(JSON.stringify({
+      version: 2,
+      defaults: { pi: { roles: [] } },
+      projects: { '/work/p': { claude: { roles: [] }, codex: null } },
+    }));
+    assert.equal(parsedEmpty.status, 'ok');
+    assert.deepEqual(parsedEmpty.data.defaults, {});
+    assert.deepEqual(parsedEmpty.data.projects['/work/p'], { codex: null });
+  });
+
+  await test('invalid model, effort and role shapes are corrupt with specific errors', () => {
+    const parse = value => M.parseRoles(JSON.stringify({
+      version: 2, defaults: {}, projects: { '/work/p': { claude: value } },
+    }));
+    for (const model of [' bad', 'model;rm', 'a'.repeat(101), 'bad\nmodel', 123]) {
+      const res = parse({ roles: ['helper'], models: { helper: { model } } });
+      assert.equal(res.status, 'corrupt');
+      assert.equal(res.error, 'invalid-model');
+    }
+    for (const effort of ['HIGH', 'high ', 'verylongeffort', '1', 7]) {
+      const res = parse({ roles: ['helper'], models: { helper: { effort } } });
+      assert.equal(res.status, 'corrupt');
+      assert.equal(res.error, 'invalid-effort');
+    }
+    for (const bad of [{}, { roles: 'helper' }, { roles: ['boss'] }, { roles: ['helper'], models: 'x' }, 'boss', 42, []]) {
+      const res = parse(bad);
+      assert.equal(res.status, 'corrupt');
+      assert.equal(res.error, 'invalid-role');
+    }
+    const badModelEntry = parse({ roles: ['helper'], models: { helper: 'x' } });
+    assert.equal(badModelEntry.status, 'corrupt');
+    assert.equal(badModelEntry.error, 'invalid-model');
+    assert.equal(M.parseRoles(JSON.stringify({ version: 2, defaults: { claude: null }, projects: {} })).error, 'invalid-role');
+    assert.throws(() => M.applyOperations(M.emptyRoles(), [{
+      scope: 'project', projectKey: '/work/p', agentType: 'claude', value: { roles: ['helper'], models: { helper: { model: 'bad model!' } } },
+    }]), /invalid-model/);
+    assert.throws(() => M.makeEntry(['helper'], { helper: { effort: 'HIGH' } }), /invalid-effort/);
+  });
+
+  await test('resolveRole returns roles, models, and the primary role for multi-role entries', () => {
+    const parsed = M.parseRoles(JSON.stringify({
+      version: 2,
+      defaults: { pi: { roles: ['helper'], models: { helper: { model: 'deepseek/deepseek-v4.1-flash-1214' } } } },
+      projects: {
+        '/work/multi': {
+          claude: {
+            roles: ['helper', 'orchestrator', 'helper'],
+            models: {
+              orchestrator: { model: 'claude-opus-5-6', effort: 'high' },
+              helper: { model: 'claude-sonnet-5-6' },
+            },
+          },
+        },
+      },
+    }));
+    assert.equal(parsed.status, 'ok');
+    const multi = M.resolveRole(parsed.data, 'claude', '/work/multi');
+    assert.equal(multi.role, 'orchestrator');
+    assert.deepEqual(multi.roles, ['orchestrator', 'helper']);
+    assert.deepEqual(multi.models, {
+      orchestrator: { model: 'claude-opus-5-6', effort: 'high' },
+      helper: { model: 'claude-sonnet-5-6' },
+    });
+    assert.equal(multi.source, 'project');
+    const def = M.resolveRole(parsed.data, 'pi', '/work/other');
+    assert.equal(def.role, 'helper');
+    assert.deepEqual(def.roles, ['helper']);
+    assert.deepEqual(def.models, { helper: { model: 'deepseek/deepseek-v4.1-flash-1214' } });
+    assert.equal(def.source, 'default');
+  });
+
+  await test('nextProjectState skips multi-role entries and carries models across single-role cycling', () => {
+    assert.equal(M.nextProjectState({ roles: ['orchestrator', 'helper'] }), 'multi');
+    assert.equal(M.nextProjectState({ roles: ['orchestrator', 'helper'], models: { helper: { model: 'm' } } }), 'multi');
+    assert.deepEqual(
+      M.nextProjectState({ roles: ['helper'], models: { helper: { model: 'claude-sonnet-5-6', effort: 'medium' } } }),
+      { roles: ['reviewer'], models: { reviewer: { model: 'claude-sonnet-5-6', effort: 'medium' } } }
+    );
+    assert.equal(M.nextProjectState({ roles: ['reviewer'], models: { reviewer: { model: 'm' } } }), null);
+    assert.equal(M.nextProjectState('orchestrator'), 'helper');
+    assert.equal(M.nextProjectState('helper'), 'reviewer');
+    assert.equal(M.nextProjectState('reviewer'), null);
+    assert.equal(M.nextProjectState(null), undefined);
+    assert.equal(M.nextProjectState(undefined), 'orchestrator');
   });
 
   await test('roles-rules.md includes reviewer role, delegated approvals, cleanup section, and drops old approval ban', () => {
@@ -337,7 +493,25 @@ try {
     assert.ok(md.includes('Пишет вердикт каждого раунда в отдельный файл'));
     assert.ok(md.includes('со 2-го раунда проверяет только обязательные исправления прошлого раунда и не ищет новое'));
     assert.ok(md.includes('отдельным списком «вне раунда», они не влияют на вердикт'));
-    const roleRulesOnly = md.slice(md.indexOf('## Правила ролей'), md.indexOf('## Уборка после задачи'));
+    // Multi-role format, session selection, and launch flags (HPS-A55).
+    assert.ok(md.includes('**Формат значения агента**'));
+    assert.ok(md.includes('claude-opus-5-6'));
+    assert.ok(md.includes('claude-sonnet-5-6'));
+    assert.ok(md.includes('deepseek/deepseek-v4.1-flash-1214'));
+    assert.ok(md.includes('**Если ролей несколько**'));
+    assert.ok(md.includes('сессия, которую открыл пользователь (задача пришла не от ведущего), берёт `orchestrator`'));
+    assert.ok(md.includes('сессия, запущенная ведущим с задачей (`<hc from=...>` или файл задачи в handoff), берёт роль, названную в файле задачи'));
+    assert.ok(md.includes('она должна быть в списке, иначе `BLOCKED`'));
+    assert.ok(md.includes('Если в задаче роль не названа — `helper`, если он есть в списке, иначе `reviewer`'));
+    assert.ok(md.includes('В каждом файле задачи пиши роль исполнителя (`helper` или `reviewer`)'));
+    assert.ok(md.includes('Запуская помощника или ревьюера, бери модель и уровень из `models[<роль>]` этого агента и передавай флагами (параметры `hc run` — до команды агента):'));
+    assert.ok(md.includes('| `claude` | `--model M --effort E` |'));
+    assert.ok(md.includes('| `codex` | `-m M -c model_reasoning_effort="E"` |'));
+    assert.ok(md.includes('| `agy` | `--model M --effort E` |'));
+    assert.ok(md.includes('| `pi` | `--model M --thinking E` |'));
+    assert.ok(md.includes('| `hermes` | `-m M` (уровень не передаётся) |'));
+    assert.ok(md.includes('Если модели нет — запускай без флагов (модель агента по умолчанию).'));
+    const roleRulesOnly = md.slice(md.indexOf('## Правила ролей'), md.indexOf('## Уборка после задачи')).replace(/^\|.*$/gm, '');
     assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini)`, 'i').test(roleRulesOnly.replace(/сторож Codex/g, 'сторож')));
     const rulesPart = md.slice(md.indexOf('## Правила ролей'));
     assert.ok(!rulesPart.includes('/home/'));
@@ -584,7 +758,7 @@ try {
 
     const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
     assert.deepEqual(finalDisk, {
-      version: 1,
+      version: 2,
       defaults: { claude: 'orchestrator', codex: 'helper' },
       projects: { '/work/p1': { claude: null } },
     });
@@ -612,7 +786,7 @@ try {
 
     await editorA.commit([{ scope: 'default', agentType: 'claude', value: undefined }]);
     const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
-    assert.deepEqual(finalDisk, { version: 1, defaults: {}, projects: {} });
+    assert.deepEqual(finalDisk, { version: 2, defaults: {}, projects: {} });
   });
 
   await test('corrupt or newer-version roles.json is never overwritten and surfaces error', async () => {
@@ -737,6 +911,146 @@ try {
     assert.equal(writeCount, 1);
     assert.equal(svc.subscribers.has(deadSub), false);
     assert.equal(svc.data.projects['/work/p1'].claude, 'orchestrator');
+  });
+
+  await test('click cycle skips multi-role entries without writing and preserves models when cycling a single role', async () => {
+    const appDir = path.join(temp, 'multi-cycle-app');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const targetDir = path.join(temp, 'multi-cycle-dir');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const realTarget = fs.realpathSync(targetDir);
+    const initial = M.serializeRoles({
+      version: 2,
+      defaults: {},
+      projects: {
+        '/work/multi': { claude: { roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } } } },
+        '/work/single': { claude: { roles: ['helper'], models: { helper: { model: 'claude-sonnet-5-6', effort: 'high' } } } },
+        [realTarget]: { claude: { roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } } } },
+      },
+    });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+    await svc.refresh(env.cx, { force: true });
+    await env.flush();
+
+    let writes = 0;
+    env.setWriteHook(async p => { if (p === rolesPath) writes++; });
+    assert.equal(await svc.cycleProjectRole('/work/multi', 'claude', env.makeAsyncCx()), 'multi');
+    assert.equal(writes, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(svc.data.projects['/work/multi'].claude)), {
+      roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } },
+    });
+
+    await svc.cycleProjectRole('/work/single', 'claude', env.makeAsyncCx());
+    assert.equal(writes, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(svc.data.projects['/work/single'].claude)), {
+      roles: ['reviewer'], models: { reviewer: { model: 'claude-sonnet-5-6', effort: 'high' } },
+    });
+
+    env.setHcFixture(args => args[0] === 'get' && args[1] === 't-multi'
+      ? { code: 0, stdout: JSON.stringify({ address: 't-multi', state: 'live', created_ms: 100, cwd: targetDir }), stderr: '' }
+      : { code: 1, stdout: '', stderr: '' });
+    const outcome = await svc.verifyAndCycleProjectRole({
+      address: 't-multi',
+      rawCwd: targetDir,
+      machine: null,
+      createdMs: 100,
+      expectedKey: realTarget,
+      agentType: 'claude',
+    }, env.cx);
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.reason, 'multi');
+    assert.equal(writes, 1);
+  });
+
+  await test('CAS retry recomputes click on fresh data: concurrent multi-role write returns multi without overwriting', async () => {
+    const appDir = path.join(temp, 'click-cas-multi');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const initial = M.serializeRoles({ version: 2, defaults: {}, projects: { '/work/p1': { claude: 'helper' } } });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const editorA = new RolesService();
+    const editorB = new RolesService();
+    let injected = false;
+    env.setWriteHook(async (p) => {
+      if (p !== rolesPath || injected) return;
+      injected = true;
+      await editorB.commit([{
+        scope: 'project', projectKey: '/work/p1', agentType: 'claude',
+        value: { roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } } },
+      }]);
+    });
+    assert.equal(await editorA.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx()), 'multi');
+    const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
+    assert.deepEqual(finalDisk.projects['/work/p1'].claude, {
+      roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } },
+    });
+  });
+
+  await test('CAS retry carries the fresh single-role model instead of the stale one', async () => {
+    const appDir = path.join(temp, 'click-cas-model');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const initial = M.serializeRoles({
+      version: 2,
+      defaults: {},
+      projects: { '/work/p1': { claude: { roles: ['helper'], models: { helper: { model: 'claude-sonnet-5-6', effort: 'medium' } } } } },
+    });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const editorA = new RolesService();
+    const editorB = new RolesService();
+    let injected = false;
+    env.setWriteHook(async (p) => {
+      if (p !== rolesPath || injected) return;
+      injected = true;
+      await editorB.commit([{
+        scope: 'project', projectKey: '/work/p1', agentType: 'claude',
+        value: { roles: ['helper'], models: { helper: { model: 'claude-opus-5-6', effort: 'high' } } },
+      }]);
+    });
+    await editorA.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx());
+    const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
+    assert.deepEqual(finalDisk.projects['/work/p1'].claude, {
+      roles: ['reviewer'], models: { reviewer: { model: 'claude-opus-5-6', effort: 'high' } },
+    });
+  });
+
+  await test('verifyAndCycleProjectRole CAS retry sees a concurrent multi-role write and returns multi without overwriting', async () => {
+    const appDir = path.join(temp, 'verify-cas-multi');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const targetDir = path.join(temp, 'verify-cas-multi-dir');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const realTarget = fs.realpathSync(targetDir);
+    const initial = M.serializeRoles({ version: 2, defaults: {}, projects: { [realTarget]: { claude: 'helper' } } });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+    const editorB = new RolesService();
+    await svc.refresh(env.cx, { force: true });
+    await env.flush();
+    env.setHcFixture(args => args[0] === 'get' && args[1] === 't-verify'
+      ? { code: 0, stdout: JSON.stringify({ address: 't-verify', state: 'live', created_ms: 200, cwd: targetDir }), stderr: '' }
+      : { code: 1, stdout: '', stderr: '' });
+    let injected = false;
+    env.setWriteHook(async (p) => {
+      if (p !== rolesPath || injected) return;
+      injected = true;
+      await editorB.commit([{
+        scope: 'project', projectKey: realTarget, agentType: 'claude',
+        value: { roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } } },
+      }]);
+    });
+    const outcome = await svc.verifyAndCycleProjectRole({
+      address: 't-verify', rawCwd: targetDir, machine: null, createdMs: 200,
+      expectedKey: realTarget, agentType: 'claude',
+    }, env.cx);
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.reason, 'multi');
+    const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
+    assert.deepEqual(finalDisk.projects[realTarget].claude, {
+      roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } },
+    });
   });
 
   await test('HOME subfolder in git repo rooted at HOME matches rules, physicalHome failure blocks writes, and generation/TTL caches refresh', async () => {

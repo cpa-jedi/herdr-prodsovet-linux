@@ -13,7 +13,7 @@ import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-co
 import { pathKey, leaf, inspectCheckout, projectGroups, checkoutBranch } from "./project-model.js";
 import { archive, ArchiveView } from "./archive.js";
 import { roles } from "./roles.js";
-import { normalizeAgentType } from "./roles-model.js";
+import { normalizeAgentType, entryRoles } from "./roles-model.js";
 
 const hasVerifiedIdentity = m => Boolean(m) && !m.inferred && (!m.unavailable || Boolean(m.repo));
 
@@ -548,20 +548,30 @@ export class ProjectTree {
         const proj = roles.inspectTerminalProject(cx, a.address, term?.cwd ?? null, machine, term?.created_ms ?? null);
         const remote = proj.status === "remote";
         const readyRoles = roles.loaded && !roles.disabled && !roles.readOnly;
-        const res = (!remote && roles.loaded) ? roles.resolve(agentType, proj.projectKey) : { role: null, source: "none", projectState: undefined };
-        const active = readyRoles && proj.status === "ready" && Boolean(proj.projectKey);
-        const label = remote ? "—" : res.role === "orchestrator" ? L("ORC", "ОРК") : res.role === "helper" ? L("HLP", "ПОМ") : res.role === "reviewer" ? L("REV", "РЕВ") : "—";
+        const res = (!remote && roles.loaded) ? roles.resolve(agentType, proj.projectKey) : { role: null, roles: [], models: {}, source: "none", projectState: undefined };
+        const roleList = res.roles ?? (res.role ? [res.role] : []);
+        const roleModels = res.models ?? {};
+        const isProjectMulti = !remote && roles.loaded && entryRoles(res.projectState).length > 1;
+        const nonOrch = roleList.filter(r => r !== "orchestrator");
+        const parentPicked = term?.parent && nonOrch.length === 1 ? nonOrch[0] : null;
+        const displayRole = parentPicked ?? res.role;
+        const extraCount = !parentPicked && roleList.length > 1 ? roleList.length - 1 : 0;
+        const active = readyRoles && proj.status === "ready" && Boolean(proj.projectKey) && !isProjectMulti;
+        const shortRole = r => r === "orchestrator" ? L("ORC", "ОРК") : r === "helper" ? L("HLP", "ПОМ") : r === "reviewer" ? L("REV", "РЕВ") : "—";
+        const fullRole = r => r === "orchestrator" ? L("Orchestrator", "Оркестратор") : r === "helper" ? L("Helper", "Помощник") : r === "reviewer" ? L("Reviewer", "Ревьюер") : "";
+        const roleWithModel = r => {
+          const spec = roleModels[r];
+          const parts = [spec?.model, spec?.effort].filter(Boolean);
+          return parts.length ? `${fullRole(r)} (${parts.join(" · ")})` : fullRole(r);
+        };
+        const label = remote ? "—" : displayRole ? (extraCount > 0 ? `${shortRole(displayRole)} +${extraCount}` : shortRole(displayRole)) : "—";
         const roleText = remote
           ? L("Remote machine", "Удалённая машина")
           : !roles.loaded && !roles.disabled
             ? L("Loading roles…", "Загружаю роли…")
-            : res.role === "orchestrator"
-              ? L("Orchestrator", "Оркестратор")
-              : res.role === "helper"
-                ? L("Helper", "Помощник")
-                : res.role === "reviewer"
-                  ? L("Reviewer", "Ревьюер")
-                  : L("No role assigned", "Роль не назначена");
+            : roleList.length > 0
+              ? roleList.map(roleWithModel).join(", ")
+              : L("No role assigned", "Роль не назначена");
         const sourceText = remote
           ? L("roles are local only", "роли только локально")
           : !roles.loaded && !roles.disabled
@@ -581,12 +591,16 @@ export class ProjectTree {
                         : L(`default for ${agentType}`, `по умолчанию для ${agentType}`);
         const tip = [
           `${roleText} · ${sourceText}`,
-          active ? L("Click to change role for this project", "Клик — сменить роль для этого проекта") : null,
+          isProjectMulti
+            ? L("Multiple roles — change in OPEN PROJECT", "Несколько ролей — меняются в OPEN PROJECT")
+            : active
+              ? L("Click to change role for this project", "Клик — сменить роль для этого проекта")
+              : null,
         ].filter(Boolean).join("\n");
         const badFile = roles.error === "corrupt" || roles.error === "newer";
-        const borderColor = badFile ? t.blocked : res.role === "orchestrator" ? alpha(t.accent, "90") : res.role === "reviewer" ? alpha(t.done ?? t.accent, "80") : t.border;
-        const bgColor = res.role === "orchestrator" ? alpha(t.accent, "1a") : res.role === "reviewer" ? alpha(t.done ?? t.accent, "18") : res.role === "helper" ? t.surface : null;
-        const textColor = badFile ? t.blocked : (res.role === "orchestrator" || res.role === "reviewer") ? t.foreground : res.role === "helper" ? t.muted : t.dim;
+        const borderColor = badFile ? t.blocked : displayRole === "orchestrator" ? alpha(t.accent, "90") : displayRole === "reviewer" ? alpha(t.done ?? t.accent, "80") : t.border;
+        const bgColor = displayRole === "orchestrator" ? alpha(t.accent, "1a") : displayRole === "reviewer" ? alpha(t.done ?? t.accent, "18") : displayRole === "helper" ? t.surface : null;
+        const textColor = badFile ? t.blocked : (displayRole === "orchestrator" || displayRole === "reviewer") ? t.foreground : displayRole === "helper" ? t.muted : t.dim;
         owner.roleBadge.set(a.address, div().id(`role-${a.address}`).h(18).px(5).flex_none().flex().items_center().justify_center()
           .rounded(4 * rScale).border_1().border_color(borderColor).when(Boolean(bgColor), el => el.bg(bgColor))
           .font_family(monoFont).text_size(9).text_color(textColor).tooltip(tip)
@@ -608,6 +622,8 @@ export class ProjectTree {
                 }, acx);
                 if (!outcome.ok && (outcome.reason === "stale-target" || outcome.reason === "stale-terminal")) {
                   notify({ title: L("Session or project changed", "Сессия или проект изменились"), body: L("The card was updated; click again to change its role.", "Карточка обновлена — нажми ещё раз для смены роли."), level: "info" });
+                } else if (!outcome.ok && outcome.reason === "multi") {
+                  notify({ title: L("Multiple roles", "Несколько ролей"), body: L("Multiple roles — change in OPEN PROJECT", "Несколько ролей — меняются в OPEN PROJECT"), level: "info" });
                 }
               } catch (err) {
                 notify({ title: L("Could not save role", "Не удалось сохранить роль"), body: String(err?.message ?? err), level: "warning" });

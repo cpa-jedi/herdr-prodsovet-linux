@@ -294,7 +294,8 @@ export class RolesService {
     if (this.disabled) throw new Error(L("Roles storage is unavailable.", "Хранилище ролей недоступно."));
     this.committing++;
     let notifyNeeded = false;
-    let resolvedOps = typeof opsOrBuilder === "function" ? null : R.coalesceOperations(opsOrBuilder);
+    const isBuilder = typeof opsOrBuilder === "function";
+    const fixedOps = isBuilder ? null : R.coalesceOperations(opsOrBuilder);
     let lastErr = null;
     try {
       for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
@@ -328,10 +329,20 @@ export class RolesService {
           notifyNeeded = true;
           throw new Error(this.errorMessage);
         }
-        if (resolvedOps === null) {
-          resolvedOps = R.coalesceOperations(opsOrBuilder(parsed.data));
+        // Builder operations (click cycling) are recomputed from fresh data on every CAS attempt;
+        // explicit operation arrays (e.g. OPEN PROJECT) replay as-is.
+        let multi = false;
+        let ops = fixedOps;
+        if (isBuilder) {
+          const built = opsOrBuilder(parsed.data);
+          if (built === "multi") {
+            multi = true;
+            ops = [];
+          } else {
+            ops = R.coalesceOperations(built);
+          }
         }
-        if (!resolvedOps.length) {
+        if (!ops.length) {
           this.data = parsed.data;
           this.text = diskText;
           this.readOnly = false;
@@ -341,9 +352,9 @@ export class RolesService {
           this.lastLoadedAt = Date.now();
           this.writeEpoch++;
           notifyNeeded = true;
-          return this.data;
+          return multi ? "multi" : this.data;
         }
-        const nextData = R.applyOperations(parsed.data, resolvedOps);
+        const nextData = R.applyOperations(parsed.data, ops);
         const nextText = R.serializeRoles(nextData);
         if (R.byteLength(nextText) > R.MAX_BYTES) {
           throw new Error(L("roles.json exceeds the size limit.", "roles.json превышает допустимый размер."));
@@ -430,6 +441,7 @@ export class RolesService {
     return this.commit(freshData => {
       const cur = R.resolveRole(freshData, agentType, projectKey);
       const nextState = R.nextProjectState(cur.projectState);
+      if (nextState === "multi") return "multi";
       return [{ scope: "project", projectKey, agentType, value: nextState }];
     }, acx);
   }
@@ -511,11 +523,13 @@ export class RolesService {
         this.notifyAll(acx);
         return { ok: false, reason: "stale-target", actualKey: freshKey };
       }
-      await this._executeCommit(freshData => {
+      const outcome = await this._executeCommit(freshData => {
         const cur = R.resolveRole(freshData, agentType, freshKey);
         const nextState = R.nextProjectState(cur.projectState);
+        if (nextState === "multi") return "multi";
         return [{ scope: "project", projectKey: freshKey, agentType, value: nextState }];
       }, acx, active);
+      if (outcome === "multi") return { ok: false, reason: "multi" };
       return { ok: true, projectKey: freshKey };
     });
   }
