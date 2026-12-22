@@ -11,7 +11,7 @@ const plain=x=>JSON.parse(JSON.stringify(x));
 const state=new Map([['layout','PA-Advanced'],['ui.lang','ru']]);
 const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
-let execFixture=null, knownAgentsFixture=null, themeFixture=null;
+let execFixture=null, knownAgentsFixture=null, themeFixture=null, rendering=false;
 let focusNow=()=>({space:'main',agent:'a1'});
 let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null, setSharedHook=null, hostCallHook=null;
 let settingsNow=()=>({dark:true}), windowNow=()=>({active:true,visible:true,platform:process.platform==='win32'?'windows':'macos'}), layoutNow=()=>({id:'sidebar',size:{px:width}});
@@ -73,7 +73,7 @@ const cache=new Map();
 function synth(name,exports){const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const[k,v]of Object.entries(exports))this.setExport(k,v)},{context:ctx,identifier:name});cache.set(name,m);}
 synth('herdr',host);
 synth('gpui-kit',{View:class {},div:()=>element(),svg:p=>element('svg').path(p),image:p=>element('image').path(p)});
-synth('gpui-base',{v_flex:()=>element('v'),h_flex:()=>element('h'),Popup:{new:(id,trigger)=>{const el=element('popup').id(id);if(trigger)el.child(trigger);return el;}},ScrollHandle:{new:()=>({scroll_to_item(){}})},InputState:{new:({value})=>({text:value,events:{},value(){return this.text;},set_value(v){this.text=v;},on(name,fn){this.events[name]=fn;},focus(){}})},Input:{new:()=>element('input')}});
+synth('gpui-base',{v_flex:()=>element('v'),h_flex:()=>element('h'),Popup:{new:(id,trigger)=>{const el=element('popup').id(id);if(trigger)el.child(trigger);return el;}},ScrollHandle:{new:()=>({scroll_to_item(){}})},InputState:{new:({value})=>{if(rendering)throw Error('InputState.new(...) cannot run during render; create state in init() or in an event handler and keep it on the view');return {text:value,events:{},value(){return this.text;},set_value(v){this.text=v;},on(name,fn){this.events[name]=fn;},focus(){}};}},Input:{new:()=>element('input')}});
 const loading=new Map();
 async function load(name){if(cache.has(name))return cache.get(name);if(loading.has(name))return loading.get(name);const p=(async()=>{const m=new vm.SourceTextModule(fs.readFileSync(name,'utf8'),{context:ctx,identifier:name});await m.link((s,ref)=>load(s.startsWith('.')?path.resolve(path.dirname(ref.identifier),s):s));cache.set(name,m);return m;})();loading.set(name,p);return p;}
 const model=await load(path.join(root,'mods/prodsovet/project-model.js'));await model.evaluate();
@@ -82,6 +82,9 @@ const mod=await load(path.join(root,'mods/prodsovet/agents.js'));await mod.evalu
 const menu=await load(path.join(root,'mods/prodsovet/file-new-menu.js'));await menu.evaluate();
 const tabsModule=await load(path.join(root,'mods/prodsovet/file-tabs.js'));await tabsModule.evaluate();
 const openerModule=await load(path.join(root,'mods/prodsovet/open-project.js'));await openerModule.evaluate();
+const OpenProjectView=openerModule.namespace.default;
+const openProjectRender=OpenProjectView.prototype.render;
+OpenProjectView.prototype.render=function(...args){rendering=true;try{return openProjectRender.apply(this,args);}finally{rendering=false;}};
 const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));await subMenuModule.evaluate();
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
 const renameModule=await load(path.join(root,'mods/prodsovet/session-rename.js'));await renameModule.evaluate();
@@ -2924,7 +2927,7 @@ try {
      assert.equal(aHelperInput.value(),'model-a2');
      assert.equal(d2.ensureRoleInput('claude','reviewer'),bRevInput);
      assert.equal(bRevInput.value(),'');
-     assert.equal(d2.roleInputs.size,2);
+     assert.equal(d2.roleInputs.size,3);
      d2.input.set_value(dirB);d2.input.events.change({},localCx);
      // Fast Open before flushLocal completes syncProjectRoles(dirB)
      calls.length=0;d2.submit(localCx);await flushLocal();
@@ -3045,6 +3048,100 @@ try {
      d5.close();
    } finally {
      execFixture=null;rolesReadHook=null;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     pr=savedProps;knownAgentsFixture=savedKnown;machineList=savedMachines;calls.length=0;
+   }
+ });
+
+ await test('HPS-A57: OPEN PROJECT creates model inputs outside render',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedKnown=knownAgentsFixture,savedMachines=machineList;
+   const localPending=[];
+   const localCx={
+     notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),
+     spawn:(fn)=>{let done=false;const p=Promise.resolve().then(()=>fn(localCx)).finally(()=>{done=true;});localPending.push(p);return {cancel(){done=true;},is_done:()=>done};},
+   };
+   const flushLocal=async()=>{while(localPending.length)await Promise.all(localPending.splice(0));};
+   const dirMulti=path.join(temp,'a57-multi');
+   const dirOther=path.join(temp,'a57-other');
+   fs.mkdirSync(dirMulti);fs.mkdirSync(dirOther);
+   const realMulti=fs.realpathSync(dirMulti);
+   const realOther=fs.realpathSync(dirOther);
+   try {
+     knownAgentsFixture=()=>[
+       {key:'claude',name:'Claude',run:['claude'],installed:true},
+       {key:'hermes',name:'Hermes',run:['hermes'],installed:true},
+     ];
+     machineList=[{name:null,layout:'ready'}];
+     pr={role:'open-project'};
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({
+       version:2,
+       defaults:{pi:{roles:['helper'],models:{helper:{model:'pi-model'}}}},
+       projects:{
+         [realMulti]:{
+           claude:{
+             roles:['orchestrator','helper'],
+             models:{
+               orchestrator:{model:'claude-opus-5-6',effort:'high'},
+               helper:{model:'claude-sonnet-5-6'},
+             },
+           },
+         },
+         [realOther]:{claude:{roles:['reviewer'],models:{reviewer:{model:'model-b'}}}},
+       },
+     })+'\n');
+
+     // Opening a saved multi-role project renders without creating InputState during render
+     const d=new openerModule.namespace.default();d.init({},localCx);await flushLocal();
+     d.input.set_value(dirMulti);d.input.events.change({},localCx);await flushLocal();
+     let ui=d.render();
+     assert.ok(byId(ui,'open-project-role-claude-orchestrator-config'));
+     assert.ok(byId(ui,'open-project-role-claude-helper-config'));
+     for (const type of ['claude','hermes','pi']) {
+       for (const role of ['orchestrator','helper','reviewer']) {
+         assert.ok(d.roleInputs.has(`${type}:${role}`),`missing ${type}:${role}`);
+       }
+     }
+     assert.equal(d.roleInputs.get('claude:orchestrator').value(),'claude-opus-5-6');
+     assert.equal(d.roleInputs.get('claude:helper').value(),'claude-sonnet-5-6');
+
+     // Select role by click
+     byId(ui,'open-project-role-claude-reviewer').events.on_click({},localCx);
+     ui=d.render();
+     assert.ok(byId(ui,'open-project-role-claude-reviewer-config'));
+     assert.equal(d.roleInputs.get('claude:reviewer').value(),'');
+
+     // Unassigned clears role fields
+     byId(ui,'open-project-role-claude-none').events.on_click({},localCx);
+     ui=d.render();
+     assert.equal(byId(ui,'open-project-role-claude-orchestrator-config'),undefined);
+     assert.equal(byId(ui,'open-project-role-claude-helper-config'),undefined);
+     for (const role of ['orchestrator','helper','reviewer']) {
+       assert.equal(d.roleInputs.get(`claude:${role}`).value(),'');
+     }
+
+     // Select role again
+     byId(ui,'open-project-role-claude-helper').events.on_click({},localCx);
+     ui=d.render();
+     assert.ok(byId(ui,'open-project-role-claude-helper-config'));
+     assert.equal(d.roleInputs.get('claude:helper').value(),'');
+
+     // Folder change prefills the other project's saved roles/models
+     d.input.set_value(dirOther);d.input.events.change({},localCx);await flushLocal();
+     ui=d.render();
+     assert.ok(byId(ui,'open-project-role-claude-reviewer-config'));
+     assert.equal(byId(ui,'open-project-role-claude-helper-config'),undefined);
+     assert.equal(d.roleInputs.get('claude:reviewer').value(),'model-b');
+     assert.equal(d.roleInputs.get('claude:helper').value(),'');
+
+     // Render without state draws a placeholder without calling InputState.new
+     d.roleInputs.clear();
+     ui=d.render();
+     assert.ok(byId(ui,'open-project-role-claude-reviewer-config'));
+     assert.ok(byId(ui,'open-project-role-claude-reviewer-model'));
+     assert.equal(d.roleInputs.size,0);
+     d.close();
+   } finally {
+     rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
      pr=savedProps;knownAgentsFixture=savedKnown;machineList=savedMachines;calls.length=0;
    }
  });

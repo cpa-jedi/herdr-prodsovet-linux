@@ -59,7 +59,9 @@ export default class OpenProject extends View {
     this.rolesReady = roles.refresh(cx, { force: true });
     cx.spawn(async cx => {
       await this.rolesReady;
-      if (!this.closed && !this.on) this.syncProjectRoles(cx);
+      if (this.closed || this.on) return;
+      this.ensureRoleInputsForTypes(this.roleEntries().map(entry => entry.type));
+      this.syncProjectRoles(cx);
     });
     this.loadAgents(cx);
     this.loadHome(cx);
@@ -89,6 +91,12 @@ export default class OpenProject extends View {
       try { found = (await knownAgents({ on })).filter(a => a.installed); } catch {}
       if (this.request !== request) return;
       this.agents = found;
+      const types = new Set(Object.keys(roles.data?.defaults ?? {}));
+      for (const a of found) {
+        const type = R.normalizeAgentType(a);
+        if (type) types.add(type);
+      }
+      this.ensureRoleInputsForTypes(types);
       this.loading = false; cx.notify();
     });
   }
@@ -146,6 +154,7 @@ export default class OpenProject extends View {
       if (next) this.roleDraft.set(type, next);
       else this.roleDraft.delete(type);
     }
+    this.ensureRoleInputsForTypes(types);
     this.syncingRoles = true;
     try {
       for (const type of types) {
@@ -259,6 +268,16 @@ export default class OpenProject extends View {
     if (st && st.value() !== value) st.set_value(value);
   }
 
+  ensureRoleInputs(type) {
+    for (const role of R.ROLES) this.ensureRoleInput(type, role);
+  }
+
+  ensureRoleInputsForTypes(types) {
+    for (const type of types) {
+      if (type) this.ensureRoleInputs(type);
+    }
+  }
+
   ensureRoleInput(type, role) {
     const k = `${type}:${role}`;
     let st = this.roleInputs.get(k);
@@ -280,6 +299,7 @@ export default class OpenProject extends View {
     const nextRoles = R.ROLES.filter(r => r === role ? !has : cur.roles.includes(r));
     const models = cloneModels(cur.models);
     if (has) delete models[role];
+    this.ensureRoleInputs(type);
     this.writeDraft(type, { roles: nextRoles, none: false, models, asDefault: cur.asDefault });
     this.error = "";
     cx.notify();
@@ -587,7 +607,7 @@ export default class OpenProject extends View {
     const suggestions = (MODEL_SUGGESTIONS[type] ?? []).slice(0, 5);
     const curModel = spec?.model ?? "";
     const curEffort = spec?.effort ?? "";
-    const inputState = this.ensureRoleInput(type, role);
+    const inputState = this.roleInputs.get(`${type}:${role}`) ?? null;
     const chipStyle = (on, el) => el
       .h(24).px(6).flex_none().flex().items_center().rounded(radius(4))
       .border_1().border_color(on ? alpha(activeColor, "90") : t.border)
@@ -601,7 +621,10 @@ export default class OpenProject extends View {
         .child(h_flex().id(`open-project-role-${type}-${role}-model`).flex_1().min_w(140).h(24).px(7).items_center().overflow_hidden()
           .rounded(radius(4)).border_1().border_color(t.input).bg(t.background)
           .when(!canEdit, e => e.opacity(0.5))
-          .child(Input.new(inputState).flex_1().min_w(0).h_full().font_family(appearance().fonts.mono).text_size(11)))
+          .child(inputState
+            ? Input.new(inputState).flex_1().min_w(0).h_full().font_family(appearance().fonts.mono).text_size(11)
+            : div().flex_1().min_w(0).h_full().font_family(appearance().fonts.mono).text_size(11)
+              .when(Boolean(curModel), el => el.child(curModel))))
         .when(efforts.length > 0, el => el.child(h_flex().flex_none().gap(3).items_center().flex_wrap()
           .children(efforts.map(eff => {
             const on = curEffort === eff;

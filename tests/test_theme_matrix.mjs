@@ -334,8 +334,11 @@ const gpuiKit = {
   image: (p) => makeElement('image', currentRenderLabel).path(p),
 };
 
+let rendering = false;
+
 const stateFactory = (extra = {}) => ({
   new(opts) {
+    if (rendering) throw Error('InputState.new(...) cannot run during render; create state in init() or in an event handler and keep it on the view');
     if (opts?.syntax) {
       for (const [k, v] of Object.entries(opts.syntax)) recordColor(`editor.syntax.${k}`, v, `${currentRenderLabel}:editor`);
     }
@@ -441,6 +444,11 @@ const cx = {
   spawn: () => ({ cancel() {} }),
 };
 
+function renderView(view, ...args) {
+  rendering = true;
+  try { return view.render(...args); } finally { rendering = false; }
+}
+
 function renderAllViews(themeName, profileName) {
   activeLayoutName = profileName;
   const ProdSovet = prodsovetMain.default;
@@ -449,9 +457,9 @@ function renderAllViews(themeName, profileName) {
   currentRenderLabel = `${themeName}/${profileName}/limits`;
   const lim = new limitsMod.LimitsView();
   lim.init({}, cx);
-  lim.render(cx);
+  renderView(lim, cx);
   lim.collapsed = true;
-  lim.render(cx);
+  renderView(lim, cx);
 
   // 2. SESSIONS & PROJECTS & ARCHIVE
   for (const viewMode of ['projects', 'sessions', 'archive']) {
@@ -460,10 +468,10 @@ function renderAllViews(themeName, profileName) {
     activeProps = { role: profileName === 'PA-Advanced' ? 'projects' : 'agents' };
     const ag = new agentsMod.Agents();
     ag.init(activeProps, cx);
-    ag.render(cx);
+    renderView(ag, cx);
     if (viewMode === 'projects') {
       activeProps = { role: 'agents', sortMenu: true };
-      ag.render(cx);
+      renderView(ag, cx);
     }
   }
   sharedState.set('projects.view.v1', 'projects');
@@ -480,7 +488,7 @@ function renderAllViews(themeName, profileName) {
     activeProps = p;
     const mod = new ProdSovet();
     mod.init(p, cx);
-    mod.render(cx);
+    renderView(mod, cx);
   }
 
   // 4. Tabs, Spaces, Picker, Menus
@@ -488,18 +496,18 @@ function renderAllViews(themeName, profileName) {
   activeProps = { role: 'tabs' };
   const tabs = new fileTabsMod.default();
   tabs.init({}, cx);
-  tabs.render(cx);
+  renderView(tabs, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/spaces`;
   const spaces = new spacesMod.Spaces();
   spaces.init({}, cx);
-  spaces.render(cx);
+  renderView(spaces, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/picker`;
   activeProps = { role: 'picker', overlay: 'ov1' };
   const picker = new pickerMod.Picker();
   picker.init({}, cx);
-  picker.render(cx);
+  renderView(picker, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/new-menu`;
   activeProps = { role: 'new-menu', overlay: 'ov1', space: 's1' };
@@ -509,25 +517,25 @@ function renderAllViews(themeName, profileName) {
     { key: 'claude', name: 'Claude Code', installed: true, run: ['claude'] },
     { key: 'codex', name: 'Codex', installed: false, run: ['codex'] },
   ];
-  newMenu.render(cx);
+  renderView(newMenu, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/tab-menu`;
   activeProps = { role: 'tab-menu', overlay: 'ov1', target: { id: 'tab1', space: 's1' } };
   const tabMenu = new tabMenuMod.default();
   tabMenu.init({}, cx);
-  tabMenu.render(cx);
+  renderView(tabMenu, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/sub-menu`;
   activeProps = { role: 'sub-menu', overlay: 'ov1', terminal: 't3-sub', allowDetach: true };
   const subMenu = new subMenuMod.default();
   subMenu.init({}, cx);
-  subMenu.render(cx);
+  renderView(subMenu, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/session-rename`;
   activeProps = { role: 'rename-session', overlay: 'ov1', address: 't1', currentName: 'Test' };
   const renameView = new renameMod.RenameSession();
   renameView.init({}, cx);
-  renameView.render(cx);
+  renderView(renameView, cx);
 
   // 5. OPEN PROJECT
   currentRenderLabel = `${themeName}/${profileName}/open-project`;
@@ -541,7 +549,7 @@ function renderAllViews(themeName, profileName) {
   openProj.loading = false;
   openProj.error = 'Sample error';
   openProj.roleDraft.set('claude', { roles: ['orchestrator'], none: false, models: {}, asDefault: true });
-  openProj.render(cx);
+  renderView(openProj, cx);
 
   // 6. GitHub, Issues, Changes
   currentRenderLabel = `${themeName}/${profileName}/github`;
@@ -555,7 +563,7 @@ function renderAllViews(themeName, profileName) {
     runs: [{ status: 'completed', conclusion: 'failure', workflowName: 'CI', headBranch: 'main', url: 'https://github.com', createdAt: new Date().toISOString() }],
     issues: [{ number: 5, title: 'Issue', url: 'https://github.com', updatedAt: new Date().toISOString() }],
   };
-  gh.render(cx);
+  renderView(gh, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/issues`;
   const iss = new issuesMod.Issues();
@@ -564,12 +572,12 @@ function renderAllViews(themeName, profileName) {
   iss.list = [{ number: 1, title: 'Bug', state: 'OPEN', updatedAt: new Date().toISOString(), labels: [{ name: 'bug', color: 'ff0000' }], assignees: [{ login: 'dev' }] }];
   iss.labels = [{ name: 'bug', color: 'ff0000' }];
   iss.note = 'Sample note';
-  iss.render(cx);
+  renderView(iss, cx);
   iss.view = 'issue';
   iss.issue = { number: 1, title: 'Bug', body: '# Title\nBody', state: 'OPEN', createdAt: new Date().toISOString(), author: { login: 'dev' }, labels: iss.labels, assignees: [], comments: [{ author: { login: 'rev' }, createdAt: new Date().toISOString(), body: 'LGTM' }] };
-  iss.render(cx);
+  renderView(iss, cx);
   iss.view = 'form';
-  iss.render(cx);
+  renderView(iss, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/changes`;
   const chg = new changesMod.Changes();
@@ -578,7 +586,7 @@ function renderAllViews(themeName, profileName) {
   chg.files = [{ path: 'src/app.js', status: 'M', add: 3, del: 1 }, { path: 'new.md', status: 'A', add: 5, del: 0 }];
   chg.open = 'src/app.js';
   chg.setLines(['@@ -1,1 +1,2 @@', '-old', '+new']);
-  chg.render(cx);
+  renderView(chg, cx);
 
   // 7. Tooltip
   currentRenderLabel = `${themeName}/${profileName}/tooltip`;
@@ -595,17 +603,17 @@ function renderAllViews(themeName, profileName) {
   files.root = repoDir;
   files.entries.set('', [{ name: 'src', dir: true }, { name: 'README.md', dir: false }, { name: 'app.js', dir: false }]);
   files.sel = 'app.js';
-  files.render(cx);
+  renderView(files, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/my-files-dialog`;
   activeProps = { overlay: 'ov1', target: { path: sampleFile, dir: false, on: null, space: 's1', action: 'rename' } };
   const fmenu = new fileDialogsMod.FileMenu();
   fmenu.init({}, cx);
-  fmenu.render(cx);
+  renderView(fmenu, cx);
   const fdialog = new fileDialogsMod.FileDialog();
   fdialog.init({}, cx);
   fdialog.error = 'Sample error';
-  fdialog.render(cx);
+  renderView(fdialog, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/file-tab`;
   activeProps = { file: sampleFile, on: null, space: 's1' };
@@ -615,13 +623,13 @@ function renderAllViews(themeName, profileName) {
   ftab.code = gpuiBase.EditorState.new(ftab.editorOptions());
   ftab.openMenu = true;
   ftab.applySelection(cx, true);
-  ftab.render(cx);
+  renderView(ftab, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/md-preview`;
   const mdp = new mdPreviewMod.MdPreview(repoDir, false);
   mdp.cache.set('v:clip.mp4', { state: 'ready', rel: 'data/md-preview/clip-frame.jpg', w: 640, h: 360 });
   mdp.cache.set('i:img.png', { state: 'loading' });
-  mdp.render('![pic](img.png)\n\n![vid](clip.mp4)\n', cx);
+  renderView(mdp, '![pic](img.png)\n\n![vid](clip.mp4)\n', cx);
 
   currentRenderLabel = `${themeName}/${profileName}/find`;
   activeProps = { overlay: 'ov1' };
@@ -629,13 +637,13 @@ function renderAllViews(themeName, profileName) {
   find.init({}, cx);
   find.root = repoDir;
   find.files = ['app.js', 'README.md'];
-  find.render(cx);
+  renderView(find, cx);
 
   currentRenderLabel = `${themeName}/${profileName}/session-fork`;
   activeProps = {};
   const fork = new forkMod.default();
   fork.init({}, cx);
-  fork.render(cx);
+  renderView(fork, cx);
 }
 
 function srgbLuminance(hex) {
