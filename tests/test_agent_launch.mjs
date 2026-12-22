@@ -15,14 +15,14 @@ async function test(name, fn) {
 }
 
 await test('constants expose flags, efforts and model suggestions for every agent', () => {
-  assert.deepEqual(L.MODEL_FLAGS, {
+  assert.deepEqual({ ...L.MODEL_FLAGS }, {
     claude: '--model M --effort E',
     codex: '-m M -c model_reasoning_effort="E"',
     agy: '--model M --effort E',
     pi: '--model M --thinking E',
     hermes: '-m M',
   });
-  assert.deepEqual(L.EFFORTS, {
+  assert.deepEqual({ ...L.EFFORTS }, {
     claude: ['low', 'medium', 'high', 'xhigh', 'max'],
     codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
     agy: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
@@ -77,6 +77,24 @@ await test('withModelFlags drops an effort not allowed for the agent and ignores
   assert.deepEqual(L.withModelFlags('agy', ['agy'], { model: 'Gemini Neon (High)', effort: 'turbo' }), ['agy', '--model', 'Gemini Neon (High)']);
   assert.deepEqual(L.withModelFlags('unknown', ['x'], { model: 'valid-model', effort: 'high' }), ['x']);
   assert.deepEqual(L.withModelFlags(null, ['x'], { model: 'valid-model', effort: 'high' }), ['x']);
+});
+
+await test('withModelFlags ignores prototype keys and returns a fresh argv copy', () => {
+  for (const type of ['constructor', '__proto__', 'toString']) {
+    const argv = ['x'];
+    const res = L.withModelFlags(type, argv, { model: 'valid-model', effort: 'high' });
+    assert.deepEqual(res, ['x'], type);
+    assert.notEqual(res, argv, type);
+    argv.push('changed');
+    assert.deepEqual(res, ['x'], type);
+  }
+  for (const table of [L.MODEL_FLAGS, L.EFFORTS, L.MODEL_SUGGESTIONS]) {
+    assert.equal(Object.getPrototypeOf(table), null);
+    for (const key of ['constructor', '__proto__', 'toString']) {
+      assert.equal(Object.hasOwn(table, key), false);
+      assert.equal(table[key], undefined);
+    }
+  }
 });
 
 await test('withModelFlags drops invalid model or effort strings using roles-model validation', () => {

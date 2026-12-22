@@ -964,6 +964,95 @@ try {
     assert.equal(writes, 1);
   });
 
+  await test('CAS retry recomputes click on fresh data: concurrent multi-role write returns multi without overwriting', async () => {
+    const appDir = path.join(temp, 'click-cas-multi');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const initial = M.serializeRoles({ version: 2, defaults: {}, projects: { '/work/p1': { claude: 'helper' } } });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const editorA = new RolesService();
+    const editorB = new RolesService();
+    let injected = false;
+    env.setWriteHook(async (p) => {
+      if (p !== rolesPath || injected) return;
+      injected = true;
+      await editorB.commit([{
+        scope: 'project', projectKey: '/work/p1', agentType: 'claude',
+        value: { roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } } },
+      }]);
+    });
+    assert.equal(await editorA.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx()), 'multi');
+    const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
+    assert.deepEqual(finalDisk.projects['/work/p1'].claude, {
+      roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } },
+    });
+  });
+
+  await test('CAS retry carries the fresh single-role model instead of the stale one', async () => {
+    const appDir = path.join(temp, 'click-cas-model');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const initial = M.serializeRoles({
+      version: 2,
+      defaults: {},
+      projects: { '/work/p1': { claude: { roles: ['helper'], models: { helper: { model: 'claude-sonnet-5-6', effort: 'medium' } } } } },
+    });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const editorA = new RolesService();
+    const editorB = new RolesService();
+    let injected = false;
+    env.setWriteHook(async (p) => {
+      if (p !== rolesPath || injected) return;
+      injected = true;
+      await editorB.commit([{
+        scope: 'project', projectKey: '/work/p1', agentType: 'claude',
+        value: { roles: ['helper'], models: { helper: { model: 'claude-opus-5-6', effort: 'high' } } },
+      }]);
+    });
+    await editorA.cycleProjectRole('/work/p1', 'claude', env.makeAsyncCx());
+    const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
+    assert.deepEqual(finalDisk.projects['/work/p1'].claude, {
+      roles: ['reviewer'], models: { reviewer: { model: 'claude-opus-5-6', effort: 'high' } },
+    });
+  });
+
+  await test('verifyAndCycleProjectRole CAS retry sees a concurrent multi-role write and returns multi without overwriting', async () => {
+    const appDir = path.join(temp, 'verify-cas-multi');
+    const rolesPath = path.join(appDir, 'data/prodsovet/roles.json');
+    const targetDir = path.join(temp, 'verify-cas-multi-dir');
+    fs.mkdirSync(targetDir, { recursive: true });
+    const realTarget = fs.realpathSync(targetDir);
+    const initial = M.serializeRoles({ version: 2, defaults: {}, projects: { [realTarget]: { claude: 'helper' } } });
+    const env = makeService({ initialDisk: initial, appDir });
+    const { RolesService } = await env.loadRoles();
+    const svc = new RolesService();
+    const editorB = new RolesService();
+    await svc.refresh(env.cx, { force: true });
+    await env.flush();
+    env.setHcFixture(args => args[0] === 'get' && args[1] === 't-verify'
+      ? { code: 0, stdout: JSON.stringify({ address: 't-verify', state: 'live', created_ms: 200, cwd: targetDir }), stderr: '' }
+      : { code: 1, stdout: '', stderr: '' });
+    let injected = false;
+    env.setWriteHook(async (p) => {
+      if (p !== rolesPath || injected) return;
+      injected = true;
+      await editorB.commit([{
+        scope: 'project', projectKey: realTarget, agentType: 'claude',
+        value: { roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } } },
+      }]);
+    });
+    const outcome = await svc.verifyAndCycleProjectRole({
+      address: 't-verify', rawCwd: targetDir, machine: null, createdMs: 200,
+      expectedKey: realTarget, agentType: 'claude',
+    }, env.cx);
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.reason, 'multi');
+    const finalDisk = M.parseRoles(env.disk.get(rolesPath)).data;
+    assert.deepEqual(finalDisk.projects[realTarget].claude, {
+      roles: ['orchestrator', 'helper'], models: { helper: { model: 'claude-sonnet-5-6' } },
+    });
+  });
+
   await test('HOME subfolder in git repo rooted at HOME matches rules, physicalHome failure blocks writes, and generation/TTL caches refresh', async () => {
     const dotfilesHome = path.join(temp, 'dot-home');
     const subFolder = path.join(dotfilesHome, 'sub');

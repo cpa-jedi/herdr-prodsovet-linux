@@ -294,7 +294,8 @@ export class RolesService {
     if (this.disabled) throw new Error(L("Roles storage is unavailable.", "Хранилище ролей недоступно."));
     this.committing++;
     let notifyNeeded = false;
-    let resolvedOps = typeof opsOrBuilder === "function" ? null : R.coalesceOperations(opsOrBuilder);
+    const isBuilder = typeof opsOrBuilder === "function";
+    const fixedOps = isBuilder ? null : R.coalesceOperations(opsOrBuilder);
     let lastErr = null;
     try {
       for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
@@ -328,17 +329,20 @@ export class RolesService {
           notifyNeeded = true;
           throw new Error(this.errorMessage);
         }
+        // Builder operations (click cycling) are recomputed from fresh data on every CAS attempt;
+        // explicit operation arrays (e.g. OPEN PROJECT) replay as-is.
         let multi = false;
-        if (resolvedOps === null) {
+        let ops = fixedOps;
+        if (isBuilder) {
           const built = opsOrBuilder(parsed.data);
           if (built === "multi") {
             multi = true;
-            resolvedOps = [];
+            ops = [];
           } else {
-            resolvedOps = R.coalesceOperations(built);
+            ops = R.coalesceOperations(built);
           }
         }
-        if (!resolvedOps.length) {
+        if (!ops.length) {
           this.data = parsed.data;
           this.text = diskText;
           this.readOnly = false;
@@ -350,7 +354,7 @@ export class RolesService {
           notifyNeeded = true;
           return multi ? "multi" : this.data;
         }
-        const nextData = R.applyOperations(parsed.data, resolvedOps);
+        const nextData = R.applyOperations(parsed.data, ops);
         const nextText = R.serializeRoles(nextData);
         if (R.byteLength(nextText) > R.MAX_BYTES) {
           throw new Error(L("roles.json exceeds the size limit.", "roles.json превышает допустимый размер."));
