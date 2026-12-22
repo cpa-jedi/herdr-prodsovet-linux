@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- CloseRouter per-key spending breakdown (`prodsovet` `closerouter.py`, `limits-ui.js`, `ACCESS.md`, `tests/test_closerouter.py`, `tests/test_limits_ui.mjs`): fetches `D` / `7D` / `30D` spend via `GET /v1/usage?group_by=api_key` and key labels via `GET /v1/keys` (falling back to `…` + last 4 id characters, tolerating varying response shapes and hiding zero-30D keys without breaking account totals on failure, never exposing keys or full ids), renders one compact row per key with truncating names, falls back to the single totals row when unavailable, and moves the token summary into the CloseRouter tooltip so 1–2 keys do not increase block height.
+
 - Pi agent support in roles and colors (`prodsovet` `roles-model.js`, `creatures.js`, `agency.js`, `project-ui.js`, `ACCESS.md`, `tests/test_roles.mjs`, `tests/test_projects.mjs`): added `pi` and `pi-coding-agent` aliases to `AGENT_ALIASES` and `accentKind()`, assigned `pi` the unused `ansi2` slot identically in `AGENT_ANSI` across `agency.js` and `project-ui.js` (checking `Object.hasOwn` on `style("agentAccents")` so Pi uses `ansi2` on the profile's own themes instead of falling back to `other`, while keeping `artKind("pi")` as `"other"` with no mascot strip), and confirmed `OPEN PROJECT` picks up Pi dynamically from `knownAgents()` (with `icons/pi.svg`) and `roles.json` defaults.
 
 - `claude-statusline.py` merges `five_hour` and `seven_day` usage windows monotonically per window so stale Claude Code sessions can no longer roll percentages backward or overwrite a newer window.

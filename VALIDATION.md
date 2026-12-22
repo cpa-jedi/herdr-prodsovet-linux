@@ -1,5 +1,13 @@
 # Validation record
 
+## Unreleased: CloseRouter spend per key (2026-12-22)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 135 Python unit tests (`OK (skipped=6)` Windows/macOS-only; `tests/test_closerouter.py` covers `by_api_key` / `by_key` / `api_keys` / `rows` / custom container parsing, unrecognized shape omitting `keys`, `/v1/keys` `name`/`label`/`title` lookup and `…` + 4-character id tail fallback, sorting by `30D` descending, hiding zero-`30D` keys, never leaking keys or full key ids, and keeping account totals when `/keys` or `/usage?group_by=api_key` fails), and all 19 Node suites (`11` tests in `tests/test_limits_ui.mjs`, including compact per-key rows with truncating names, fallback totals row without keys, and token summary moved to the CloseRouter tooltip), `All package checks passed.`
+- No real CloseRouter keys were read and no live CloseRouter API requests were made; all tests use stubbed `fetch`.
+- Personal username / home path scan (`git grep`) exited `1` (no matches). `CHECKSUMS.sha256` was updated for the 7 files touched by this task (`verify.py` does not check it; 8 unrelated entries already differed on base `13935da`).
+
 ## Unreleased: Check project Git identity once in background tasks (2026-12-21)
 
 On Linux (Herdr 0.1.21, Python 3.12.3, Node.js v26.8.1).

@@ -149,9 +149,49 @@ function renderSpendingProvider(t, provider, src) {
           .child(`${tokPeriod}: in ${fmtTokens(tw.prompt_tokens)} · out ${fmtTokens(tw.completion_tokens)} · cache ${fmtTokens(cacheTot)}`))));
 }
 
+function closerouterKeys(src) {
+  if (!Array.isArray(src?.keys)) return [];
+  return src.keys.filter((k) => k && typeof k === "object" && typeof k.name === "string" && k.name);
+}
+
+function renderCloseRouterProvider(t, provider, src) {
+  const periods = ["D", "7D", "30D"];
+  const tip = providerTooltip(provider, src);
+  const ok = Boolean(src && !src.error && src.D);
+  const keyRows = ok ? closerouterKeys(src) : [];
+
+  return v_flex().id(`limits-provider-${provider.id}`).gap(2).py(2).tooltip(tip)
+    .child(h_flex().items_center().justify_between().gap(6).text_size(fontSize("limits.body"))
+      .child(div().min_w(0).truncate().font_weight(appearance().weights.medium).text_color(t.foreground).child(provider.name))
+      .when(typeof src?.balance === "number", (el) =>
+        el.child(h_flex().flex_none().gap(4).items_center().text_size(fontSize("limits.meta"))
+          .child(div().text_color(t.dim).child(L("BAL", "БАЛ")))
+          .child(div().text_color(src.balance < 1 ? t.blocked : t.foreground).child(usd(src.balance)))))
+      .when(Boolean(src?.error), (el) =>
+        el.child(div().flex_none().text_size(fontSize("limits.meta")).text_color(t.dim).child("-"))))
+    .when(!ok, (el) =>
+      el.child(div().text_size(fontSize("limits.meta")).text_color(t.dim)
+        .child(src?.error ? L("Unavailable", "Нет данных") : "...")))
+    .when(ok && keyRows.length === 0, (el) =>
+      el.child(h_flex().items_center().gap(10).text_size(fontSize("limits.meta"))
+        .children(periods.map((p) =>
+          h_flex().flex_none().gap(4).items_center()
+            .child(div().text_color(t.dim).child(p))
+            .child(div().text_color((src[p]?.cost ?? 0) > 0 ? t.foreground : t.muted).child(usd(src[p]?.cost)))))))
+    .when(ok && keyRows.length > 0, (el) =>
+      el.children(keyRows.map((k, idx) =>
+        h_flex().id(`limits-provider-${provider.id}-key-${idx}`).pl(4).items_center().justify_between().gap(6).text_size(fontSize("limits.meta"))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(k.name))
+          .child(h_flex().flex_none().items_center().gap(8)
+            .children(periods.map((p) =>
+              h_flex().flex_none().gap(3).items_center()
+                .child(div().text_color(t.dim).child(p))
+                .child(div().text_color((k[p] ?? 0) > 0 ? t.foreground : t.muted).child(usd(k[p])))))))));
+}
+
 // Adapter-style renderer registry: adding a provider format only needs one entry here.
 export const PROVIDER_RENDERERS = {
-  closerouter: renderSpendingProvider,
+  closerouter: renderCloseRouterProvider,
   "hermes-local": renderSpendingProvider,
 };
 
