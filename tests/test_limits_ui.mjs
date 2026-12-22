@@ -98,6 +98,8 @@ let settingsOverride = null;
 let propsNow = { role: 'limits' };
 let pythonHandler = async () => ({ code: 0, stdout: '{}', stderr: '' });
 let hcHandler = async () => ({ code: 1, stdout: '', stderr: '' });
+let readFileHandler = async (p) => (files.has(p) ? files.get(p) : null);
+let writeFileHandler = async (p, text) => { files.set(p, text); };
 let layoutTree = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanced.json'), 'utf8'));
 const timerCallbacks = [];
 
@@ -140,8 +142,8 @@ const host = {
     if (['py', 'python', 'python3'].includes(cmd)) return await pythonHandler(args);
     return { code: 0, stdout: '', stderr: '' };
   },
-  readTextFile: async (p) => (files.has(p) ? files.get(p) : null),
-  writeTextFile: async (p, text) => { files.set(p, text); },
+  readTextFile: async (p) => await readFileHandler(p),
+  writeTextFile: async (p, text) => await writeFileHandler(p, text),
   hc: async (...args) => await hcHandler(...args),
   machines: () => [{ name: null, layout: 'ready' }],
   knownAgents: async () => [],
@@ -215,7 +217,7 @@ const cfg = cfgMod.namespace;
 
 const svcMod = await load(path.join(root, 'mods/prodsovet/limits-service.js'));
 await svcMod.evaluate();
-const { limitsService, codexWarnLevel, formatTokensShort, expandHomePath, findCodexTerminal } = svcMod.namespace;
+const { limitsService, codexWarnLevel, formatTokensShort, expandHomePath, findCodexTerminal, GUARD_SEND_TIMEOUT_MS } = svcMod.namespace;
 
 const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
 await uiMod.evaluate();
@@ -1015,7 +1017,8 @@ await test('Codex session guard config, UI rows (max 2 + "+N"), tooltip, and war
   }
 });
 
-await test('Codex session guard notifications: doublings, persistence, physical cwd, missing parent, and hc failures', async () => {
+await test('Codex session guard notifications: doublings, persistence, physical cwd, time match, live parent, and fault tolerance', async () => {
+  assert.ok(GUARD_SEND_TIMEOUT_MS > 60000, 'send timeout must exceed 60s hc send draft wait');
   assert.equal(codexWarnLevel(4999999, 5000000), 0);
   assert.equal(codexWarnLevel(5000000, 5000000), 5000000);
   assert.equal(codexWarnLevel(9999999, 5000000), 5000000);
@@ -1032,20 +1035,75 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     ['/home/tester/no-parent', '/real/no-parent'],
   ]);
   const resolveMock = async (p) => physMap.get(p) ?? p;
+  const t1000 = 1_797_900_000_000;
+  const t1030 = t1000 + 30 * 60_000;
+  const createdMap = new Map([
+    ['t2', t1000],
+    ['t6', t1030],
+    ['t3', t1000],
+    ['t7', t1000],
+  ]);
+  const getCreatedMock = async (addr) => createdMap.get(addr) ?? null;
+
+  // Unambiguous physical cwd + creation time + live non-self parent.
   const matched = await findCodexTerminal('~/link-proj', [
     { address: 't1', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
     { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
-  ], { home: '/home/tester', resolvePath: resolveMock });
+  ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock });
   assert.deepEqual(plain(matched), { address: 't2', parent: 't1' });
+
+  // O2: two live Codex terminals in same cwd:
+  const twoCodex = [
+    { address: 't1', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
+    { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
+    { address: 't5', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
+    { address: 't6', agent: 'codex', cwd: '/real/proj', parent: 't5', state: 'live' },
+  ];
+  // Session started at 10:30:02 (both existed before start) -> ambiguous -> null.
+  assert.equal(await findCodexTerminal('~/link-proj', twoCodex, {
+    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1030 + 2000, getCreatedMs: getCreatedMock,
+  }), null);
+  // Session started at 10:00:02 (only t2 existed) -> unambiguous match t2.
+  assert.deepEqual(plain(await findCodexTerminal('~/link-proj', twoCodex, {
+    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock,
+  })), { address: 't2', parent: 't1' });
+  // Session closed and replaced by a newer terminal (created_ms > sessionStartedMs) -> null.
+  assert.equal(await findCodexTerminal('~/link-proj', [
+    { address: 't5', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
+    { address: 't6', agent: 'codex', cwd: '/real/proj', parent: 't5', state: 'live' },
+  ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock }), null);
+  // Missing sessionStartedMs or missing created_ms for one matching terminal -> null.
+  assert.equal(await findCodexTerminal('~/link-proj', twoCodex.slice(0, 2), {
+    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: null, getCreatedMs: getCreatedMock,
+  }), null);
+  assert.equal(await findCodexTerminal('~/link-proj', twoCodex, {
+    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: async (a) => (a === 't2' ? t1000 : null),
+  }), null);
+
+  // O3: missing parent, parent absent from live list, finished parent, and self-parent -> null.
   assert.equal(await findCodexTerminal('~/no-parent', [
     { address: 't3', agent: 'codex', cwd: '/real/no-parent', state: 'live' },
-  ], { home: '/home/tester', resolvePath: resolveMock }), null);
-  assert.equal(await findCodexTerminal('~/missing', [
+  ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock }), null);
+  assert.equal(await findCodexTerminal('~/link-proj', [
+    { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't-gone', state: 'live' },
+  ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock }), null);
+  assert.equal(await findCodexTerminal('~/link-proj', [
+    { address: 't1', agent: 'claude-code', cwd: '/real/proj', state: 'finished' },
     { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
-  ], { home: '/home/tester', resolvePath: resolveMock }), null);
+  ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock }), null);
+  assert.equal(await findCodexTerminal('~/link-proj', [
+    { address: 't7', agent: 'codex', cwd: '/real/proj', parent: 't7', state: 'live' },
+  ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock }), null);
+  assert.equal(await findCodexTerminal('~/missing', [
+    { address: 't1', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
+    { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
+  ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock }), null);
 
   const prevHcHandler = hcHandler;
+  const prevReadHandler = readFileHandler;
+  const prevWriteHandler = writeFileHandler;
   const prevConfig = limitsService.config;
+  const prevMem = limitsService.guardNotified;
   const guardPath = '/tmp/fake-herdr-home/data/prodsovet/codex-guard.json';
   const hcCalls = [];
   let lsResponse = {
@@ -1059,14 +1117,26 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     }),
     stderr: '',
   };
+  let getResponses = {
+    t20: { code: 0, stdout: JSON.stringify({ address: 't20', created_ms: t1000 }), stderr: '' },
+    t21: { code: 0, stdout: JSON.stringify({ address: 't21', created_ms: t1000 }), stderr: '' },
+  };
   let sendResponse = { code: 0, stdout: 'sent', stderr: '' };
+  let sendThrow = null;
   try {
     files.clear();
+    limitsService.guardNotified = {};
     limitsService.config = { ...cfg.defaultLimitsPanelConfig(), codexSessionWarnTokens: 5000000 };
+    readFileHandler = async (p) => (files.has(p) ? files.get(p) : null);
+    writeFileHandler = async (p, text) => { files.set(p, text); };
     hcHandler = async (args) => {
       hcCalls.push(args);
       if (args[0] === 'ls') return lsResponse;
-      if (args[0] === 'send') return sendResponse;
+      if (args[0] === 'get') return getResponses[args[1]] ?? { code: 1, stdout: '', stderr: 'not found' };
+      if (args[0] === 'send') {
+        if (sendThrow) throw sendThrow;
+        return sendResponse;
+      }
       return { code: 1, stdout: '', stderr: 'unknown' };
     };
 
@@ -1076,24 +1146,27 @@ await test('Codex session guard notifications: doublings, persistence, physical 
         { cwd: '~/app', tokens: 5200000, since: '10:00', session: 'sess-1' },
         { cwd: '~/orphan', tokens: 9000000, since: '10:05', session: 'sess-orphan' },
       ],
+      codexHeavyStartedMs: { 'sess-1': t1000 + 2000, 'sess-orphan': t1000 + 2000 },
     });
     const sends1 = hcCalls.filter((c) => c[0] === 'send');
     assert.equal(sends1.length, 1);
     assert.equal(sends1[0][1], 't10');
     assert.equal(sends1[0][2], 'Сторож Codex: сессия t20 (~/app) набрала 5.2M входных токенов. Закрой её (hc kill/rm) и следующий раунд веди в новой сессии — правила ролей.');
-    const saved1 = JSON.parse(files.get(guardPath));
-    assert.deepEqual(plain(saved1), { version: 1, notified: { 'sess-1': 5000000 } });
+    assert.deepEqual(plain(JSON.parse(files.get(guardPath))), { version: 1, notified: { 'sess-1': 5000000 } });
 
     // Growth to 8.9M (still < 10M): must NOT re-notify and must NOT call hc ls.
     hcCalls.length = 0;
     await limitsService.checkCodexGuard({
       codexHeavy: [{ cwd: '~/app', tokens: 8900000, since: '10:00', session: 'sess-1' }],
+      codexHeavyStartedMs: { 'sess-1': t1000 + 2000 },
     });
     assert.equal(hcCalls.length, 0);
 
-    // Doubling to 16.5M (level 10M): notifies again once.
+    // Doubling to 16.5M (level 10M), even after memory reset (reads from disk): notifies again once.
+    limitsService.guardNotified = {};
     await limitsService.checkCodexGuard({
       codexHeavy: [{ cwd: '~/app', tokens: 16500000, since: '10:00', session: 'sess-1' }],
+      codexHeavyStartedMs: { 'sess-1': t1000 + 2000 },
     });
     const sends2 = hcCalls.filter((c) => c[0] === 'send');
     assert.equal(sends2.length, 1);
@@ -1104,6 +1177,7 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     hcCalls.length = 0;
     await limitsService.checkCodexGuard({
       codexHeavy: [{ cwd: '~/app', tokens: 19900000, since: '10:00', session: 'sess-1' }],
+      codexHeavyStartedMs: { 'sess-1': t1000 + 2000 },
     });
     assert.equal(hcCalls.length, 0);
 
@@ -1111,37 +1185,99 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     limitsService.config = { ...cfg.defaultLimitsPanelConfig(), codexSessionWarnTokens: 0 };
     await limitsService.checkCodexGuard({
       codexHeavy: [{ cwd: '~/app', tokens: 25000000, since: '10:00', session: 'sess-1' }],
+      codexHeavyStartedMs: { 'sess-1': t1000 + 2000 },
     });
     assert.equal(hcCalls.length, 0);
 
-    // hc errors / unavailable / bad JSON / send failure do not throw or record.
+    // O1: hc send timeout/throw records threshold before send -> 3 calls send only once.
     limitsService.config = { ...cfg.defaultLimitsPanelConfig(), codexSessionWarnTokens: 5000000 };
+    hcCalls.length = 0;
+    sendThrow = new Error('timeout');
+    for (let i = 0; i < 3; i++) {
+      await limitsService.checkCodexGuard({
+        codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-timeout' }],
+        codexHeavyStartedMs: { 'sess-timeout': t1000 + 2000 },
+      });
+    }
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 1);
+    assert.equal(JSON.parse(files.get(guardPath)).notified['sess-timeout'], 5000000);
+    sendThrow = null;
+
+    // O1: send returning non-zero with LIVE parent in list keeps recorded threshold -> 1 send across 3 calls.
+    hcCalls.length = 0;
+    sendResponse = { code: 1, stdout: '', stderr: 'send failed' };
+    for (let i = 0; i < 3; i++) {
+      await limitsService.checkCodexGuard({
+        codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-err' }],
+        codexHeavyStartedMs: { 'sess-err': t1000 + 2000 },
+      });
+    }
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 1);
+    assert.equal(JSON.parse(files.get(guardPath)).notified['sess-err'], 5000000);
+    sendResponse = { code: 0, stdout: 'sent', stderr: '' };
+
+    // O1: unreadable codex-guard.json (read throws) -> 0 sends across 3 calls.
+    limitsService.guardNotified = {};
+    hcCalls.length = 0;
+    readFileHandler = async () => { throw new Error('EACCES'); };
+    for (let i = 0; i < 3; i++) {
+      await limitsService.checkCodexGuard({
+        codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-unreadable' }],
+        codexHeavyStartedMs: { 'sess-unreadable': t1000 + 2000 },
+      });
+    }
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 0);
+
+    // O1: corrupt codex-guard.json -> 0 sends and corrupt file is not overwritten.
+    limitsService.guardNotified = {};
+    hcCalls.length = 0;
+    files.set(guardPath, '{corrupt json');
+    readFileHandler = async (p) => (files.has(p) ? files.get(p) : null);
+    for (let i = 0; i < 3; i++) {
+      await limitsService.checkCodexGuard({
+        codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-corrupt' }],
+        codexHeavyStartedMs: { 'sess-corrupt': t1000 + 2000 },
+      });
+    }
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 0);
+    assert.equal(files.get(guardPath), '{corrupt json');
+
+    // O1: unwritable codex-guard.json -> 0 sends across 3 calls.
+    files.clear();
+    limitsService.guardNotified = {};
+    hcCalls.length = 0;
+    writeFileHandler = async () => { throw new Error('EROFS'); };
+    for (let i = 0; i < 3; i++) {
+      await limitsService.checkCodexGuard({
+        codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-ro' }],
+        codexHeavyStartedMs: { 'sess-ro': t1000 + 2000 },
+      });
+    }
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 0);
+    writeFileHandler = async (p, text) => { files.set(p, text); };
+
+    // hc errors / unavailable / bad JSON before send do not throw or record.
     lsResponse = { code: 1, stdout: '', stderr: 'hc down' };
     await limitsService.checkCodexGuard({
-      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-err' }],
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-ls-err' }],
+      codexHeavyStartedMs: { 'sess-ls-err': t1000 + 2000 },
     });
     lsResponse = { code: 0, stdout: '{bad json', stderr: '' };
     await limitsService.checkCodexGuard({
-      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-err' }],
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-ls-err' }],
+      codexHeavyStartedMs: { 'sess-ls-err': t1000 + 2000 },
     });
-    lsResponse = {
-      code: 0,
-      stdout: JSON.stringify({ terminals: [{ address: 't20', agent: 'codex', cwd: '/home/tester/app', parent: 't10', state: 'live' }] }),
-      stderr: '',
-    };
-    sendResponse = { code: 1, stdout: '', stderr: 'send failed' };
-    await limitsService.checkCodexGuard({
-      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-err' }],
-    });
-    assert.equal(JSON.parse(files.get(guardPath)).notified['sess-err'], undefined);
-
     hcHandler = async () => { throw new Error('hc missing'); };
     await limitsService.checkCodexGuard({
       codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-throw' }],
+      codexHeavyStartedMs: { 'sess-throw': t1000 + 2000 },
     });
-    assert.equal(JSON.parse(files.get(guardPath)).notified['sess-throw'], undefined);
+    assert.equal(files.get(guardPath), undefined);
   } finally {
     hcHandler = prevHcHandler;
+    readFileHandler = prevReadHandler;
+    writeFileHandler = prevWriteHandler;
     limitsService.config = prevConfig;
+    limitsService.guardNotified = prevMem;
   }
 });

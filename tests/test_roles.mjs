@@ -299,6 +299,8 @@ try {
     assert.ok(md.includes('Длинная сессия перечитывает весь накопленный контекст на каждом шаге, её стоимость растёт быстрее числа шагов'));
     assert.ok(md.includes('Ревьюеру не давать большие файлы целиком (историю ревью, логи, сборки)'));
     assert.ok(md.includes('отчёт прошлого раунда — только раздел обязательных исправлений'));
+    assert.ok(md.includes('В задаче на 1-й раунд ревью указывает диапазон коммитов'));
+    assert.ok(!md.includes('каждый следующий раунд проверяет только обязательные исправления предыдущего'));
     assert.ok(md.includes('до 4 раундов ревью'));
     assert.ok(md.includes('`git diff --stat`'));
     assert.ok(md.includes('python3 -I /tmp/custom-herdr/mods/prodsovet/team/agent-limits.py <agent>'));

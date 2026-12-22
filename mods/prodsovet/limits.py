@@ -262,6 +262,51 @@ def codex_warn_tokens_from_config(panel_cfg):
     return int(fval)
 
 
+def codex_heavy_sessions_with_meta(
+    now=None,
+    warn_tokens=DEFAULT_CODEX_SESSION_WARN_TOKENS,
+    active_seconds=CODEX_ACTIVE_SECONDS,
+    codex_home=None,
+    home=None,
+    parse_iso=None,
+):
+    """Return (heavy_list, started_ms_by_session) for active heavy Codex sessions.
+
+    Each item in heavy_list has strictly {cwd, tokens, since, session}. Full start
+    timestamps (epoch ms) are returned separately in started_ms_by_session for
+    matching against terminal creation times without exposing extra item fields.
+    """
+    if warn_tokens is None or warn_tokens <= 0:
+        return [], {}
+    current = time.time() if now is None else float(now)
+    cutoff = current - float(active_seconds)
+    found = codex_sessions_in_window(cutoff, codex_home=codex_home, parse_iso=parse_iso)
+    entries = []
+    for s in found:
+        if s["last_ts"] < cutoff:
+            continue
+        tokens = int(s.get("session_input_tokens", s["input_tokens"]))
+        if tokens < warn_tokens:
+            continue
+        since_ts = float(s.get("session_first_ts", s["first_ts"]))
+        session_id = str(s.get("session") or "")
+        item = {
+            "cwd": _shorten_home(s["cwd"], home=HOME if home is None else home),
+            "tokens": tokens,
+            "since": datetime.fromtimestamp(since_ts).strftime("%H:%M"),
+            "session": session_id,
+        }
+        entries.append((item, int(round(since_ts * 1000.0))))
+    entries.sort(key=lambda pair: (-pair[0]["tokens"], pair[0]["since"], pair[0]["session"]))
+    heavy = []
+    started_ms = {}
+    for item, start_ms in entries:
+        heavy.append(item)
+        if item["session"] and item["session"] not in started_ms:
+            started_ms[item["session"]] = start_ms
+    return heavy, started_ms
+
+
 def codex_heavy_sessions(
     now=None,
     warn_tokens=DEFAULT_CODEX_SESSION_WARN_TOKENS,
@@ -271,26 +316,14 @@ def codex_heavy_sessions(
     parse_iso=None,
 ):
     """Return active heavy Codex sessions with only {cwd, tokens, since, session}."""
-    if warn_tokens is None or warn_tokens <= 0:
-        return []
-    current = time.time() if now is None else float(now)
-    cutoff = current - float(active_seconds)
-    found = codex_sessions_in_window(cutoff, codex_home=codex_home, parse_iso=parse_iso)
-    heavy = []
-    for s in found:
-        if s["last_ts"] < cutoff:
-            continue
-        tokens = int(s.get("session_input_tokens", s["input_tokens"]))
-        if tokens < warn_tokens:
-            continue
-        since_ts = s.get("session_first_ts", s["first_ts"])
-        heavy.append({
-            "cwd": _shorten_home(s["cwd"], home=HOME if home is None else home),
-            "tokens": tokens,
-            "since": datetime.fromtimestamp(since_ts).strftime("%H:%M"),
-            "session": str(s.get("session") or ""),
-        })
-    heavy.sort(key=lambda item: (-item["tokens"], item["since"], item["session"]))
+    heavy, _started = codex_heavy_sessions_with_meta(
+        now=now,
+        warn_tokens=warn_tokens,
+        active_seconds=active_seconds,
+        codex_home=codex_home,
+        home=home,
+        parse_iso=parse_iso,
+    )
     return heavy
 
 
@@ -602,14 +635,15 @@ def main(argv=None):
     if args.panel_config:
         result["providers"] = {}
         result["codexHeavy"] = []
+        result["codexHeavyStartedMs"] = {}
         warn_tokens = codex_warn_tokens_from_config(panel_cfg)
         if config.get("codex") is True and (not isinstance(allowed_agents, list) or "codex" in allowed_agents) and warn_tokens > 0:
             def run_heavy(wt=warn_tokens):
                 try:
-                    return codex_heavy_sessions(warn_tokens=wt, home=HOME)
+                    return codex_heavy_sessions_with_meta(warn_tokens=wt, home=HOME)
                 except Exception:
-                    return []
-            tasks.append((None, "codexHeavy", run_heavy))
+                    return [], {}
+            tasks.append((None, "__codexHeavyPair__", run_heavy))
 
     def run_one(fn):
         try:
@@ -620,7 +654,9 @@ def main(argv=None):
     if len(tasks) == 1:
         section, key, fn = tasks[0]
         value = run_one(fn)
-        if section:
+        if key == "__codexHeavyPair__" and isinstance(value, tuple) and len(value) == 2:
+            result["codexHeavy"], result["codexHeavyStartedMs"] = value
+        elif section:
             result[section][key] = value
         else:
             result[key] = value
@@ -629,7 +665,9 @@ def main(argv=None):
             futures = [(section, key, pool.submit(run_one, fn)) for section, key, fn in tasks]
             for section, key, future in futures:
                 value = future.result()
-                if section:
+                if key == "__codexHeavyPair__" and isinstance(value, tuple) and len(value) == 2:
+                    result["codexHeavy"], result["codexHeavyStartedMs"] = value
+                elif section:
                     result[section][key] = value
                 else:
                     result[key] = value

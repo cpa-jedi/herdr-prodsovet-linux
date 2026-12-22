@@ -279,13 +279,15 @@ class HermesLocalAdapterTests(unittest.TestCase):
         ]) + '\n', encoding='utf-8')
         os.utime(s_last, (now - 10, now - 10))
 
-        found = limits.codex_heavy_sessions(now=now, warn_tokens=5_000_000, codex_home=self.root, home=fake_home)
+        found, started_ms = limits.codex_heavy_sessions_with_meta(now=now, warn_tokens=5_000_000, codex_home=self.root, home=fake_home)
         self.assertEqual(len(found), 2)
         self.assertEqual(set(found[0].keys()), {'cwd', 'tokens', 'since', 'session'})
         self.assertEqual(found[0]['cwd'], '~/work/alpha')
         self.assertEqual(found[0]['tokens'], 16_500_000)
         self.assertEqual(found[0]['session'], 'uuid-heavy')
         self.assertEqual(found[0]['since'], datetime.fromtimestamp(now - 3600).strftime('%H:%M'))
+        self.assertEqual(started_ms['uuid-heavy'], int(round((now - 3600) * 1000.0)))
+        self.assertEqual(started_ms['s4'], int(round((now - 4000) * 1000.0)))
         self.assertEqual(found[1]['cwd'], '~/work/delta')
         self.assertEqual(found[1]['tokens'], 5_000_000)
         self.assertEqual(found[1]['session'], 's4')
@@ -302,7 +304,7 @@ class HermesLocalAdapterTests(unittest.TestCase):
         self.assertEqual(limits.codex_warn_tokens_from_config({'codexSessionWarnTokens': True}), 5_000_000)
         self.assertEqual(limits.codex_warn_tokens_from_config({'codexSessionWarnTokens': 'bad'}), 5_000_000)
 
-        # Panel CLI includes codexHeavy only when codex enabled and warn_tokens > 0.
+        # Panel CLI includes codexHeavy and codexHeavyStartedMs only when codex enabled and warn_tokens > 0.
         folder = self.root / 'mod2'
         folder.mkdir()
         script = folder / 'limits.py'
@@ -312,21 +314,24 @@ class HermesLocalAdapterTests(unittest.TestCase):
         with patch.object(limits, '__file__', str(script)), \
              patch.object(limits, 'HOME', fake_home), \
              patch.object(limits, 'codex', return_value={'5h': {'used': 50, 'minutes': 300, 'resets': None}}), \
-             patch.object(limits, 'codex_heavy_sessions', return_value=found) as mock_heavy, \
+             patch.object(limits, 'codex_heavy_sessions_with_meta', return_value=(found, started_ms)) as mock_heavy, \
              contextlib.redirect_stdout(io.StringIO()) as out:
             limits.main(['--panel-config', str(panel_cfg)])
         payload = json.loads(out.getvalue())
         self.assertEqual(payload['codexHeavy'], found)
+        self.assertEqual(payload['codexHeavyStartedMs'], started_ms)
         mock_heavy.assert_called_once()
 
         panel_cfg_off = self.root / 'panel-off.json'
         panel_cfg_off.write_text(json.dumps({'version': 1, 'agents': ['codex'], 'codexSessionWarnTokens': 0, 'providers': []}), encoding='utf-8')
         with patch.object(limits, '__file__', str(script)), \
              patch.object(limits, 'codex', return_value={'5h': {'used': 50, 'minutes': 300, 'resets': None}}), \
-             patch.object(limits, 'codex_heavy_sessions', side_effect=AssertionError('must not run when 0')), \
+             patch.object(limits, 'codex_heavy_sessions_with_meta', side_effect=AssertionError('must not run when 0')), \
              contextlib.redirect_stdout(io.StringIO()) as out_off:
             limits.main(['--panel-config', str(panel_cfg_off)])
-        self.assertEqual(json.loads(out_off.getvalue())['codexHeavy'], [])
+        payload_off = json.loads(out_off.getvalue())
+        self.assertEqual(payload_off['codexHeavy'], [])
+        self.assertEqual(payload_off['codexHeavyStartedMs'], {})
 
 
 if __name__ == '__main__':

@@ -12,6 +12,8 @@ import {
 export const POLL_MS = 180000;
 export const SHARED_LIMITS_KEY = "prodsovet.limits.v1";
 export const GUARD_TIMEOUT_MS = 5000;
+export const GUARD_SEND_TIMEOUT_MS = 75000;
+const GUARD_CLOCK_SKEW_MS = 5000;
 const GUARD_VERSION = 1;
 const GUARD_MAX_ENTRIES = 500;
 const SAFE_ADDRESS_RE = /^[A-Za-z0-9_.:/-]+$/;
@@ -112,21 +114,31 @@ async function resolvePhysicalPath(rawPath, cache, timeout = GUARD_TIMEOUT_MS) {
   return resolved;
 }
 
-function parseGuardState(rawText) {
-  if (!rawText || typeof rawText !== "string") return {};
+function parseGuardFile(rawText) {
+  if (rawText === null || rawText === undefined) {
+    return { status: "missing", notified: {} };
+  }
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return { status: "error", notified: {} };
+  }
   try {
     const parsed = JSON.parse(rawText);
-    const src = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed.notified : null;
-    if (!src || typeof src !== "object" || Array.isArray(src)) return {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { status: "error", notified: {} };
+    }
+    const src = parsed.notified;
+    if (!src || typeof src !== "object" || Array.isArray(src)) {
+      return { status: "error", notified: {} };
+    }
     const out = {};
     for (const [id, val] of Object.entries(src)) {
       if (typeof id === "string" && id && typeof val === "number" && Number.isFinite(val) && val > 0) {
         out[id] = Math.floor(val);
       }
     }
-    return out;
+    return { status: "ok", notified: out };
   } catch {
-    return {};
+    return { status: "error", notified: {} };
   }
 }
 
@@ -152,10 +164,22 @@ function parseHcTerminals(stdout) {
   }
 }
 
-export async function findCodexTerminal(sessionCwd, terminals, { home = null, resolvePath = null } = {}) {
+function toEpochMs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  return value < 1e11 ? Math.round(value * 1000) : Math.round(value);
+}
+
+export async function findCodexTerminal(
+  sessionCwd,
+  terminals,
+  { home = null, resolvePath = null, sessionStartedMs = null, getCreatedMs = null } = {},
+) {
   if (!Array.isArray(terminals) || !terminals.length || typeof sessionCwd !== "string" || !sessionCwd.trim()) {
     return null;
   }
+  const startMs = toEpochMs(sessionStartedMs);
+  if (startMs === null) return null;
+
   const cache = new Map();
   const resolver = resolvePath ?? ((p) => resolvePhysicalPath(p, cache));
   const targetExpanded = expandHomePath(sessionCwd, home);
@@ -169,22 +193,43 @@ export async function findCodexTerminal(sessionCwd, terminals, { home = null, re
     }
   }
 
+  const sameCwd = [];
   for (const term of terminals) {
     if (!term || typeof term !== "object") continue;
-    if (term.state && term.state !== "live") continue;
+    if (term.state !== "live") continue;
     const agent = typeof term.agent === "string" ? term.agent.trim().toLowerCase() : "";
     if (!CODEX_AGENT_KEYS.has(agent)) continue;
     if (typeof term.address !== "string" || !SAFE_ADDRESS_RE.test(term.address)) continue;
     if (typeof term.cwd !== "string" || !term.cwd.trim()) continue;
     const termPhys = await resolver(expandHomePath(term.cwd, home));
     if (!termPhys || termPhys !== targetPhys) continue;
-    const parent = typeof term.parent === "string" ? term.parent.trim() : "";
-    if (!parent || !SAFE_ADDRESS_RE.test(parent)) continue;
-    const parentTerm = byAddr.get(parent);
-    if (parentTerm && parentTerm.state && parentTerm.state !== "live") continue;
-    return { address: term.address, parent };
+    sameCwd.push(term);
   }
-  return null;
+  if (!sameCwd.length) return null;
+
+  const eligible = [];
+  for (const term of sameCwd) {
+    let createdMs = toEpochMs(term.created_ms);
+    if (createdMs === null && typeof getCreatedMs === "function") {
+      createdMs = toEpochMs(await getCreatedMs(term.address));
+    }
+    if (createdMs === null) {
+      // Cannot prove whether this Codex terminal existed before the session started.
+      return null;
+    }
+    if (createdMs <= startMs + GUARD_CLOCK_SKEW_MS) {
+      eligible.push(term);
+    }
+  }
+  // Require an unambiguous match among live Codex terminals that existed at session start.
+  if (eligible.length !== 1) return null;
+
+  const match = eligible[0];
+  const parent = typeof match.parent === "string" ? match.parent.trim() : "";
+  if (!parent || !SAFE_ADDRESS_RE.test(parent) || parent === match.address) return null;
+  const parentTerm = byAddr.get(parent);
+  if (!parentTerm || parentTerm.state !== "live") return null;
+  return { address: match.address, parent };
 }
 
 async function ensureDataDir() {
@@ -219,6 +264,7 @@ export class LimitsService {
     this.inFlight = null;
     this.subscribers = new Set();
     this.configReady = false;
+    this.guardNotified = {};
   }
 
   get disabled() {
@@ -295,36 +341,50 @@ export class LimitsService {
   }
 
   async readGuardFile() {
-    if (typeof herdr.readTextFile !== "function") return { raw: null, notified: {} };
+    if (typeof herdr.readTextFile !== "function") return { status: "error", raw: null, notified: {} };
     try {
       const raw = await herdr.readTextFile(GUARD_FILE());
-      return { raw, notified: parseGuardState(raw) };
+      const parsed = parseGuardFile(raw);
+      return { status: parsed.status, raw, notified: parsed.notified };
     } catch {
-      return { raw: null, notified: {} };
+      return { status: "error", raw: null, notified: {} };
     }
   }
 
   async writeGuardUpdates(updates) {
-    if (!Object.keys(updates).length || typeof herdr.writeTextFile !== "function") return;
+    if (!Object.keys(updates).length) return true;
+    if (typeof herdr.writeTextFile !== "function") return false;
     await ensureDataDir();
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { raw, notified } = await this.readGuardFile();
+      const state = await this.readGuardFile();
+      if (state.status === "error") return false;
+      const merged = { ...this.guardNotified };
+      for (const [id, val] of Object.entries(state.notified)) {
+        const cur = typeof merged[id] === "number" ? merged[id] : 0;
+        if (val > cur) merged[id] = val;
+      }
       let changed = false;
       for (const [id, level] of Object.entries(updates)) {
-        const cur = typeof notified[id] === "number" ? notified[id] : 0;
-        if (level > cur) {
-          notified[id] = level;
+        const diskCur = typeof state.notified[id] === "number" ? state.notified[id] : 0;
+        if (level > diskCur) {
+          const cur = typeof merged[id] === "number" ? merged[id] : 0;
+          merged[id] = Math.max(cur, level);
           changed = true;
         }
       }
-      if (!changed) return;
+      if (!changed && state.status === "ok") {
+        this.guardNotified = merged;
+        return true;
+      }
       try {
-        await herdr.writeTextFile(GUARD_FILE(), serializeGuardState(notified), raw);
-        return;
+        await herdr.writeTextFile(GUARD_FILE(), serializeGuardState(merged), state.raw);
+        this.guardNotified = merged;
+        return true;
       } catch {
-        // Retry once on CAS conflict; swallow transient IO failures.
+        // Retry once on CAS conflict; return false if still failing so caller skips send.
       }
     }
+    return false;
   }
 
   async checkCodexGuard(snapshot) {
@@ -335,7 +395,21 @@ export class LimitsService {
     if (typeof herdr.hc !== "function" && typeof herdr.exec !== "function") return;
 
     try {
-      const { notified } = await this.readGuardFile();
+      const state = await this.readGuardFile();
+      if (state.status === "error") {
+        // File exists but is unreadable/corrupt: never overwrite or spam notifications.
+        return;
+      }
+      for (const [id, val] of Object.entries(state.notified)) {
+        const cur = typeof this.guardNotified[id] === "number" ? this.guardNotified[id] : 0;
+        if (val > cur) this.guardNotified[id] = val;
+      }
+
+      const startedMap =
+        snapshot.codexHeavyStartedMs && typeof snapshot.codexHeavyStartedMs === "object" && !Array.isArray(snapshot.codexHeavyStartedMs)
+          ? snapshot.codexHeavyStartedMs
+          : {};
+
       const pending = [];
       for (const entry of heavy) {
         if (!entry || typeof entry !== "object") continue;
@@ -345,9 +419,11 @@ export class LimitsService {
         if (!session || !cwd) continue;
         const level = codexWarnLevel(tokens, warnTokens);
         if (level <= 0) continue;
-        const prev = typeof notified[session] === "number" ? notified[session] : 0;
+        const prev = typeof this.guardNotified[session] === "number" ? this.guardNotified[session] : 0;
         if (level <= prev) continue;
-        pending.push({ session, cwd, tokens, level });
+        const startedMs = toEpochMs(startedMap[session]);
+        if (startedMs === null) continue;
+        pending.push({ session, cwd, tokens, level, startedMs });
       }
       if (!pending.length) return;
 
@@ -358,23 +434,46 @@ export class LimitsService {
 
       const home = typeof herdr.home === "function" ? herdr.home() : null;
       const pathCache = new Map();
+      const createdCache = new Map();
       const resolvePath = (p) => resolvePhysicalPath(p, pathCache, GUARD_TIMEOUT_MS);
-      const updates = {};
+      const getCreatedMs = async (address) => {
+        if (createdCache.has(address)) return createdCache.get(address);
+        let value = null;
+        try {
+          const res = await hcRun(["get", address, "--json"], GUARD_TIMEOUT_MS);
+          if (res?.code === 0 && typeof res.stdout === "string" && res.stdout.trim()) {
+            const parsed = JSON.parse(res.stdout);
+            value = toEpochMs(parsed?.created_ms);
+          }
+        } catch {
+          value = null;
+        }
+        createdCache.set(address, value);
+        return value;
+      };
 
       for (const item of pending) {
-        const match = await findCodexTerminal(item.cwd, terminals, { home, resolvePath });
+        const match = await findCodexTerminal(item.cwd, terminals, {
+          home,
+          resolvePath,
+          sessionStartedMs: item.startedMs,
+          getCreatedMs,
+        });
         if (!match) continue;
+
+        // Persist threshold BEFORE sending so a timeout (possible delivery) or IO failure never spams.
+        const prev = typeof this.guardNotified[item.session] === "number" ? this.guardNotified[item.session] : 0;
+        if (item.level <= prev) continue;
+        this.guardNotified[item.session] = item.level;
+        const saved = await this.writeGuardUpdates({ [item.session]: item.level });
+        if (!saved) continue;
+
         const msg = `Сторож Codex: сессия ${match.address} (${item.cwd}) набрала ${formatTokensShort(item.tokens)} входных токенов. Закрой её (hc kill/rm) и следующий раунд веди в новой сессии — правила ролей.`;
         try {
-          const sendRes = await hcRun(["send", match.parent, msg], GUARD_TIMEOUT_MS);
-          if (sendRes?.code === 0) updates[item.session] = item.level;
+          await hcRun(["send", match.parent, msg], GUARD_SEND_TIMEOUT_MS);
         } catch {
-          // Transient hc send failure: do not record so next timer tick retries.
+          // Timeout or transport error may still deliver (draft wait up to 60s): keep recorded threshold.
         }
-      }
-
-      if (Object.keys(updates).length) {
-        await this.writeGuardUpdates(updates);
       }
     } catch {
       // Never break the limits poller or UI block when hc is unavailable or fails.
