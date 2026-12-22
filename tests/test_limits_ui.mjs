@@ -848,6 +848,87 @@ await test('alpha() handles 3/6/4/8-digit hex colors, multiplies 8-digit alpha, 
   }
 });
 
+await test('CloseRouter renders compact per-key rows, fallback totals without keys, and moves tokens to tooltip', () => {
+  propsNow = { role: 'limits' };
+  const prevData = limitsService.data;
+  const prevShared = sharedState.get('prodsovet.limits.v1');
+  try {
+    const baseCr = {
+      balance: 9.36,
+      D: { cost: 0.124, prompt_tokens: 12000, completion_tokens: 1800, cache_read_tokens: 4000, cache_creation_tokens: 0, requests: 5 },
+      '7D': { cost: 0.15, prompt_tokens: 50000, completion_tokens: 7000, cache_read_tokens: 10000, cache_creation_tokens: 0, requests: 12 },
+      '30D': { cost: 6.84, prompt_tokens: 200000, completion_tokens: 30000, cache_read_tokens: 50000, cache_creation_tokens: 5000, requests: 80 },
+    };
+    const withKeys = {
+      at: Math.floor(Date.now() / 1000),
+      providers: {
+        cr: {
+          ...baseCr,
+          keys: [
+            { name: 'Hermes', D: 0.004, '7D': 0.03, '30D': 6.72 },
+            { name: 'Pi', D: 0.12, '7D': 0.12, '30D': 0.12 },
+          ],
+        },
+      },
+    };
+    limitsService.data = withKeys;
+    sharedState.set('prodsovet.limits.v1', withKeys);
+    const view = new ProdSovet();
+    view.init({}, dummyCx);
+    const tree = view.render(dummyCx);
+
+    const cr = findById(tree, 'limits-provider-cr');
+    assert.ok(cr);
+    const crText = collectText(cr).join(' ');
+    assert.ok(crText.includes('CloseRouter'));
+    assert.ok(crText.includes('$9.36'));
+    assert.ok(crText.includes('Hermes'));
+    assert.ok(crText.includes('<$0.01'));
+    assert.ok(crText.includes('$0.03'));
+    assert.ok(crText.includes('$6.72'));
+    assert.ok(crText.includes('Pi'));
+    assert.ok(crText.includes('$0.12'));
+    // Tokens row removed from CloseRouter block and moved to tooltip.
+    assert.equal(crText.includes('in 12k'), false);
+    assert.equal(crText.includes('cache 4k'), false);
+    assert.ok(cr.attrs.tooltip.includes('in 12k'));
+    assert.ok(cr.attrs.tooltip.includes('out 2k'));
+    assert.ok(cr.attrs.tooltip.includes('cache 4k'));
+    assert.ok(cr.attrs.tooltip.includes('5 req'));
+
+    // One header row + two key rows; key name truncates on narrow width.
+    assert.equal(cr._children.length, 3);
+    const keyRow0 = findById(cr, 'limits-provider-cr-key-0');
+    const keyRow1 = findById(cr, 'limits-provider-cr-key-1');
+    assert.ok(keyRow0);
+    assert.ok(keyRow1);
+    assert.equal(keyRow0._children[0].attrs.truncate, true);
+    assert.equal(keyRow0._children[0].attrs.min_w, 0);
+    assert.deepEqual(collectText(keyRow0), ['Hermes', 'D', '<$0.01', '7D', '$0.03', '30D', '$6.72']);
+    assert.deepEqual(collectText(keyRow1), ['Pi', 'D', '$0.12', '7D', '$0.12', '30D', '$0.12']);
+
+    // Fallback when keys are empty or unavailable: single totals line, no tokens line.
+    for (const fallbackCr of [baseCr, { ...baseCr, keys: [] }]) {
+      const snap = { at: Math.floor(Date.now() / 1000), providers: { cr: fallbackCr } };
+      limitsService.data = snap;
+      sharedState.set('prodsovet.limits.v1', snap);
+      const fbTree = view.render(dummyCx);
+      const fb = findById(fbTree, 'limits-provider-cr');
+      assert.equal(fb._children.length, 2);
+      const fbText = collectText(fb).join(' ');
+      assert.ok(fbText.includes('$9.36'));
+      assert.ok(fbText.includes('$0.12'));
+      assert.ok(fbText.includes('$0.15'));
+      assert.ok(fbText.includes('$6.84'));
+      assert.equal(fbText.includes('in 12k'), false);
+      assert.ok(fb.attrs.tooltip.includes('in 12k'));
+    }
+  } finally {
+    limitsService.data = prevData;
+    sharedState.set('prodsovet.limits.v1', prevShared);
+  }
+});
+
 await test('Status bar is unloaded: keeps counts/lang/palette and omits limits/spending and limits.py poll', async () => {
   execCalls.length = 0;
   propsNow = { role: 'status' };
