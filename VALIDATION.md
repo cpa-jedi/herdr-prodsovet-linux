@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: TASKS panel backed by BACKLOG.local.md (2026-12-22)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 139 Python unit tests (`OK (skipped=6)` Windows/macOS-only), and all 21 Node suites (including new `tests/test_tasks_panel.mjs` with `9` tests covering all checkbox markers `-[ ]`/`- [ ]`/`-[~]`/`- [~]`/`-[x]`/`- [X]`, case-insensitive `x`, legacy `(в работе, …)` prefix, `(выпуск <tag>)` suffix, sections and fenced code blocks, byte-preserving single-line status/release edits, moving completed tasks into `## Сделано` and creating missing sections, appending into `## Новые` with CRLF preservation, missing-file template creation, non-git / no-folder states, UI rendering with `Сделано` collapsed by default, status cycle, inline release editing, `file-tabs.js` `workspace.panels` migration and open-task counter badge, zero `InputState.new` / `setShared` / `cx.notify` calls in `render()`, external modification conflict reload without overwrite, and `watchFolder` reload without render timers; and `45` themes in `tests/test_theme_matrix.mjs` validating `1772` color attrs per theme across `PA-Advanced` and `PA-Light`), `All package checks passed.`
+- Personal username / home path scan (`git grep`) exited `1` (no matches); `git diff --check` exited `0`.
+- `CHECKSUMS.sha256` was updated for the 11 files added or touched by this task (5 unrelated entries already differed on base `941e6a0`).
+- Not checked live in this worktree step: interactive rendering inside a running Herdr GUI window (assessed after merge and install).
+
 ## Unreleased: OPEN PROJECT multi-role toggles, per-role models and sidebar display (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

@@ -110,8 +110,10 @@ terminal to paste its path. Dropped onto a terminal on another machine, a local 
 copied there by Herdr. A file another program changes reloads in its tab unless you have
 unsaved edits.
 
-**Changes, GitHub and Issues.** Review and commit, see the branch, its pull request and
-workflows, and read, create and edit issues through your `gh`. While Changes is on screen
+**Changes, GitHub, Issues and Tasks.** Review and commit, see the branch, its pull request and
+workflows, read, create and edit issues through your `gh`, and track project tasks in
+`BACKLOG.local.md` right beside the terminal (quick capture into `## Новые`, status cycling,
+move to `## Сделано`, and release tags, keeping untouched lines byte-for-byte intact). While Changes is on screen
 it suggests a commit subject by itself: this runs your own Codex CLI, if it is
 installed, and sends excerpts of the diff through your Codex account. Without Codex it
 runs your Claude Code once (`claude -p` with Haiku, no tools) and sends them through your

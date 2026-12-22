@@ -334,9 +334,14 @@ export default class Tabs extends View {
       setShared("workspace.panels", [...new Set([...listOr(shared("workspace.panels"), ["files"]), "issues"])]);
       setShared("prodsovet.panels", 2);
     }
+    if (agency() && (shared("prodsovet.panels") ?? 0) < 3 && find(root, "tasks")) {
+      setShared("workspace.panels", [...new Set([...listOr(shared("workspace.panels"), ["files"]), "tasks"])]);
+      setShared("prodsovet.panels", 3);
+    }
     const enabled = listOr(shared("workspace.panels"), ["files", "changes"]).filter((id) => find(root, id));
+    const taskCount = space?.id ? (shared("prodsovet.tasks.counts")?.[space.id] ?? null) : null;
     this.syncPanel(unified && space ? { ...space, id: context.key } : space, panel, body, enabled);
-    const panelButton = (id, label, glyph) => {
+    const panelButton = (id, label, glyph, count = null) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(metric("tabs.button")).px(8).gap(5).flex_none().items_center().rounded(radius(6))
         .text_size(fontSize("tabs.action")).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
@@ -344,7 +349,8 @@ export default class Tabs extends View {
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
-        }).child(svg(glyph).size(agency() ? 15 : 14)).child(label);
+        }).child(svg(glyph).size(agency() ? 15 : 14)).child(label)
+        .when(typeof count === "number" && count > 0, el => el.child(div().flex_none().text_size(fontSize("files.meta")).text_color(on ? t.muted : t.dim).child(String(count))));
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) unified ? nextProjectTab(e.delta.y > 0 ? -1 : 1) : run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
@@ -362,6 +368,7 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", L("Changes", "Изменения"), icon("changes", "mods/changes/changes.svg"))))
       .when(enabled.includes("github"), el => el.child(panelButton("github", "GitHub", icon("pr", "mods/workspace-chrome/branch.svg"))))
       .when(enabled.includes("issues"), el => el.child(panelButton("issues", L("Issues", "Задачи"), "mods/prodsovet/art/px/issue.svg")))
+      .when(enabled.includes("tasks"), el => el.child(panelButton("tasks", L("Tasks", "Задачи"), "mods/prodsovet/art/px/check.svg", taskCount)))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

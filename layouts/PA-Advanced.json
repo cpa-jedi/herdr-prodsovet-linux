@@ -162,6 +162,16 @@
                               "role": "issues"
                             }
                           }
+                        },
+                        {
+                          "id": "tasks",
+                          "type": "block",
+                          "content": {
+                            "mod": "prodsovet",
+                            "props": {
+                              "role": "tasks"
+                            }
+                          }
                         }
                       ],
                       "active": "files"
