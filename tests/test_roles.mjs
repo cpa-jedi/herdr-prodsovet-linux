@@ -317,12 +317,22 @@ try {
     const winMd = M.renderRulesMarkdown({ dataDir: 'C:\\Users\\dev\\.config\\herdr-app\\data\\prodsovet' });
     assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\hc-approve.py'));
     assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\agent-limits.py'));
+    // Hard stop after 4 review rounds & separate round reports (HPS-A54).
+    assert.ok(md.includes('Каждый раунд ревью — отдельный файл отчёта (`<ID>-review-r<N>.md`)'));
+    assert.ok(md.includes('отчёты не дописываются в один файл'));
+    assert.ok(md.includes('После 4-го раунда оркестратор **обязан остановиться**'));
+    assert.ok(md.includes('даже если вердикт FAIL; продолжать — только с согласия пользователя'));
+    assert.ok(md.includes('Находки, которые не являются обязательными исправлениями прошлого раунда, — новая задача, её решает пользователь'));
+    assert.ok(md.includes('Если сторож Codex сообщил о тяжёлой сессии — закрыть её и продолжать в новой'));
+    assert.ok(md.includes('Пишет вердикт каждого раунда в отдельный файл'));
+    assert.ok(md.includes('со 2-го раунда проверяет только обязательные исправления прошлого раунда и не ищет новое'));
+    assert.ok(md.includes('отдельным списком «вне раунда», они не влияют на вердикт'));
     const roleRulesOnly = md.slice(md.indexOf('## Правила ролей'), md.indexOf('## Уборка после задачи'));
-    assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini)`, 'i').test(roleRulesOnly));
+    assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini)`, 'i').test(roleRulesOnly.replace(/сторож Codex/g, 'сторож')));
     const rulesPart = md.slice(md.indexOf('## Правила ролей'));
     assert.ok(!rulesPart.includes('/home/'));
     assert.ok(!new RegExp(`(?:${'il' + 'ya'}|${'dan' + 'iel'})`, 'i').test(rulesPart));
-    assert.ok(M.byteLength(md) < 16384);
+    assert.ok(M.byteLength(md) < 24576);
   });
 
   // ── Service + real filesystem / git / CAS concurrency tests ──
