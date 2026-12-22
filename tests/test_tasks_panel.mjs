@@ -926,22 +926,49 @@ await test('R5 round 3: one-shot watcher re-arms strictly before readTextFile on
   await flush();
 
   // Normal watcher event when idle: next watchFolder MUST occur before readTextFile.
+  // Hold the first automatic read, verify re-arm, fire a second watcher event before
+  // the first read completes, then finish it and assert an automatic follow-up read.
+  let releaseFirstRead;
+  let idleReads = 0;
+  onRead = async (p) => {
+    idleReads++;
+    if (idleReads === 1) {
+      await new Promise((resolve) => { releaseFirstRead = resolve; });
+      return '## Новые\n-[ ] first\n-[ ] second\n';
+    }
+    return disk.get(p);
+  };
+  const watchCountBefore = watchEntries.length;
   eventLog.length = 0;
   disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] first\n-[ ] second\n');
   watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
   await flush();
   assert.equal(eventLog[0], 'watch:/repo');
   assert.equal(eventLog[1], 'read:/repo/BACKLOG.local.md');
-  assert.equal(view.parsed.openCount, 2);
-  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 2);
+  assert.equal(watchEntries.length, watchCountBefore + 1);
+  assert.equal(view.loading, true);
+
+  // Second external edit and watcher event while the first automatic read is still held.
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] first\n-[ ] second\n-[ ] third-in-window\n');
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
+  await flush();
+  assert.equal(watchEntries.length, watchCountBefore + 2);
+  assert.equal(eventLog.filter((e) => e === 'read:/repo/BACKLOG.local.md').length, 1);
+
+  onRead = null;
+  releaseFirstRead();
+  await flush();
+  assert.equal(eventLog.filter((e) => e === 'read:/repo/BACKLOG.local.md').length, 2);
+  assert.equal(view.parsed.openCount, 3);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 3);
 
   // External write during busy triggers exactly one follow-up read after save finishes.
   let releaseAfterWrite;
   onAfterWrite = async (p, content) => {
-    disk.set(p, `${content}-[ ] fourth\n`);
+    disk.set(p, `${content}-[ ] fifth\n`);
     await new Promise((resolve) => { releaseAfterWrite = resolve; });
   };
-  view.newInput.text = 'third';
+  view.newInput.text = 'fourth';
   view.addTask(cx);
   await flush();
   assert.equal(view.busy, true);
@@ -952,7 +979,7 @@ await test('R5 round 3: one-shot watcher re-arms strictly before readTextFile on
   releaseAfterWrite();
   await flush();
   assert.equal(eventLog.filter((e) => e === 'read:/repo/BACKLOG.local.md').length, 1);
-  assert.equal(view.parsed.openCount, 4);
-  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 4);
+  assert.equal(view.parsed.openCount, 5);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 5);
   view.close();
 });
