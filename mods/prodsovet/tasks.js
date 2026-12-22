@@ -349,13 +349,14 @@ export class Tasks {
     this.watcher?.cancel();
   }
 
-  makeTarget(task) {
+  makeTarget(task, context = this.context, snapshot = this.rawText) {
     return {
       lineIndex: task.lineIndex,
       rawLine: task.rawLine,
       sectionKind: task.sectionKind,
       sectionTitle: task.sectionTitle,
-      snapshot: this.rawText,
+      snapshot,
+      context,
     };
   }
 
@@ -420,7 +421,7 @@ export class Tasks {
           if (!this.current(context)) return;
           if (!paths?.some((p) => samePath(p, file) || samePath(p, root))) continue;
           if (this.busy || this.loading) this.refreshPending = true;
-          else this.refresh(acx, true);
+          else this.scheduleRefresh(acx);
         }
       } catch { /* Focus changes trigger the next refresh when folder watching is unavailable. */ } finally {
         if (this.context === context && this.watched === root) this.watched = null;
@@ -497,8 +498,7 @@ export class Tasks {
     });
   }
 
-  createFile(cx) {
-    const context = this.context;
+  createFile(cx, context = this.context) {
     if (!this.file || this.on || this.busy || this.state !== "missing" || !this.current(context)) return;
     const file = this.file, spaceId = context.space;
     const content = createTemplate(basename(this.root));
@@ -523,8 +523,7 @@ export class Tasks {
     });
   }
 
-  mutate(cx, applyFn, { onSuccess = null, retryOnCas = false } = {}) {
-    const context = this.context;
+  mutate(cx, applyFn, { onSuccess = null, retryOnCas = false, context = this.context } = {}) {
     if (!this.file || this.on || this.busy || this.state !== "ready" || !this.current(context)) return;
     const file = this.file, spaceId = context.space;
     this.busy = true;
@@ -597,10 +596,16 @@ export class Tasks {
     });
   }
 
-  cycleTask(task, cx) {
-    const target = this.makeTarget(task);
+  cycleTask(task, cx, target = this.makeTarget(task)) {
+    if (!this.current(target.context)) return;
+    if (typeof target.snapshot === "string" && target.snapshot !== this.rawText) {
+      this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
+      cx?.notify?.();
+      return;
+    }
     const next = nextStatus(task.status);
     this.mutate(cx, (fresh) => setTaskStatusInText(fresh, target, next), {
+      context: target.context,
       onSuccess: () => {
         if (this.editingRelease === task.lineIndex) {
           this.editingRelease = null;
@@ -610,8 +615,13 @@ export class Tasks {
     });
   }
 
-  openReleaseEditor(task, cx) {
-    if (this.on || this.busy || !this.current(this.context)) return;
+  openReleaseEditor(task, cx, target = this.makeTarget(task)) {
+    if (this.on || this.busy || !this.current(target.context)) return;
+    if (typeof target.snapshot === "string" && target.snapshot !== this.rawText) {
+      this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
+      cx?.notify?.();
+      return;
+    }
     if (this.editingRelease === task.lineIndex) {
       this.editingRelease = null;
       this.editingTarget = null;
@@ -619,17 +629,18 @@ export class Tasks {
       return;
     }
     this.editingRelease = task.lineIndex;
-    this.editingTarget = this.makeTarget(task);
+    this.editingTarget = target;
     this.releaseInput.set_value(task.release ?? "");
     cx?.timer?.after?.(20, () => this.releaseInput.focus());
     cx?.notify?.();
   }
 
   saveRelease(cx) {
-    if (!this.editingTarget) return;
+    if (!this.editingTarget || !this.current(this.editingTarget.context)) return;
     const target = this.editingTarget;
     const value = this.releaseInput.value();
     this.mutate(cx, (fresh) => setTaskReleaseInText(fresh, target, value), {
+      context: target.context,
       onSuccess: () => {
         this.editingRelease = null;
         this.editingTarget = null;
@@ -672,10 +683,11 @@ export class Tasks {
     return sec.title || (labelFont() ? L("OTHER", "ПРОЧЕЕ") : L("Other", "Прочее"));
   }
 
-  taskRow(t, task) {
+  taskRow(t, task, ctxSnap, rawSnap) {
     const canEdit = !this.on;
     const isDone = task.status === "done";
     const editing = this.editingRelease === task.lineIndex;
+    const target = this.makeTarget(task, ctxSnap, rawSnap);
     const nextHint = task.status === "new"
       ? L("Mark in progress", "Отметить «в работе»")
       : task.status === "wip"
@@ -685,7 +697,7 @@ export class Tasks {
       .hover((s) => s.bg(t.hover))
       .child(div().id(`task-toggle-${task.lineIndex}`).size(20).flex_none().flex().items_center().justify_center().rounded(radius(4))
         .tooltip(canEdit ? nextHint : L("Read-only on remote machine", "Только чтение на удалённой машине"))
-        .when(canEdit && !this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.selected)).on_click((_e, cx) => this.cycleTask(task, cx)))
+        .when(canEdit && !this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.selected)).on_click((_e, cx) => this.cycleTask(task, cx, target)))
         .when(this.busy, (e) => e.opacity(0.5))
         .child(this.statusIcon(t, task.status)))
       .child(div().flex_1().min_w(0).truncate().text_size(fontSize("files.body"))
@@ -698,7 +710,7 @@ export class Tasks {
           .bg(task.release ? alpha(t.done, "14") : t.background)
           .text_size(fontSize("files.badge")).text_color(task.release ? t.done : t.dim)
           .tooltip(task.release ? `${task.release}` : L("Set release tag", "Указать выпуск"))
-          .when(canEdit && !this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openReleaseEditor(task, cx)))
+          .when(canEdit && !this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openReleaseEditor(task, cx, target)))
           .child(div().min_w(0).truncate().child(task.release || L("release", "выпуск")))));
 
     if (!editing) return [row];
@@ -706,7 +718,7 @@ export class Tasks {
       row,
       h_flex().id(`task-release-editor-${task.lineIndex}`).flex_none().min_w(0).pl(26).pr(4).pb(4).gap(4).items_center()
         .on_key_down((e, cx) => {
-          if (e.key === "escape") {
+          if (e.key === "escape" && this.current(ctxSnap)) {
             this.editingRelease = null;
             this.editingTarget = null;
             cx.stop_propagation();
@@ -716,16 +728,16 @@ export class Tasks {
         .child(div().flex_1().min_w(0).child(this.field(t, Input.new(this.releaseInput).h(18).text_size(fontSize("files.meta")).text_color(t.foreground))))
         .child(div().id(`task-release-save-${task.lineIndex}`).h(24).px(6).flex_none().flex().items_center().rounded(radius(4))
           .border_1().border_color(t.border).text_size(fontSize("files.meta")).text_color(t.foreground)
-          .when(!this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.saveRelease(cx)))
+          .when(!this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { if (this.current(ctxSnap)) this.saveRelease(cx); }))
           .child("↵"))
         .child(div().id(`task-release-cancel-${task.lineIndex}`).h(24).px(6).flex_none().flex().items_center().rounded(radius(4))
           .text_size(fontSize("files.meta")).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { this.editingRelease = null; this.editingTarget = null; cx.notify(); })
+          .on_click((_e, cx) => { if (this.current(ctxSnap)) { this.editingRelease = null; this.editingTarget = null; cx.notify(); } })
           .child("×")),
     ];
   }
 
-  sectionsView(t) {
+  sectionsView(t, ctxSnap, rawSnap) {
     const rows = [];
     if (!this.parsed.sections.length) {
       rows.push(div().p(8).text_size(fontSize("files.hint")).text_color(t.dim)
@@ -743,7 +755,7 @@ export class Tasks {
         .child(div().flex_1().min_w(0))
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none()));
       if (open) {
-        for (const task of sec.tasks) rows.push(...this.taskRow(t, task));
+        for (const task of sec.tasks) rows.push(...this.taskRow(t, task, ctxSnap, rawSnap));
       }
     }
     return rows;
@@ -756,6 +768,10 @@ export class Tasks {
     this.winActive = active;
     if (cx && (keyChanged || regainsFocus)) this.scheduleRefresh(cx);
 
+    const ctxSnap = this.context;
+    const rawSnap = this.rawText;
+    const fileSnap = this.file;
+    const onSnap = this.on;
     const t = safeTheme(theme());
     const head = (text) => div().font_weight(appearance().weights.semibold).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(text);
     const message = this.state === "no-folder"
@@ -780,8 +796,8 @@ export class Tasks {
           .child(String(this.parsed.openCount))))
         .child(div().flex_1().min_w(0).truncate().px(4).text_size(fontSize("files.meta")).text_color(t.dim).child(this.root ? basename(this.root) : ""))
         .when(this.loading || this.busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
-        .when(ready && Boolean(this.file), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${FILENAME}`, `Открыть ${FILENAME}`), () => {
-          if (this.current(this.context)) openFile(this.file, this.on, this.context.space);
+        .when(ready && Boolean(fileSnap), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${FILENAME}`, `Открыть ${FILENAME}`), () => {
+          if (this.current(ctxSnap)) openFile(fileSnap, onSnap, ctxSnap.space);
         })))
         .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.refresh(cx))))
       .when(ready && canEdit, (el) => el.child(div().flex_none().p(6).border_b(1).border_color(t.border)
@@ -795,9 +811,9 @@ export class Tasks {
           .when(canEdit, (e) => e.child(div().id("tasks-create").h(28).px(10).flex().items_center().rounded(radius(6))
             .bg(this.busy ? t.raised : t.solid).text_color(this.busy ? t.dim : t.solid_foreground)
             .text_size(fontSize("files.meta")).font_weight(appearance().weights.semibold)
-            .when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.createFile(cx)))
+            .when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.createFile(cx, ctxSnap)))
             .child(L(`Create ${FILENAME}`, `Создать ${FILENAME}`))))
           .when(!canEdit, (e) => e.child(div().text_size(fontSize("files.meta")).text_color(t.dim).child(L("Creating files on remote machines is unavailable.", "Создание файла на удалённой машине недоступно."))))))
-        .when(ready, (el) => el.children(this.sectionsView(t))));
+        .when(ready, (el) => el.children(this.sectionsView(t, ctxSnap, rawSnap))));
   }
 }

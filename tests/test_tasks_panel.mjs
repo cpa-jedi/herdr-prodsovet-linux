@@ -40,6 +40,7 @@ const texts = [];
 const runs = [];
 const execCalls = [];
 const readCalls = [];
+const eventLog = [];
 let onBeforeWrite = null;
 let onAfterWrite = null;
 let onExec = null;
@@ -131,6 +132,7 @@ const host = {
   readTextFile: async (p, opts) => {
     if (rendering) ioDuringRender++;
     readCalls.push({ path: p, opts });
+    eventLog.push(`read:${p}`);
     if (onRead) return onRead(p, opts);
     return disk.has(p) ? disk.get(p) : null;
   },
@@ -145,6 +147,7 @@ const host = {
   },
   watchFolder: (dir) => {
     if (rendering) ioDuringRender++;
+    eventLog.push(`watch:${dir}`);
     const entry = { dir, cancelled: false, resolve: null };
     const promise = new Promise((resolve) => {
       entry.resolve = resolve;
@@ -215,6 +218,7 @@ function resetHost() {
   runs.length = 0;
   execCalls.length = 0;
   readCalls.length = 0;
+  eventLog.length = 0;
   onBeforeWrite = null;
   onAfterWrite = null;
   onExec = null;
@@ -845,4 +849,110 @@ await test('R6: render triggers zero IO, watcher cancels, timers, InputState, se
     ['files', 'github'],
   );
   assert.ok(!elements.has('panel-tasks'));
+});
+
+await test('R1/R4 round 3: stale rendered handlers ignore clicks after watcher reload or cwd switch', async () => {
+  // Duplicate tasks: watcher reloads after first "-[ ] A" is deleted, BEFORE a new render runs.
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] A\n-[ ] A\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+
+  renderSafely(view, cx);
+  const staleToggle = elements.get('task-toggle-1').events.on_click;
+  const staleOpen = elements.get('tasks-open').events.on_click;
+
+  // External delete of first task + watcher reload (no re-render!).
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] A\n');
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
+  await flush();
+  assert.equal(view.parsed.tasks.length, 1);
+  assert.equal(view.parsed.tasks[0].status, 'new');
+
+  // Clicking the stale rendered handler MUST NOT toggle the surviving second task.
+  staleToggle({}, cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), '## Новые\n-[ ] A\n');
+  assert.equal(view.parsed.tasks[0].status, 'new');
+  assert.ok(view.note);
+
+  // Stale release handler after watcher reload on duplicate done tasks.
+  disk.set('/repo/BACKLOG.local.md', '## Сделано\n-[x] Done\n-[x] Done\n');
+  view.refresh(cx);
+  await flush();
+  view.folded.delete('done');
+  renderSafely(view, cx);
+  const staleRelease = elements.get('task-release-1').events.on_click;
+  disk.set('/repo/BACKLOG.local.md', '## Сделано\n-[x] Done\n');
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
+  await flush();
+  staleRelease({}, cx);
+  assert.equal(view.editingRelease, null);
+  assert.ok(view.note);
+
+  // Switch cwd /repo -> /repo2 where the new file has identical task text.
+  renderSafely(view, cx);
+  const repo1Toggle = elements.get('task-toggle-1').events.on_click;
+  const repo1Release = elements.get('task-release-1').events.on_click;
+  const repo1Open = elements.get('tasks-open').events.on_click;
+  activeSpace = { id: 's2', name: 'second', folder: '/repo2', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/repo2', space: 's2' };
+  gitResult = { code: 0, stdout: '/repo2\n', stderr: '' };
+  disk.set('/repo2/BACKLOG.local.md', '## Сделано\n-[x] Done\n');
+  view.refresh(cx);
+  await flush();
+  runs.length = 0;
+
+  // All stale handlers from /repo must do nothing against /repo2.
+  staleOpen({}, cx);
+  repo1Open({}, cx);
+  repo1Toggle({}, cx);
+  repo1Release({}, cx);
+  await flush();
+  assert.equal(runs.length, 0);
+  assert.equal(disk.get('/repo2/BACKLOG.local.md'), '## Сделано\n-[x] Done\n');
+  assert.equal(view.editingRelease, null);
+  view.close();
+});
+
+await test('R5 round 3: one-shot watcher re-arms strictly before readTextFile on event; busy event triggers single follow-up read', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] first\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+
+  // Normal watcher event when idle: next watchFolder MUST occur before readTextFile.
+  eventLog.length = 0;
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] first\n-[ ] second\n');
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
+  await flush();
+  assert.equal(eventLog[0], 'watch:/repo');
+  assert.equal(eventLog[1], 'read:/repo/BACKLOG.local.md');
+  assert.equal(view.parsed.openCount, 2);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 2);
+
+  // External write during busy triggers exactly one follow-up read after save finishes.
+  let releaseAfterWrite;
+  onAfterWrite = async (p, content) => {
+    disk.set(p, `${content}-[ ] fourth\n`);
+    await new Promise((resolve) => { releaseAfterWrite = resolve; });
+  };
+  view.newInput.text = 'third';
+  view.addTask(cx);
+  await flush();
+  assert.equal(view.busy, true);
+  eventLog.length = 0;
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.local.md']);
+  await flush();
+  onAfterWrite = null;
+  releaseAfterWrite();
+  await flush();
+  assert.equal(eventLog.filter((e) => e === 'read:/repo/BACKLOG.local.md').length, 1);
+  assert.equal(view.parsed.openCount, 4);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 4);
+  view.close();
 });
