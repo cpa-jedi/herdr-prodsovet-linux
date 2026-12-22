@@ -144,6 +144,14 @@ def _finite_cost(value):
     return val if math.isfinite(val) else None
 
 
+def _fmt_cost(value):
+    return round(value, 6) if value == 0 or abs(value) >= 1e-6 else value
+
+
+def _is_key_list(val):
+    return isinstance(val, list) and (not val or any(isinstance(r, dict) and "id" in r for r in val))
+
+
 def _is_key_usage_list(val):
     return isinstance(val, list) and (not val or any(isinstance(r, dict) and "api_key_id" in r for r in val))
 
@@ -166,49 +174,80 @@ def api_key_rows(payload):
 
 
 def _key_list(payload):
+    """Find the list of key objects (dicts with id), or None if unrecognized."""
     if isinstance(payload, list):
-        return payload
+        return payload if _is_key_list(payload) else None
     if not isinstance(payload, dict):
-        return []
-    data = payload.get("data")
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
+        return None
+    if "data" in payload:
+        data = payload["data"]
+        if isinstance(data, list):
+            return data if _is_key_list(data) else None
+        if not isinstance(data, dict):
+            return None
         for name in KEY_LIST_CONTAINERS:
             val = data.get(name)
-            if isinstance(val, list):
+            if _is_key_list(val):
                 return val
         for val in data.values():
             if isinstance(val, list) and any(isinstance(r, dict) and "id" in r for r in val):
                 return val
+        return None
     for name in KEY_LIST_CONTAINERS:
         val = payload.get(name)
-        if isinstance(val, list):
+        if _is_key_list(val):
             return val
-    return []
+    return None
 
 
-def key_labels(payload):
-    """{str(id): display_name} from /keys response (name, else label, else title)."""
-    out = {}
-    for item in _key_list(payload):
+def _is_unsafe_label(text, known_ids, auth_key):
+    if not text:
+        return True
+    if auth_key and (text == auth_key or auth_key in text):
+        return True
+    if text in known_ids:
+        return True
+    if text.lower().startswith(("sk-", "cr-")):
+        return True
+    if len(text) >= 24 and not any(ch.isspace() for ch in text):
+        return True
+    return False
+
+
+def _parse_keys(payload):
+    """(labels_dict, ids_set) from /keys response, or (None, None) if unrecognized."""
+    items = _key_list(payload)
+    if items is None:
+        return None, None
+    labels = {}
+    ids = set()
+    for item in items:
         if not isinstance(item, dict):
             continue
         raw_id = item.get("id")
         if raw_id is None or isinstance(raw_id, bool) or str(raw_id) == "":
             continue
         kid = str(raw_id)
+        ids.add(kid)
         for field in ("name", "label", "title"):
             val = item.get(field)
             if isinstance(val, str) and val.strip():
-                out[kid] = val.strip()
+                labels[kid] = val.strip()
                 break
-    return out
+    return labels, ids
+
+
+def key_labels(payload):
+    """{str(id): display_name} from /keys response (name, else label, else title), or None."""
+    labels, _ids = _parse_keys(payload)
+    return labels
 
 
 def usage_by_key(key, today, zone=None, fetch=get):
-    """[{"name": str, "D": cost, "7D": cost, "30D": cost}] sorted by 30D desc, or None."""
+    """[{"name": str, "D": cost, "7D": cost, "30D": cost}] sorted by exact 30D desc, or None."""
     totals = {}
+    known_ids = set()
+    overflowed = set()
     for period_name, days in PERIODS:
         params = {
             "start_date": (today - timedelta(days=days - 1)).isoformat(),
@@ -226,31 +265,62 @@ def usage_by_key(key, today, zone=None, fetch=get):
             raw_id = row.get("api_key_id")
             if raw_id is None or isinstance(raw_id, bool) or str(raw_id) == "":
                 continue
+            kid = str(raw_id)
+            known_ids.add(kid)
             cost = _finite_cost(row.get("cost"))
             if cost is None:
                 continue
-            kid = str(raw_id)
             bucket = totals.setdefault(kid, {"D": 0.0, "7D": 0.0, "30D": 0.0})
-            bucket[period_name] += cost
+            updated = bucket[period_name] + cost
+            if not math.isfinite(updated):
+                overflowed.add(kid)
+            else:
+                bucket[period_name] = updated
 
     nonzero = [
-        (kid, {p: round(vals[p], 6) for p, _ in PERIODS})
+        (kid, vals)
         for kid, vals in totals.items()
-        if round(vals["30D"], 6) > 0
+        if kid not in overflowed and vals["30D"] > 0 and all(math.isfinite(vals[p]) for p, _ in PERIODS)
     ]
     if not nonzero:
         return []
 
     try:
-        labels = key_labels(fetch("/keys", key))
+        labels, key_ids = _parse_keys(fetch("/keys", key))
     except Exception:
-        labels = {}
+        return None
+    if labels is None:
+        return None
+    known_ids.update(key_ids)
 
-    out = [
-        {"name": labels.get(kid) or ("…" + kid[-4:]), **costs}
-        for kid, costs in nonzero
-    ]
-    out.sort(key=lambda item: (-item["30D"], item["name"].lower(), item["name"]))
+    prepared = []
+    for kid, vals in nonzero:
+        candidate = labels.get(kid)
+        if candidate and not _is_unsafe_label(candidate, known_ids, key):
+            base_name = candidate
+        elif len(kid) > 4:
+            base_name = "…" + kid[-4:]
+        else:
+            base_name = None
+        prepared.append((kid, vals, base_name))
+
+    prepared.sort(key=lambda item: (
+        -item[1]["30D"],
+        0 if item[2] is not None else 1,
+        (item[2] or "").lower(),
+        item[2] or "",
+        item[0],
+    ))
+
+    out = []
+    anon_idx = 0
+    for _kid, vals, base_name in prepared:
+        if base_name is None:
+            anon_idx += 1
+            name = f"key {anon_idx}"
+        else:
+            name = base_name
+        out.append({"name": name, **{p: _fmt_cost(vals[p]) for p, _ in PERIODS}})
     return out
 
 

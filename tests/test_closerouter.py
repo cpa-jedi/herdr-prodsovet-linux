@@ -171,7 +171,7 @@ class CloseRouter(unittest.TestCase):
         self.assertNotIn('keys', unknown)
 
     def test_keys_or_api_key_usage_failure_keeps_totals(self):
-        # /keys failure still returns totals and falls back to 4-char id tail.
+        # /keys failure keeps totals and omits keys completely.
         def fetch_keys_fail(path, key, params=None):
             if path == '/credits':
                 return {'data': {'total_credits': 4.0}}
@@ -184,8 +184,30 @@ class CloseRouter(unittest.TestCase):
         r1 = cr.usage(self.home, {}, fetch=fetch_keys_fail, today=TODAY)
         self.assertEqual(r1['balance'], 4.0)
         self.assertEqual(r1['D']['cost'], 0.75)
-        self.assertEqual(r1['keys'], [{'name': '…1234', 'D': 0.75, '7D': 0.75, '30D': 0.75}])
-        self.assertNotIn('k-00ab1234', repr(r1))
+        self.assertNotIn('keys', r1)
+
+        # Unrecognized /keys shapes keep totals and omit keys completely.
+        for bad_keys in (
+            {'data': {'unexpected': [{'foo': 'bar'}]}},
+            {'data': 'oops'},
+            {},
+            None,
+            {'data': {'keys': [{'foo': 'bar'}]}},
+        ):
+            with self.subTest(bad_keys=bad_keys):
+                def fetch_bad_keys(path, key, params=None, payload=bad_keys):
+                    if path == '/credits':
+                        return {'data': {'total_credits': 4.5}}
+                    if path == '/keys':
+                        return payload
+                    if params and params.get('group_by') == 'api_key':
+                        return {'data': {'by_api_key': [{'api_key_id': 'k-00ab1234', 'cost': 0.75}]}}
+                    return {'data': {'by_day': [DAY('2026-12-08', 0.75)]}}
+
+                rb = cr.usage(self.home, {}, fetch=fetch_bad_keys, today=TODAY)
+                self.assertEqual(rb['balance'], 4.5)
+                self.assertEqual(rb['D']['cost'], 0.75)
+                self.assertNotIn('keys', rb)
 
         # /usage?group_by=api_key failure keeps totals and omits keys.
         def fetch_key_usage_fail(path, key, params=None):
@@ -199,6 +221,81 @@ class CloseRouter(unittest.TestCase):
         self.assertEqual(r2['balance'], 5.0)
         self.assertEqual(r2['D']['cost'], 0.5)
         self.assertNotIn('keys', r2)
+
+    def test_short_ids_and_unsafe_labels_are_masked(self):
+        def fetch(path, key, params=None):
+            if path == '/credits':
+                return {'data': {'total_credits': 3.0}}
+            if path == '/keys':
+                return {'data': {'keys': [
+                    {'id': '123'},
+                    {'id': 'abcd', 'name': 'abcd'},
+                    {'id': 'k_auth_1111', 'name': 'test-main-key'},
+                    {'id': 'k_pref_2222', 'name': 'sk-proj-not-a-label'},
+                    {'id': 'k_crpr_3333', 'name': 'cr-live-secret-name'},
+                    {'id': 'k_long_4444', 'name': 'a' * 24},
+                    {'id': 'k_other_5555', 'name': 'k_long_4444'},
+                ]}}
+            if params and params.get('group_by') == 'api_key':
+                return {'data': {'by_api_key': [
+                    {'api_key_id': '123', 'cost': 7.0},
+                    {'api_key_id': 'abcd', 'cost': 6.0},
+                    {'api_key_id': 'k_auth_1111', 'cost': 5.0},
+                    {'api_key_id': 'k_pref_2222', 'cost': 4.0},
+                    {'api_key_id': 'k_crpr_3333', 'cost': 3.0},
+                    {'api_key_id': 'k_long_4444', 'cost': 2.0},
+                    {'api_key_id': 'k_other_5555', 'cost': 1.0},
+                ]}}
+            return {'data': {'by_day': [DAY('2026-12-08', 28.0)]}}
+
+        result = cr.usage(self.home, {}, fetch=fetch, today=TODAY)
+        self.assertEqual([k['name'] for k in result['keys']], [
+            'key 1', 'key 2', '…1111', '…2222', '…3333', '…4444', '…5555',
+        ])
+        for forbidden in ('123', 'abcd', 'test-main-key', 'sk-proj-not-a-label', 'cr-live-secret-name', 'a' * 24, 'k_long_4444', 'k_other_5555'):
+            self.assertNotIn(forbidden, repr(result))
+
+    def test_duplicate_rows_tiny_costs_invalid_costs_and_overflow(self):
+        import json as _json
+
+        def fetch(path, key, params=None):
+            if path == '/credits':
+                return {'data': {'total_credits': 8.0}}
+            if path == '/keys':
+                return {'data': {'keys': [
+                    {'id': 'k_dup_1111', 'name': 'Worker'},
+                    {'id': 'k_tiny_a_2222', 'name': 'TinyA'},
+                    {'id': 'k_tiny_b_3333', 'name': 'TinyB'},
+                    {'id': 'k_ovf_4444', 'name': 'Overflow'},
+                    {'id': 'k_bad_5555', 'name': 'InvalidOnly'},
+                ]}}
+            if params and params.get('group_by') == 'api_key':
+                return {'data': {'by_api_key': [
+                    {'api_key_id': 'k_dup_1111', 'cost': 0.5},
+                    {'api_key_id': 'k_dup_1111', 'cost': 0.75},
+                    {'api_key_id': 'k_dup_1111', 'cost': float('nan')},
+                    {'api_key_id': 'k_dup_1111', 'cost': float('inf')},
+                    {'api_key_id': 'k_dup_1111', 'cost': float('-inf')},
+                    {'api_key_id': 'k_dup_1111', 'cost': '1.5'},
+                    {'api_key_id': 'k_dup_1111', 'cost': True},
+                    {'api_key_id': 'k_tiny_b_3333', 'cost': 0.0000006},
+                    {'api_key_id': 'k_tiny_a_2222', 'cost': 0.0000004},
+                    {'api_key_id': 'k_ovf_4444', 'cost': 1e308},
+                    {'api_key_id': 'k_ovf_4444', 'cost': 1e308},
+                    {'api_key_id': 'k_bad_5555', 'cost': 'bad'},
+                    {'api_key_id': 'k_bad_5555', 'cost': float('inf')},
+                ]}}
+            return {'data': {'by_day': [DAY('2026-12-08', 1.25)]}}
+
+        result = cr.usage(self.home, {}, fetch=fetch, today=TODAY)
+        self.assertEqual(result['balance'], 8.0)
+        self.assertEqual(result['keys'], [
+            {'name': 'Worker', 'D': 1.25, '7D': 1.25, '30D': 1.25},
+            {'name': 'TinyB', 'D': 0.0000006, '7D': 0.0000006, '30D': 0.0000006},
+            {'name': 'TinyA', 'D': 0.0000004, '7D': 0.0000004, '30D': 0.0000004},
+        ])
+        # Strict JSON serialization rejects NaN/Infinity.
+        _json.dumps(result, allow_nan=False)
 
 
 if __name__ == '__main__':
