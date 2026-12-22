@@ -98,6 +98,8 @@ const AGENT_ALIASES = new Map([
   ["codex-cli", "codex"],
   ["gemini", "gemini"],
   ["gemini-cli", "gemini"],
+  ["pi", "pi"],
+  ["pi-coding-agent", "pi"],
 ]);
 const GENERIC_KEYS = new Set(["", "agent", "program", "shell", "terminal", "unknown"]);
 const SAFE_AGENT_KEY = /^[a-z0-9][a-z0-9._-]{0,63}$/;

@@ -28,14 +28,18 @@ export const word = (status) => WORDS[lang()][status] ?? "";
 export const ART_FRAMES = 16;
 export const ART_KINDS = ["claude", "codex", "gemini", "antigravity", "hermes", "other"];
 const ART_ALIAS = { agy: "antigravity", "antigravity-cli": "antigravity" };
+const ACCENT_KINDS = ["claude", "codex", "gemini", "hermes", "pi", "other"];
+const ACCENT_ALIAS = { agy: "gemini", "antigravity-cli": "gemini", antigravity: "gemini", "pi-coding-agent": "pi" };
 export function artKind(programKey) {
   const k = ART_ALIAS[programKey] ?? programKey;
   return ART_KINDS.includes(k) ? k : "other";
 }
 // Antigravity has its own sprite and shares Gemini's appearance-profile accent.
+// Pi has its own accent (theme ansi2) while keeping the generic "other" sprite.
 export function accentKind(programKey) {
-  const kind = artKind(programKey);
-  return kind === "antigravity" ? "gemini" : kind;
+  const raw = typeof programKey === "string" ? programKey.trim().toLowerCase() : programKey;
+  const k = Object.hasOwn(ACCENT_ALIAS, raw) ? ACCENT_ALIAS[raw] : raw;
+  return ACCENT_KINDS.includes(k) ? k : "other";
 }
 export function artPath(programKey, status) {
   const st = ["working", "blocked", "done", "idle"].includes(status) ? status : "idle";
