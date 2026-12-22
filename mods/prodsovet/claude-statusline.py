@@ -53,22 +53,7 @@ def cache_file():
     return Path(base) / "herdr-prodsovet" / "claude-limits.json"
 
 
-def limits(session):
-    """The windows Claude Code reported, as {"five_hour": {...}, ...}; {} without any."""
-    rate = session.get("rate_limits") if isinstance(session, dict) else None
-    out = {}
-    for key in WINDOWS:
-        w = _valid_window(rate.get(key) if isinstance(rate, dict) else None)
-        if w is not None:
-            out[key] = w
-    return out
-
-
-def _load_windows(path):
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError, OverflowError, TypeError):
-        return {}
+def _windows(raw):
     if not isinstance(raw, dict):
         return {}
     out = {}
@@ -79,12 +64,27 @@ def _load_windows(path):
     return out
 
 
+def limits(session):
+    """The windows Claude Code reported, as {"five_hour": {...}, ...}; {} without any."""
+    return _windows(session.get("rate_limits") if isinstance(session, dict) else None)
+
+
+def _load_windows(path):
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError, OverflowError, TypeError):
+        return {}
+    return _windows(raw)
+
+
 def merge_windows(existing, incoming):
     """Merge per-window limits without letting stale sessions roll values backward."""
+    old_map = existing if isinstance(existing, dict) else {}
+    new_map = incoming if isinstance(incoming, dict) else {}
     merged = {}
     for key in WINDOWS:
-        old = _valid_window(existing.get(key)) if isinstance(existing, dict) else None
-        new = _valid_window(incoming.get(key)) if isinstance(incoming, dict) else None
+        old = old_map.get(key)
+        new = new_map.get(key)
         if new is None:
             if old is not None:
                 merged[key] = old
