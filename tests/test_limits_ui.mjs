@@ -1052,20 +1052,40 @@ await test('Codex session guard notifications: doublings, persistence, physical 
   ], { home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock });
   assert.deepEqual(plain(matched), { address: 't2', parent: 't1' });
 
-  // O2: two live Codex terminals in same cwd:
+  // O2: two live Codex terminals in same cwd (t2 created 10:00, t6 created 10:30):
   const twoCodex = [
     { address: 't1', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
     { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
     { address: 't5', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
     { address: 't6', agent: 'codex', cwd: '/real/proj', parent: 't5', state: 'live' },
   ];
-  // Session started at 10:30:02 (both existed before start) -> ambiguous -> null.
-  assert.equal(await findCodexTerminal('~/link-proj', twoCodex, {
+  // Step 1: session started at 10:30:02, both live -> t2 is outside 120s launch window, t6 matches!
+  assert.deepEqual(plain(await findCodexTerminal('~/link-proj', twoCodex, {
+    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1030 + 2000, getCreatedMs: getCreatedMock,
+  })), { address: 't6', parent: 't5' });
+  // Step 2: t6 closed, only older t2 (10:00) remains -> outside 120s launch window -> null (never blames t2!).
+  assert.equal(await findCodexTerminal('~/link-proj', twoCodex.slice(0, 2), {
     home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1030 + 2000, getCreatedMs: getCreatedMock,
   }), null);
-  // Session started at 10:00:02 (only t2 existed) -> unambiguous match t2.
+  // Two terminals both inside the same 120s launch window -> ambiguous -> null.
+  assert.equal(await findCodexTerminal('~/link-proj', [
+    { address: 't1', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
+    { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
+    { address: 't5', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
+    { address: 't6', agent: 'codex', cwd: '/real/proj', parent: 't5', state: 'live' },
+  ], {
+    home: '/home/tester',
+    resolvePath: resolveMock,
+    sessionStartedMs: t1000 + 30_000,
+    getCreatedMs: async (a) => (a === 't2' ? t1000 : a === 't6' ? t1000 + 20_000 : null),
+  }), null);
+  // Session started 121s after terminal creation -> outside launch window -> null.
+  assert.equal(await findCodexTerminal('~/link-proj', twoCodex.slice(0, 2), {
+    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 121_000, getCreatedMs: getCreatedMock,
+  }), null);
+  // Session started at 10:00:05 (5s after t2 creation) -> unambiguous match t2.
   assert.deepEqual(plain(await findCodexTerminal('~/link-proj', twoCodex, {
-    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 2000, getCreatedMs: getCreatedMock,
+    home: '/home/tester', resolvePath: resolveMock, sessionStartedMs: t1000 + 5000, getCreatedMs: getCreatedMock,
   })), { address: 't2', parent: 't1' });
   // Session closed and replaced by a newer terminal (created_ms > sessionStartedMs) -> null.
   assert.equal(await findCodexTerminal('~/link-proj', [
@@ -1215,6 +1235,122 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 1);
     assert.equal(JSON.parse(files.get(guardPath)).notified['sess-err'], 5000000);
     sendResponse = { code: 0, stdout: 'sent', stderr: '' };
+
+    // O2 round 3: t2 (created 10:00) and t6 (created 10:30) in same cwd; heavy session of t6 started 10:30:02.
+    // Step 1 (both live): t2 is outside 120s launch window, so ONLY t6 matches (alert goes to t5 about t6, never t1/t2).
+    // Step 2 (t6 closed, only older t2 remains): t2 is outside 120s launch window -> 0 sends.
+    files.clear();
+    limitsService.guardNotified = {};
+    hcCalls.length = 0;
+    lsResponse = {
+      code: 0,
+      stdout: JSON.stringify({
+        terminals: [
+          { address: 't1', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+          { address: 't2', agent: 'codex', cwd: '/home/tester/app', parent: 't1', state: 'live' },
+          { address: 't5', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+          { address: 't6', agent: 'codex', cwd: '/home/tester/app', parent: 't5', state: 'live' },
+        ],
+      }),
+      stderr: '',
+    };
+    getResponses = {
+      t2: { code: 0, stdout: JSON.stringify({ address: 't2', created_ms: t1000 }), stderr: '' },
+      t6: { code: 0, stdout: JSON.stringify({ address: 't6', created_ms: t1030 }), stderr: '' },
+    };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:30', session: 'sess-t6-live' }],
+      codexHeavyStartedMs: { 'sess-t6-live': t1030 + 2000 },
+    });
+    const t6Sends = hcCalls.filter((c) => c[0] === 'send');
+    assert.equal(t6Sends.length, 1);
+    assert.equal(t6Sends[0][1], 't5');
+    assert.ok(t6Sends[0][2].includes('сессия t6 '));
+
+    hcCalls.length = 0;
+    lsResponse = {
+      code: 0,
+      stdout: JSON.stringify({
+        terminals: [
+          { address: 't1', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+          { address: 't2', agent: 'codex', cwd: '/home/tester/app', parent: 't1', state: 'live' },
+        ],
+      }),
+      stderr: '',
+    };
+    getResponses = {
+      t2: { code: 0, stdout: JSON.stringify({ address: 't2', created_ms: t1000 }), stderr: '' },
+    };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:30', session: 'sess-t6-closed' }],
+      codexHeavyStartedMs: { 'sess-t6-closed': t1030 + 2000 },
+    });
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 0);
+
+    // Ambiguous case: two terminals both inside the same 120s launch window -> 0 sends.
+    hcCalls.length = 0;
+    lsResponse = {
+      code: 0,
+      stdout: JSON.stringify({
+        terminals: [
+          { address: 't1', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+          { address: 't2', agent: 'codex', cwd: '/home/tester/app', parent: 't1', state: 'live' },
+          { address: 't5', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+          { address: 't6', agent: 'codex', cwd: '/home/tester/app', parent: 't5', state: 'live' },
+        ],
+      }),
+      stderr: '',
+    };
+    getResponses = {
+      t2: { code: 0, stdout: JSON.stringify({ address: 't2', created_ms: t1030 }), stderr: '' },
+      t6: { code: 0, stdout: JSON.stringify({ address: 't6', created_ms: t1030 }), stderr: '' },
+    };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:30', session: 'sess-ambig' }],
+      codexHeavyStartedMs: { 'sess-ambig': t1030 + 2000 },
+    });
+    assert.equal(hcCalls.filter((c) => c[0] === 'send').length, 0);
+
+    // Positive case: single terminal created 5s before session start -> 1 send to its parent.
+    hcCalls.length = 0;
+    lsResponse = {
+      code: 0,
+      stdout: JSON.stringify({
+        terminals: [
+          { address: 't1', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+          { address: 't2', agent: 'codex', cwd: '/home/tester/app', parent: 't1', state: 'live' },
+        ],
+      }),
+      stderr: '',
+    };
+    getResponses = {
+      t2: { code: 0, stdout: JSON.stringify({ address: 't2', created_ms: t1000 }), stderr: '' },
+    };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-t2-ok' }],
+      codexHeavyStartedMs: { 'sess-t2-ok': t1000 + 5000 },
+    });
+    const posSends = hcCalls.filter((c) => c[0] === 'send');
+    assert.equal(posSends.length, 1);
+    assert.equal(posSends[0][1], 't1');
+    assert.ok(posSends[0][2].includes('сессия t2 '));
+
+    // Restore fixture for subsequent O1 tests.
+    lsResponse = {
+      code: 0,
+      stdout: JSON.stringify({
+        terminals: [
+          { address: 't10', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+          { address: 't20', agent: 'codex', cwd: '/home/tester/app', parent: 't10', state: 'live' },
+          { address: 't21', agent: 'codex', cwd: '/home/tester/orphan', state: 'live' },
+        ],
+      }),
+      stderr: '',
+    };
+    getResponses = {
+      t20: { code: 0, stdout: JSON.stringify({ address: 't20', created_ms: t1000 }), stderr: '' },
+      t21: { code: 0, stdout: JSON.stringify({ address: 't21', created_ms: t1000 }), stderr: '' },
+    };
 
     // O1: unreadable codex-guard.json (read throws) -> 0 sends across 3 calls.
     limitsService.guardNotified = {};

@@ -14,6 +14,7 @@ export const SHARED_LIMITS_KEY = "prodsovet.limits.v1";
 export const GUARD_TIMEOUT_MS = 5000;
 export const GUARD_SEND_TIMEOUT_MS = 75000;
 const GUARD_CLOCK_SKEW_MS = 5000;
+const GUARD_LAUNCH_WINDOW_MS = 120000;
 const GUARD_VERSION = 1;
 const GUARD_MAX_ENTRIES = 500;
 const SAFE_ADDRESS_RE = /^[A-Za-z0-9_.:/-]+$/;
@@ -217,11 +218,11 @@ export async function findCodexTerminal(
       // Cannot prove whether this Codex terminal existed before the session started.
       return null;
     }
-    if (createdMs <= startMs + GUARD_CLOCK_SKEW_MS) {
+    if (createdMs - GUARD_CLOCK_SKEW_MS <= startMs && startMs <= createdMs + GUARD_LAUNCH_WINDOW_MS) {
       eligible.push(term);
     }
   }
-  // Require an unambiguous match among live Codex terminals that existed at session start.
+  // Require an unambiguous match among live Codex terminals started within the launch window.
   if (eligible.length !== 1) return null;
 
   const match = eligible[0];
