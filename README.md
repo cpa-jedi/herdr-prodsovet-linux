@@ -169,7 +169,7 @@ The Limits block reads `~/.config/herdr-app/data/prodsovet/limits-panel.json` (h
 ```
 
 - `agents`: ordered list of agent limit rows (`claude`, `codex`, `antigravity`), still gated by enabled sources in `limits.local.json`.
-- `codexSessionWarnTokens`: input-token threshold for the Codex session guard (default `5000000`; set `0` to disable). Active sessions (event within the last 15 minutes) at or above the threshold appear as compact warning rows under Codex (at most 2, then `+N`), are marked with `⚠` in `agent-limits.py`, and trigger one `hc send` notice per doubling (`5M`, `10M`, `20M`, …) to the parent/lead terminal (state kept in `codex-guard.json` as session IDs and thresholds only).
+- `codexSessionWarnTokens`: input-token threshold for the Codex session guard (default `5000000`; set `0` to disable). Active sessions (event within the last 15 minutes) at or above the threshold show a small `⚠` icon right after `Codex` in `LIMITS` (no extra row, no width or bar shift; tooltip lists project, path, terminal, start time, tokens, and whether the lead was notified), are marked with `⚠` in `agent-limits.py`, and trigger one soft `hc send` notice per doubling (`5M`, `10M`, `20M`, …) to the parent/lead terminal (finish the current step, write a handoff, then close and continue in a new session; state kept in `codex-guard.json` as session IDs and thresholds only).
 - `providers`: ordered list of token/spending providers (`closerouter`, `hermes-local`). Set `"enabled": false` to hide one, rename via `"name"`, or pass `"path"` for `hermes-local` (defaults to `~/.hermes/state.db`). Unknown provider `type` values are safely skipped.
 
 ## Agent team

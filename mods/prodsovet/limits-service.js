@@ -165,6 +165,12 @@ function parseHcTerminals(stdout) {
   }
 }
 
+function projectNameFromTerminal(term) {
+  const raw = typeof term?.where === "string" ? term.where.trim() : "";
+  if (!raw) return "";
+  return raw.split(" / ")[0].trim();
+}
+
 function toEpochMs(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
   return value < 1e11 ? Math.round(value * 1000) : Math.round(value);
@@ -230,7 +236,8 @@ export async function findCodexTerminal(
   if (!parent || !SAFE_ADDRESS_RE.test(parent) || parent === match.address) return null;
   const parentTerm = byAddr.get(parent);
   if (!parentTerm || parentTerm.state !== "live") return null;
-  return { address: match.address, parent };
+  const project = projectNameFromTerminal(match);
+  return project ? { address: match.address, parent, project } : { address: match.address, parent };
 }
 
 async function ensureDataDir() {
@@ -266,6 +273,7 @@ export class LimitsService {
     this.subscribers = new Set();
     this.configReady = false;
     this.guardNotified = {};
+    this.guardInfo = new Map();
   }
 
   get disabled() {
@@ -392,8 +400,29 @@ export class LimitsService {
     if (this.disabled || !snapshot || typeof snapshot !== "object") return;
     const heavy = Array.isArray(snapshot.codexHeavy) ? snapshot.codexHeavy : [];
     const warnTokens = this.config?.codexSessionWarnTokens ?? DEFAULT_CODEX_SESSION_WARN_TOKENS;
-    if (!heavy.length || !(warnTokens > 0)) return;
+    if (!heavy.length || !(warnTokens > 0)) {
+      if (this.guardInfo.size) {
+        this.guardInfo.clear();
+        this.notifyAll();
+      }
+      return;
+    }
     if (typeof herdr.hc !== "function" && typeof herdr.exec !== "function") return;
+
+    const activeIds = new Set();
+    let infoChanged = false;
+    const setInfo = (session, info) => {
+      const prevInfo = this.guardInfo.get(session);
+      if (
+        !prevInfo ||
+        prevInfo.terminal !== info.terminal ||
+        prevInfo.project !== info.project ||
+        prevInfo.sent !== info.sent
+      ) {
+        this.guardInfo.set(session, info);
+        infoChanged = true;
+      }
+    };
 
     try {
       const state = await this.readGuardFile();
@@ -418,20 +447,35 @@ export class LimitsService {
         const cwd = typeof entry.cwd === "string" ? entry.cwd.trim() : "";
         const tokens = entry.tokens;
         if (!session || !cwd) continue;
+        activeIds.add(session);
         const level = codexWarnLevel(tokens, warnTokens);
         if (level <= 0) continue;
         const prev = typeof this.guardNotified[session] === "number" ? this.guardNotified[session] : 0;
         if (level <= prev) continue;
         const startedMs = toEpochMs(startedMap[session]);
-        if (startedMs === null) continue;
+        if (startedMs === null) {
+          setInfo(session, { terminal: null, project: "", sent: false });
+          continue;
+        }
         pending.push({ session, cwd, tokens, level, startedMs });
+      }
+      for (const key of [...this.guardInfo.keys()]) {
+        if (!activeIds.has(key)) {
+          this.guardInfo.delete(key);
+          infoChanged = true;
+        }
       }
       if (!pending.length) return;
 
       const lsRes = await hcRun(["ls", "--json"], GUARD_TIMEOUT_MS);
       if (lsRes?.code !== 0) return;
       const terminals = parseHcTerminals(lsRes.stdout);
-      if (!terminals.length) return;
+      if (!terminals.length) {
+        for (const item of pending) {
+          setInfo(item.session, { terminal: null, project: "", sent: false });
+        }
+        return;
+      }
 
       const home = typeof herdr.home === "function" ? herdr.home() : null;
       const pathCache = new Map();
@@ -460,24 +504,37 @@ export class LimitsService {
           sessionStartedMs: item.startedMs,
           getCreatedMs,
         });
-        if (!match) continue;
+        if (!match) {
+          setInfo(item.session, { terminal: null, project: "", sent: false });
+          continue;
+        }
 
+        const project = match.project || "";
         // Persist threshold BEFORE sending so a timeout (possible delivery) or IO failure never spams.
         const prev = typeof this.guardNotified[item.session] === "number" ? this.guardNotified[item.session] : 0;
         if (item.level <= prev) continue;
         this.guardNotified[item.session] = item.level;
         const saved = await this.writeGuardUpdates({ [item.session]: item.level });
-        if (!saved) continue;
+        if (!saved) {
+          setInfo(item.session, { terminal: match.address, project, sent: false });
+          continue;
+        }
 
-        const msg = `Сторож Codex: сессия ${match.address} (${item.cwd}) набрала ${formatTokensShort(item.tokens)} входных токенов. Закрой её (hc kill/rm) и следующий раунд веди в новой сессии — правила ролей.`;
+        const msg = `⚠ Сторож Codex: сессия ${match.address} (${item.cwd}) набрала ${formatTokensShort(item.tokens)} входных токенов. Каждый следующий шаг в ней дороже прежнего и ест общий лимит Codex. Текущий шаг не прерывай. Когда он закончится, запиши итог и оставшиеся исправления в отчёт или файл задачи. Потом закрой эту сессию и продолжай в новой, дав ей этот файл.`;
+        let sent = false;
         try {
-          await hcRun(["send", match.parent, msg], GUARD_SEND_TIMEOUT_MS);
+          const sendRes = await hcRun(["send", match.parent, msg], GUARD_SEND_TIMEOUT_MS);
+          sent = sendRes?.code === 0;
         } catch {
           // Timeout or transport error may still deliver (draft wait up to 60s): keep recorded threshold.
+          sent = false;
         }
+        setInfo(item.session, { terminal: match.address, project, sent });
       }
     } catch {
       // Never break the limits poller or UI block when hc is unavailable or fails.
+    } finally {
+      if (infoChanged) this.notifyAll();
     }
   }
 

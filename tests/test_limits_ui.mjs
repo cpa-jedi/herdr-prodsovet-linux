@@ -221,7 +221,7 @@ const { limitsService, codexWarnLevel, formatTokensShort, expandHomePath, findCo
 
 const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
 await uiMod.evaluate();
-const { resetIn, toResetSec, formatLimitPercent, shortSessionPath } = uiMod.namespace;
+const { resetIn, toResetSec, formatLimitPercent, formatCodexHeavyTooltip } = uiMod.namespace;
 
 const fsMod = await load(path.join(root, 'mods/prodsovet/filesystem.js'));
 await fsMod.evaluate();
@@ -947,7 +947,7 @@ await test('Status bar is unloaded: keeps counts/lang/palette and omits limits/s
   }
 });
 
-await test('Codex session guard config, UI rows (max 2 + "+N"), tooltip, and warning color', () => {
+await test('Codex session guard config, zero-layout-shift warning icon, and tooltip', () => {
   assert.equal(cfg.DEFAULT_CODEX_SESSION_WARN_TOKENS, 5000000);
   assert.equal(cfg.defaultLimitsPanelConfig().codexSessionWarnTokens, 5000000);
   assert.equal(cfg.parseLimitsPanelConfig(JSON.stringify({ codexSessionWarnTokens: 0 })).config.codexSessionWarnTokens, 0);
@@ -955,65 +955,126 @@ await test('Codex session guard config, UI rows (max 2 + "+N"), tooltip, and war
   assert.equal(cfg.parseLimitsPanelConfig(JSON.stringify({ codexSessionWarnTokens: -5 })).config.codexSessionWarnTokens, 5000000);
   assert.equal(cfg.parseLimitsPanelConfig(JSON.stringify({ codexSessionWarnTokens: 'bad' })).config.codexSessionWarnTokens, 5000000);
 
-  assert.equal(shortSessionPath('~/work/repo-alpha'), 'work/repo-alpha');
-  assert.equal(shortSessionPath('/home/dev/a/b/c'), 'b/c');
-  assert.equal(shortSessionPath('~/solo'), '~/solo');
-
   propsNow = { role: 'limits' };
   const prevData = limitsService.data;
   const prevShared = sharedState.get('prodsovet.limits.v1');
   const prevLang = sharedState.get('ui.lang');
+  const prevInfo = limitsService.guardInfo;
   try {
     sharedState.set('ui.lang', 'ru');
     const nowSec = Math.floor(Date.now() / 1000);
-    const snap = {
+    const baseSnap = {
       at: nowSec,
+      claude: { '5h': { used: 20, resets: nowSec + 3600 }, '7d': { used: 10, resets: nowSec + 86400 } },
       codex: { '5h': { used: 72, resets: nowSec + 3600 }, '7d': { used: 30, resets: nowSec + 86400 } },
+    };
+    const heavySnap = {
+      ...baseSnap,
       codexHeavy: [
         { cwd: '~/work/repo-alpha', tokens: 16500000, since: '10:15', session: 's1' },
         { cwd: '~/work/repo-beta', tokens: 8200000, since: '10:40', session: 's2' },
-        { cwd: '~/work/repo-gamma', tokens: 5100000, since: '11:00', session: 's3' },
-        { cwd: '~/work/repo-delta', tokens: 5000000, since: '11:10', session: 's4' },
       ],
     };
-    limitsService.data = snap;
-    sharedState.set('prodsovet.limits.v1', snap);
+
+    // Baseline without codexHeavy: no icon, no extra rows.
+    limitsService.guardInfo = new Map();
+    limitsService.data = baseSnap;
+    sharedState.set('prodsovet.limits.v1', baseSnap);
     const view = new ProdSovet();
     view.init({}, dummyCx);
-    const tree = view.render(dummyCx);
-
-    const row0 = findById(tree, 'limits-codex-heavy-0');
-    const row1 = findById(tree, 'limits-codex-heavy-1');
-    assert.ok(row0 && row1, 'at most 2 heavy rows rendered under Codex');
-    assert.equal(findById(tree, 'limits-codex-heavy-2'), null);
-    assert.equal(row0.attrs.text_color, host.theme().blocked);
-    assert.ok(collectText(row0).join(' ').includes('⚠ work/repo-alpha 16.5M — закрыть сессию'));
-    assert.ok(row0.attrs.tooltip.includes('~/work/repo-alpha'));
-    assert.ok(row0.attrs.tooltip.includes('10:15'));
-    assert.ok(row0.attrs.tooltip.includes('Закрыть сессию Codex, следующий раунд — в новой'));
-    assert.ok(collectText(row1).join(' ').includes('⚠ work/repo-beta 8.2M — закрыть сессию'));
-    assert.equal(collectText(findById(tree, 'limits-codex-heavy-more')).join(''), '+2');
-    assert.ok(row1.attrs.tooltip.includes('~/work/repo-gamma'));
-    assert.ok(row1.attrs.tooltip.includes('~/work/repo-delta'));
-
-    // Empty codexHeavy hides warning rows.
-    limitsService.data = { ...snap, codexHeavy: [] };
-    sharedState.set('prodsovet.limits.v1', limitsService.data);
     const cleanTree = view.render(dummyCx);
+    assert.equal(findById(cleanTree, 'limits-codex-heavy-icon'), null);
     assert.equal(findById(cleanTree, 'limits-codex-heavy-0'), null);
+    assert.equal(findById(cleanTree, 'limits-codex-heavy-more'), null);
 
-    // EN wording check.
+    // Measure name widths (Claude widest, Codex narrower).
+    findById(cleanTree, 'limits-name-claude').events.on_size_change({ width: 46, height: 18 }, dummyCx);
+    findById(cleanTree, 'limits-name-codex').events.on_size_change({ width: 39, height: 18 }, dummyCx);
+    const cleanMeasured = view.render(dummyCx);
+    const cleanCodexRow = findById(cleanMeasured, 'limits-agent-codex');
+    const cleanNameSlotW = cleanCodexRow._children[0].attrs.min_w;
+    const cleanHeight = findLayoutNode(layoutTree, 'limits').size.px;
+    assert.equal(cleanNameSlotW, 46);
+
+    // With codexHeavy: small absolute icon right after "Codex", NO extra rows, identical widths & height.
+    limitsService.guardInfo = new Map([
+      ['s1', { terminal: 't20', project: 'CPA jedi', sent: true }],
+      ['s2', { terminal: null, project: '', sent: false }],
+    ]);
+    limitsService.data = heavySnap;
+    sharedState.set('prodsovet.limits.v1', heavySnap);
+    const heavyTree = view.render(dummyCx);
+
+    assert.equal(findById(heavyTree, 'limits-codex-heavy-0'), null);
+    assert.equal(findById(heavyTree, 'limits-codex-heavy-1'), null);
+    assert.equal(findById(heavyTree, 'limits-codex-heavy-more'), null);
+    assert.equal(findLayoutNode(layoutTree, 'limits').size.px, cleanHeight);
+
+    const heavyCodexRow = findById(heavyTree, 'limits-agent-codex');
+    assert.equal(heavyCodexRow._children[0].attrs.min_w, cleanNameSlotW);
+    assert.equal(heavyCodexRow._children[0].attrs.relative, true);
+    assert.equal(findById(heavyCodexRow, 'limits-name-codex')._children.length, 1, 'icon is NOT inside tracked name label');
+    assert.equal(heavyCodexRow._children[1].attrs.flex_1, cleanCodexRow._children[1].attrs.flex_1);
+    assert.equal(heavyCodexRow._children[1].attrs.gap, cleanCodexRow._children[1].attrs.gap);
+
+    const icon = findById(heavyTree, 'limits-codex-heavy-icon');
+    assert.ok(icon);
+    assert.equal(icon.attrs.absolute, true);
+    assert.equal(icon.attrs.left, 41); // 39 + 2
+    assert.equal(icon.attrs.text_color, host.theme().blocked);
+    assert.ok(icon.attrs.text_size <= 12);
+    assert.deepEqual(collectText(icon), ['⚠']);
+    assert.equal(
+      icon.attrs.tooltip,
+      [
+        'Тяжёлая сессия Codex',
+        'CPA jedi · ~/work/repo-alpha',
+        'терминал t20 · с 10:15 · 16.5M входных токенов',
+        'Ведущему отправлено предупреждение.',
+        '',
+        'Тяжёлая сессия Codex',
+        '~/work/repo-beta',
+        'терминал не найден · с 10:40 · 8.2M входных токенов',
+        'Предупреждение не отправлено: терминал не определён.',
+      ].join('\n'),
+    );
+
+    // Without project name, line 2 shows only the path.
+    const noProjTip = formatCodexHeavyTooltip(
+      [{ cwd: '~/solo', tokens: 5000000, since: '09:00', session: 's3' }],
+      new Map([['s3', { terminal: 't9', project: '', sent: false }]]),
+    );
+    assert.equal(
+      noProjTip,
+      [
+        'Тяжёлая сессия Codex',
+        '~/solo',
+        'терминал t9 · с 09:00 · 5.0M входных токенов',
+        'Предупреждение не отправлено.',
+      ].join('\n'),
+    );
+    // Non-codex rows never get the icon.
+    assert.equal(findById(findById(heavyTree, 'limits-agent-claude'), 'limits-codex-heavy-icon'), null);
+
+    // Removing codexHeavy restores Codex row cleanly (no icon, not relative).
+    limitsService.data = baseSnap;
+    sharedState.set('prodsovet.limits.v1', baseSnap);
+    const restoredTree = view.render(dummyCx);
+    assert.equal(findById(restoredTree, 'limits-codex-heavy-icon'), null);
+    assert.equal(findById(restoredTree, 'limits-agent-codex')._children[0].attrs.relative, undefined);
+
+    // EN tooltip check.
     sharedState.set('ui.lang', 'en');
-    limitsService.data = { ...snap, codexHeavy: [snap.codexHeavy[0]] };
+    limitsService.data = { ...baseSnap, codexHeavy: [heavySnap.codexHeavy[0]] };
     sharedState.set('prodsovet.limits.v1', limitsService.data);
-    const enTree = view.render(dummyCx);
-    const enRow = findById(enTree, 'limits-codex-heavy-0');
-    assert.ok(collectText(enRow).join(' ').includes('⚠ work/repo-alpha 16.5M — close session'));
-    assert.equal(findById(enTree, 'limits-codex-heavy-more'), null);
+    const enIcon = findById(view.render(dummyCx), 'limits-codex-heavy-icon');
+    assert.ok(enIcon.attrs.tooltip.includes('Heavy Codex session'));
+    assert.ok(enIcon.attrs.tooltip.includes('Warning sent to the lead.'));
   } finally {
     limitsService.data = prevData;
     sharedState.set('prodsovet.limits.v1', prevShared);
     sharedState.set('ui.lang', prevLang);
+    limitsService.guardInfo = prevInfo;
   }
 });
 
@@ -1130,8 +1191,8 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     code: 0,
     stdout: JSON.stringify({
       terminals: [
-        { address: 't10', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
-        { address: 't20', agent: 'codex', cwd: '/home/tester/app', parent: 't10', state: 'live' },
+        { address: 't10', agent: 'claude-code', cwd: '/home/tester/app', state: 'live', where: 'Demo App / Claude Code' },
+        { address: 't20', agent: 'codex', cwd: '/home/tester/app', parent: 't10', state: 'live', where: 'Demo App / Codex' },
         { address: 't21', agent: 'codex', cwd: '/home/tester/orphan', state: 'live' },
       ],
     }),
@@ -1171,7 +1232,9 @@ await test('Codex session guard notifications: doublings, persistence, physical 
     const sends1 = hcCalls.filter((c) => c[0] === 'send');
     assert.equal(sends1.length, 1);
     assert.equal(sends1[0][1], 't10');
-    assert.equal(sends1[0][2], 'Сторож Codex: сессия t20 (~/app) набрала 5.2M входных токенов. Закрой её (hc kill/rm) и следующий раунд веди в новой сессии — правила ролей.');
+    assert.equal(sends1[0][2], '⚠ Сторож Codex: сессия t20 (~/app) набрала 5.2M входных токенов. Каждый следующий шаг в ней дороже прежнего и ест общий лимит Codex. Текущий шаг не прерывай. Когда он закончится, запиши итог и оставшиеся исправления в отчёт или файл задачи. Потом закрой эту сессию и продолжай в новой, дав ей этот файл.');
+    assert.deepEqual(plain(limitsService.guardInfo.get('sess-1')), { terminal: 't20', project: 'Demo App', sent: true });
+    assert.deepEqual(plain(limitsService.guardInfo.get('sess-orphan')), { terminal: null, project: '', sent: false });
     assert.deepEqual(plain(JSON.parse(files.get(guardPath))), { version: 1, notified: { 'sess-1': 5000000 } });
 
     // Growth to 8.9M (still < 10M): must NOT re-notify and must NOT call hc ls.
