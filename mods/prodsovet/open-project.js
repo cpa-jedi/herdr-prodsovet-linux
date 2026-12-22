@@ -38,7 +38,9 @@ export default class OpenProject extends View {
   init(_props, cx) {
     this.on = null; this.path = ""; this.choice = "terminal"; this.agents = []; this.busy = false;
     this.roleDraft = new Map();
-    this.roleDirty = new Set();
+    this.projectDrafts = new Map();
+    this.pendingDrafts = new Map();
+    this.defaultDrafts = new Map();
     this.roleInputs = new Map();
     this.loadedProjectKey = undefined;
     this.pathRequest = 0;
@@ -54,8 +56,9 @@ export default class OpenProject extends View {
     this.input.on("submit", (_e, cx) => this.submit(cx));
     this.handle = cx.focus_handle(); this.handle.focus();
     roles.register(cx);
+    this.rolesReady = roles.refresh(cx, { force: true });
     cx.spawn(async cx => {
-      await roles.refresh(cx, { force: true });
+      await this.rolesReady;
       if (!this.closed && !this.on) this.syncProjectRoles(cx);
     });
     this.loadAgents(cx);
@@ -101,30 +104,73 @@ export default class OpenProject extends View {
     cx.notify();
   }
 
-  applyLoadedProject(key, cx) {
-    if (this.loadedProjectKey === key) return;
-    this.loadedProjectKey = key;
+  savedProjectDraft(projEntry, type) {
+    if (!projEntry || !Object.hasOwn(projEntry, type)) return null;
+    const saved = projEntry[type];
+    return saved === null
+      ? { roles: [], none: true, models: {}, asDefault: false }
+      : { roles: R.entryRoles(saved), none: false, models: cloneModels(R.entryModels(saved)), asDefault: false };
+  }
+
+  getProjectDraftMap(key, create = false) {
+    let map = this.projectDrafts.get(key);
+    if (!map && create) { map = new Map(); this.projectDrafts.set(key, map); }
+    return map ?? null;
+  }
+
+  deleteProjectDraft(key, type) {
+    const map = this.projectDrafts.get(key);
+    if (!map) return;
+    map.delete(type);
+    if (map.size === 0) this.projectDrafts.delete(key);
+  }
+
+  rebuildActiveDrafts(typesToSync = null) {
+    const key = this.loadedProjectKey ?? null;
     const projEntry = key ? (roles.data?.projects?.[key] ?? null) : null;
-    const types = new Set([...this.roleDraft.keys(), ...Object.keys(projEntry ?? {})]);
+    const projMap = key ? this.projectDrafts.get(key) : null;
+    const types = new Set([
+      ...(typesToSync ?? []),
+      ...this.roleDraft.keys(),
+      ...this.defaultDrafts.keys(),
+      ...(projMap ? projMap.keys() : []),
+      ...(!key ? this.pendingDrafts.keys() : []),
+      ...Object.keys(projEntry ?? {}),
+    ]);
+    for (const type of types) {
+      let next = null;
+      if (this.defaultDrafts.has(type)) next = this.defaultDrafts.get(type);
+      else if (projMap?.has(type)) next = projMap.get(type);
+      else if (!key && this.pendingDrafts.has(type)) next = this.pendingDrafts.get(type);
+      else next = this.savedProjectDraft(projEntry, type);
+      if (next) this.roleDraft.set(type, next);
+      else this.roleDraft.delete(type);
+    }
     this.syncingRoles = true;
     try {
       for (const type of types) {
-        if (this.roleDirty.has(type)) continue;
-        if (projEntry && Object.hasOwn(projEntry, type)) {
-          const saved = projEntry[type];
-          const next = saved === null
-            ? { roles: [], none: true, models: {}, asDefault: false }
-            : { roles: R.entryRoles(saved), none: false, models: cloneModels(R.entryModels(saved)), asDefault: false };
-          this.roleDraft.set(type, next);
-          for (const role of R.ROLES) this.syncRoleInputValue(type, role, next.models[role]?.model ?? "");
-        } else {
-          this.roleDraft.delete(type);
-          for (const role of R.ROLES) this.syncRoleInputValue(type, role, "");
+        const draft = this.roleDraft.get(type) ?? null;
+        for (const role of R.ROLES) {
+          this.syncRoleInputValue(type, role, draft?.models?.[role]?.model ?? "");
         }
       }
     } finally {
       this.syncingRoles = false;
     }
+  }
+
+  applyLoadedProject(key, cx) {
+    if (this.loadedProjectKey === key) return;
+    const wasUndetermined = this.loadedProjectKey == null;
+    this.loadedProjectKey = key;
+    if (key && wasUndetermined && this.pendingDrafts.size > 0) {
+      const target = this.getProjectDraftMap(key, true);
+      for (const [type, draft] of this.pendingDrafts) {
+        if (!this.defaultDrafts.has(type) && !target.has(type)) target.set(type, draft);
+      }
+      this.pendingDrafts.clear();
+    }
+    this.rebuildActiveDrafts();
     cx.notify();
   }
 
@@ -168,9 +214,44 @@ export default class OpenProject extends View {
     return this.roleDraft.get(type) ?? { roles: [], none: false, models: {}, asDefault: false };
   }
 
-  writeDraft(type, next) {
-    if (!next.roles.length && !next.none && !next.asDefault) this.roleDraft.delete(type);
-    else this.roleDraft.set(type, next);
+  writeDraft(type, next, syncInputs = true) {
+    const key = this.loadedProjectKey ?? null;
+    const empty = !next.roles.length && !next.none && !next.asDefault;
+    if (next.asDefault) {
+      if (key) this.deleteProjectDraft(key, type);
+      else this.pendingDrafts.delete(type);
+      this.defaultDrafts.set(type, next);
+      this.roleDraft.set(type, next);
+    } else {
+      this.defaultDrafts.delete(type);
+      if (empty) {
+        if (key) {
+          if (Object.hasOwn(roles.data?.projects?.[key] ?? {}, type)) {
+            this.getProjectDraftMap(key, true).set(type, null);
+          } else {
+            this.deleteProjectDraft(key, type);
+          }
+        } else {
+          this.pendingDrafts.delete(type);
+        }
+        this.roleDraft.delete(type);
+      } else {
+        if (key) this.getProjectDraftMap(key, true).set(type, next);
+        else this.pendingDrafts.set(type, next);
+        this.roleDraft.set(type, next);
+      }
+    }
+    if (syncInputs) {
+      const active = this.roleDraft.get(type) ?? null;
+      this.syncingRoles = true;
+      try {
+        for (const role of R.ROLES) {
+          this.syncRoleInputValue(type, role, active?.models?.[role]?.model ?? "");
+        }
+      } finally {
+        this.syncingRoles = false;
+      }
+    }
   }
 
   syncRoleInputValue(type, role, value) {
@@ -197,15 +278,15 @@ export default class OpenProject extends View {
     const cur = this.getDraft(type);
     const has = cur.roles.includes(role);
     const nextRoles = R.ROLES.filter(r => r === role ? !has : cur.roles.includes(r));
-    this.roleDirty.add(type);
-    this.writeDraft(type, { roles: nextRoles, none: false, models: cloneModels(cur.models), asDefault: cur.asDefault });
+    const models = cloneModels(cur.models);
+    if (has) delete models[role];
+    this.writeDraft(type, { roles: nextRoles, none: false, models, asDefault: cur.asDefault });
     this.error = "";
     cx.notify();
   }
 
   selectNoneRole(type, cx) {
     const cur = this.getDraft(type);
-    this.roleDirty.add(type);
     this.writeDraft(type, { roles: [], none: true, models: {}, asDefault: cur.asDefault });
     this.error = "";
     cx.notify();
@@ -213,7 +294,6 @@ export default class OpenProject extends View {
 
   toggleDefaultRole(type, cx) {
     const cur = this.getDraft(type);
-    this.roleDirty.add(type);
     this.writeDraft(type, { roles: [...cur.roles], none: cur.none, models: cloneModels(cur.models), asDefault: !cur.asDefault });
     this.error = "";
     cx.notify();
@@ -227,12 +307,7 @@ export default class OpenProject extends View {
     else delete spec.model;
     if (Object.keys(spec).length > 0) models[role] = spec;
     else delete models[role];
-    this.roleDirty.add(type);
-    this.writeDraft(type, { roles: [...cur.roles], none: cur.none, models, asDefault: cur.asDefault });
-    if (syncInput) {
-      this.syncingRoles = true;
-      try { this.syncRoleInputValue(type, role, model); } finally { this.syncingRoles = false; }
-    }
+    this.writeDraft(type, { roles: [...cur.roles], none: cur.none, models, asDefault: cur.asDefault }, syncInput);
     this.error = "";
     cx.notify();
   }
@@ -245,13 +320,25 @@ export default class OpenProject extends View {
     else spec.effort = effort;
     if (Object.keys(spec).length > 0) models[role] = spec;
     else delete models[role];
-    this.roleDirty.add(type);
     this.writeDraft(type, { roles: [...cur.roles], none: cur.none, models, asDefault: cur.asDefault });
     this.error = "";
     cx.notify();
   }
 
-  buildDraftEntry(agentType, entry) {
+  buildDraftEntry(agentType, entry, strict = true) {
+    if (!strict) {
+      const allowedEfforts = EFFORTS[agentType] ?? [];
+      const cleanModels = {};
+      for (const role of entry.roles) {
+        const spec = entry.models?.[role];
+        if (!spec) continue;
+        const clean = {};
+        if (R.isValidModel(spec.model)) clean.model = spec.model;
+        if (R.isValidEffort(spec.effort) && allowedEfforts.includes(spec.effort)) clean.effort = spec.effort;
+        if (Object.keys(clean).length > 0) cleanModels[role] = clean;
+      }
+      return R.makeEntry(entry.roles, cleanModels);
+    }
     try {
       return R.makeEntry(entry.roles, entry.models);
     } catch (err) {
@@ -272,35 +359,77 @@ export default class OpenProject extends View {
     }
   }
 
-  previewSessionLabel(agent, sessionName) {
-    if (this.on || !agent) return sessionName;
+  plannedRoleOps(projKey, baseData = roles.data, { strict = true } = {}) {
+    const defaultOps = [];
+    const projectOps = [];
+    for (const [agentType, entry] of this.defaultDrafts) {
+      if (!entry.none && entry.roles.length === 0) continue;
+      defaultOps.push({
+        scope: "default",
+        agentType,
+        value: entry.none ? undefined : this.buildDraftEntry(agentType, entry, strict),
+      });
+    }
+    const projectMap = projKey ? this.projectDrafts.get(projKey) : null;
+    if (projectMap) {
+      for (const [agentType, entry] of projectMap) {
+        if (this.defaultDrafts.has(agentType)) continue;
+        if (entry === null) {
+          if (Object.hasOwn(baseData?.projects?.[projKey] ?? {}, agentType)) {
+            projectOps.push({ scope: "project", projectKey: projKey, agentType, value: undefined });
+          }
+          continue;
+        }
+        if (!entry.none && entry.roles.length === 0) continue;
+        projectOps.push({
+          scope: "project",
+          projectKey: projKey,
+          agentType,
+          value: entry.none ? null : this.buildDraftEntry(agentType, entry, strict),
+        });
+      }
+    }
+    if (this.loadedProjectKey == null && this.pendingDrafts.size > 0) {
+      for (const [agentType, entry] of this.pendingDrafts) {
+        if (this.defaultDrafts.has(agentType) || projectMap?.has(agentType)) continue;
+        if (!entry.none && entry.roles.length === 0) continue;
+        projectOps.push({
+          scope: "project",
+          projectKey: projKey,
+          agentType,
+          value: entry.none ? null : this.buildDraftEntry(agentType, entry, strict),
+        });
+      }
+    }
+    return { defaultOps, projectOps };
+  }
+
+  previewSessionSpec(agent, sessionName) {
+    if (this.on || !agent) return { model: "", effort: "", label: sessionName };
     const type = R.normalizeAgentType(agent);
-    if (!type) return sessionName;
+    if (!type) return { model: "", effort: "", label: sessionName };
     const allowedEfforts = EFFORTS[type] ?? [];
+    const projKey = this.loadedProjectKey ?? null;
+    const { defaultOps, projectOps } = this.plannedRoleOps(projKey, roles.data, { strict: false });
+    const ops = projKey ? [...defaultOps, ...projectOps] : defaultOps;
+    const effective = ops.length > 0 ? R.applyOperations(roles.data, ops) : roles.data;
     let model = "", effort = "";
-    if (this.roleDirty.has(type)) {
-      const draft = this.roleDraft.get(type);
-      if (draft?.none) return sessionName;
-      if (draft?.roles?.length) {
+    if (!projKey && this.pendingDrafts.has(type) && !this.defaultDrafts.has(type)) {
+      const draft = this.pendingDrafts.get(type);
+      if (!draft.none && draft.roles.length) {
         const primary = R.primaryRole(draft.roles);
-        const spec = primary ? (draft.models?.[primary] ?? {}) : {};
-        if (R.isValidModel(spec.model)) model = spec.model;
-        if (allowedEfforts.includes(spec.effort)) effort = spec.effort;
-      } else {
-        const key = !draft ? null : (this.loadedProjectKey ?? null);
-        const res = R.resolveRole(roles.data, type, key);
-        const spec = res.role ? (res.models?.[res.role] ?? {}) : {};
+        const spec = primary && draft.models && Object.hasOwn(draft.models, primary) ? draft.models[primary] : {};
         if (R.isValidModel(spec.model)) model = spec.model;
         if (allowedEfforts.includes(spec.effort)) effort = spec.effort;
       }
-    } else if (roles.loaded && !roles.disabled) {
-      const res = R.resolveRole(roles.data, type, this.loadedProjectKey ?? null);
-      const spec = res.role ? (res.models?.[res.role] ?? {}) : {};
+    } else if (roles.loaded && !roles.disabled || ops.length > 0) {
+      const res = R.resolveRole(effective, type, projKey);
+      const spec = res.role && res.models && Object.hasOwn(res.models, res.role) ? res.models[res.role] : {};
       if (R.isValidModel(spec.model)) model = spec.model;
       if (allowedEfforts.includes(spec.effort)) effort = spec.effort;
     }
-    if (!model) return sessionName;
-    return effort ? `${sessionName} · ${model} · ${effort}` : `${sessionName} · ${model}`;
+    if (!model) return { model: "", effort: "", label: sessionName };
+    return { model, effort, label: effort ? `${sessionName} · ${model} · ${effort}` : `${sessionName} · ${model}` };
   }
 
   close() { this.closed = true; roles.detach(this.rolesCx); }
@@ -342,56 +471,37 @@ export default class OpenProject extends View {
         }
         const meta = await inspectCheckout(exec, cwd, on);
         const folder = meta.root || cwd;
+        if (!on && agent && !roles.disabled) {
+          await (this.rolesReady ?? roles.refresh(cx));
+          if (this.closed) return;
+        }
         let effectiveRoles = roles.data;
         let physHome = null;
         let resolvedKey = null;
-        if (!on && this.roleDirty.size > 0) {
-          const ops = [];
-          const stagedProjectOps = [];
-          const clearedProjectAgents = [];
-          for (const agentType of this.roleDirty) {
-            const entry = this.roleDraft.get(agentType);
-            if (!entry) {
-              if (this.loadedProjectKey && Object.hasOwn(roles.data?.projects?.[this.loadedProjectKey] ?? {}, agentType)) {
-                clearedProjectAgents.push(agentType);
-              }
-              continue;
-            }
-            if (!entry.none && entry.roles.length === 0) continue;
-            if (entry.asDefault) {
-              ops.push({
-                scope: "default",
-                agentType,
-                value: entry.none ? undefined : this.buildDraftEntry(agentType, entry),
-              });
-            } else {
-              stagedProjectOps.push({
-                agentType,
-                value: entry.none ? null : this.buildDraftEntry(agentType, entry),
-              });
-            }
-          }
-          if (stagedProjectOps.length > 0 || clearedProjectAgents.length > 0) {
-            physHome = await roles.physicalHome();
+        if (!on && !roles.disabled) {
+          const hasPending = this.loadedProjectKey == null && [...this.pendingDrafts.entries()].some(([t, e]) => !this.defaultDrafts.has(t) && (e.none || e.roles.length > 0));
+          const needsProjectKey = hasPending || Boolean(agent);
+          // Validate defaults and pending drafts before checking project root / HOME.
+          const preDefault = this.plannedRoleOps(null, roles.data, { strict: true });
+          let targetProjectKey = null;
+          if (needsProjectKey || this.projectDrafts.size > 0) {
+            physHome = await roles.physicalHome().catch(() => null);
             resolvedKey = physHome ? R.projectKey({ cwd, home: physHome, on, meta }) : null;
-            if (!resolvedKey && stagedProjectOps.length > 0) {
-              const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
-              if (physHome && (R.isHomePath(cwd, physHome) || R.isHomePath(metaRoot, physHome))) {
-                throw Error(L("Home folder cannot have project-specific roles; check 'Default' instead.", "Для домашней папки нельзя задать роль только для проекта — отметь «По умолчанию»."));
-              }
-              throw Error(L("Could not determine project root for saving roles.", "Не удалось определить корень проекта для сохранения ролей."));
-            }
-            if (resolvedKey) {
-              for (const item of stagedProjectOps) {
-                ops.push({ scope: "project", projectKey: resolvedKey, agentType: item.agentType, value: item.value });
-              }
-              for (const agentType of clearedProjectAgents) {
-                if (Object.hasOwn(roles.data?.projects?.[resolvedKey] ?? {}, agentType)) {
-                  ops.push({ scope: "project", projectKey: resolvedKey, agentType, value: undefined });
-                }
-              }
-            }
+            targetProjectKey = resolvedKey;
           }
+          const planned = this.plannedRoleOps(targetProjectKey, roles.data, { strict: true });
+          const hasNonDeleteProjectDraft = Boolean(
+            (targetProjectKey && [...(this.projectDrafts.get(targetProjectKey)?.entries() ?? [])].some(([t, e]) => !this.defaultDrafts.has(t) && e !== null && (e.none || e.roles.length > 0)))
+            || hasPending,
+          );
+          if (!targetProjectKey && hasNonDeleteProjectDraft) {
+            const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
+            if (physHome && (R.isHomePath(cwd, physHome) || R.isHomePath(metaRoot, physHome))) {
+              throw Error(L("Home folder cannot have project-specific roles; check 'Default' instead.", "Для домашней папки нельзя задать роль только для проекта — отметь «По умолчанию»."));
+            }
+            throw Error(L("Could not determine project root for saving roles.", "Не удалось определить корень проекта для сохранения ролей."));
+          }
+          const ops = targetProjectKey ? [...planned.defaultOps, ...planned.projectOps] : preDefault.defaultOps;
           if (ops.length > 0) {
             if (this.closed) return;
             const committed = await roles.commit(ops, cx);
@@ -400,10 +510,6 @@ export default class OpenProject extends View {
         }
         let launchArgv = agent?.run;
         if (!on && agent && !roles.disabled) {
-          if (resolvedKey === null) {
-            if (physHome === null) physHome = await roles.physicalHome().catch(() => null);
-            resolvedKey = physHome ? R.projectKey({ cwd, home: physHome, on, meta }) : null;
-          }
           const agentType = R.normalizeAgentType(agent) ?? agent.key;
           launchArgv = launchSpec(effectiveRoles, agentType, resolvedKey, agent.run);
         }
@@ -574,7 +680,7 @@ export default class OpenProject extends View {
     const choices = [{ name: null, layout: "ready" }, ...machines().filter(m => m.name)];
     const agent = this.agents.find(a => a.key === this.choice);
     const sessionName = agent?.name ?? L("Terminal", "Терминал");
-    const sessionLabel = this.previewSessionLabel(agent, sessionName);
+    const sessionPreview = this.previewSessionSpec(agent, sessionName);
     const working = text => div().font_family(mono()).text_size(10).text_color(t.dim).frames([`${text}`, `${text}.`, `${text}..`, `${text}...`], 280);
     const canOpen = idle && Boolean(this.path.trim()) && (!this.loading || this.choice === "terminal");
 
@@ -606,8 +712,13 @@ export default class OpenProject extends View {
           .when(canOpen, el => el.cursor_pointer().hover(s => s.opacity(0.88)).on_click((_e, cx) => this.submit(cx)))
           .child(this.busy ? L("Opening…", "Открываю…") : L("Open", "Открыть"))
           .child(svg(px("go")).size(15).flex_none())))
+      .when(local && Boolean(sessionPreview.model), el => el.child(h_flex().id("open-project-session-preview").min_w(0).w_full().items_center().text_size(11).text_color(t.dim)
+        .tooltip(sessionPreview.label)
+        .child(div().flex_1().min_w(0).truncate().child(L(`Opens with: ${sessionPreview.label}`, `Откроется с: ${sessionPreview.label}`)))))
       .child(div().min_w(0).text_size(11).text_color(t.dim).child(local
-        ? L(`Home folder by default. Opens with ${sessionLabel}; an open project is selected, not duplicated.`, `По умолчанию домашняя папка. Откроется с: ${sessionLabel}; уже открытый проект выберется, а не продублируется.`)
+        ? (sessionPreview.model
+          ? L("Home folder by default; an open project is selected, not duplicated.", "По умолчанию домашняя папка; уже открытый проект выберется, а не продублируется.")
+          : L(`Home folder by default. Opens with ${sessionName}; an open project is selected, not duplicated.`, `По умолчанию домашняя папка. Откроется с: ${sessionName}; уже открытый проект выберется, а не продублируется.`))
         : L(`Home folder on ${this.on} by default. An already open project is selected, not duplicated.`, `По умолчанию домашняя папка на ${this.on}. Уже открытый проект будет выбран, а не продублирован.`)));
 
     return v_flex().id("open-project").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_color(t.foreground)

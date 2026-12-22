@@ -2825,5 +2825,229 @@ try {
    }
  });
 
+ await test('HPS-A56-R2: input cache reset/reuse, A->B draft isolation, effective preview, pending roles wait, and caption truncation',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedKnown=knownAgentsFixture,savedMachines=machineList;
+   const localPending=[];
+   const localCx={
+     notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),
+     spawn:(fn)=>{let done=false;const p=Promise.resolve().then(()=>fn(localCx)).finally(()=>{done=true;});localPending.push(p);return {cancel(){done=true;},is_done:()=>done};},
+   };
+   const flushLocal=async()=>{while(localPending.length)await Promise.all(localPending.splice(0));};
+   const waitTicks=async(count=6)=>{for(let i=0;i<count;i++)await new Promise(r=>setImmediate(r));};
+   const dirReset=path.join(temp,'a56r2-reset');
+   const dirA=path.join(temp,'a56r2-proj-a');
+   const dirB=path.join(temp,'a56r2-proj-b');
+   const dirDelA=path.join(temp,'a56r2-del-a');
+   const dirDelB=path.join(temp,'a56r2-del-b');
+   const dirWait=path.join(temp,'a56r2-wait');
+   const dirTerm=path.join(temp,'a56r2-term');
+   for (const d of [dirReset,dirA,dirB,dirDelA,dirDelB,dirWait,dirTerm]) fs.mkdirSync(d);
+   const realReset=fs.realpathSync(dirReset);
+   const realA=fs.realpathSync(dirA);
+   const realB=fs.realpathSync(dirB);
+   const realDelA=fs.realpathSync(dirDelA);
+   const realDelB=fs.realpathSync(dirDelB);
+   const realWait=fs.realpathSync(dirWait);
+   try {
+     knownAgentsFixture=()=>[{key:'claude',name:'Claude',run:['claude'],installed:true}];
+     machineList=[{name:null,layout:'ready'},{name:'vps',layout:'ready'}];
+     pr={role:'open-project'};
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({
+       version:2,
+       defaults:{claude:{roles:['helper'],models:{helper:{model:'model-d'}}}},
+       projects:{
+         [realA]:{claude:{roles:['helper'],models:{helper:{model:'model-a'}}}},
+         [realB]:{claude:{roles:['reviewer'],models:{reviewer:{model:'model-b'}}}},
+         [realDelA]:{claude:'helper'},
+         [realDelB]:{claude:'reviewer'},
+         [realWait]:{claude:{roles:['helper'],models:{helper:{model:'claude-sonnet-5-6',effort:'medium'}}}},
+       },
+     })+'\n');
+
+     // 1) InputState resets on Unassigned and on toggling off the sole role, and reuses the same instance
+     const d1=new openerModule.namespace.default();d1.init({},localCx);await flushLocal();
+     byId(d1.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     const helperInput=d1.ensureRoleInput('claude','helper');
+     byId(d1.render(),'open-project-role-claude-helper-suggest-0').events.on_click({},localCx);
+     assert.equal(helperInput.value(),'claude-opus-5-6');
+
+     byId(d1.render(),'open-project-role-claude-none').events.on_click({},localCx);
+     assert.equal(helperInput.value(),'');
+     byId(d1.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     assert.equal(d1.ensureRoleInput('claude','helper'),helperInput);
+     assert.equal(helperInput.value(),'');
+
+     // Also verify toggling off the sole role clears InputState and persists plain string without flags
+     byId(d1.render(),'open-project-role-claude-helper-suggest-0').events.on_click({},localCx);
+     assert.equal(helperInput.value(),'claude-opus-5-6');
+     byId(d1.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     assert.equal(d1.roleDraft.get('claude'),undefined);
+     assert.equal(helperInput.value(),'');
+     byId(d1.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     assert.equal(d1.ensureRoleInput('claude','helper'),helperInput);
+     assert.equal(helperInput.value(),'');
+     byId(d1.render(),'project-agent-claude').events.on_click({},localCx);
+     d1.path=dirReset;calls.length=0;d1.submit(localCx);await flushLocal();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[realReset].claude,'helper');
+     assert.deepEqual(plain(calls.find(c=>c.name==='space.new').args.argv),['claude']);
+     d1.close();
+
+     // 2) Draft isolation across A -> B (edit and delete variants) + fast Open + InputState reuse
+     const d2=new openerModule.namespace.default();d2.init({},localCx);await flushLocal();
+     d2.input.set_value(dirA);d2.input.events.change({},localCx);await flushLocal();
+     const aHelperInput=d2.ensureRoleInput('claude','helper');
+     assert.equal(aHelperInput.value(),'model-a');
+     aHelperInput.set_value('model-a2');aHelperInput.events.change({},localCx);
+     assert.equal(d2.roleDraft.get('claude').models.helper.model,'model-a2');
+
+     // Switch to B: UI switches to B's reviewer/model-b, A's draft does not leak into B
+     d2.input.set_value(dirB);d2.input.events.change({},localCx);await flushLocal();
+     const bRevInput=d2.ensureRoleInput('claude','reviewer');
+     assert.deepEqual(plain(d2.roleDraft.get('claude').roles),['reviewer']);
+     assert.equal(bRevInput.value(),'model-b');
+     assert.equal(aHelperInput.value(),'');
+     assert.equal(d2.ensureRoleInput('claude','helper'),aHelperInput);
+     const beforeOpenB=rolesDisk.get(rolesJsonPath());
+     calls.length=0;d2.submit(localCx);await flushLocal();
+     assert.equal(rolesDisk.get(rolesJsonPath()),beforeOpenB);
+     assert.deepEqual(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[realB].claude,{
+       roles:['reviewer'],models:{reviewer:{model:'model-b'}},
+     });
+     assert.deepEqual(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[realA].claude,{
+       roles:['helper'],models:{helper:{model:'model-a'}},
+     });
+
+     // Switch back to A -> A's edited draft 'model-a2' is preserved; fast Open on B still leaves B intact
+     d2.input.set_value(dirA);d2.input.events.change({},localCx);await flushLocal();
+     assert.equal(d2.ensureRoleInput('claude','helper'),aHelperInput);
+     assert.equal(aHelperInput.value(),'model-a2');
+     assert.equal(d2.ensureRoleInput('claude','reviewer'),bRevInput);
+     assert.equal(bRevInput.value(),'');
+     assert.equal(d2.roleInputs.size,2);
+     d2.input.set_value(dirB);d2.input.events.change({},localCx);
+     // Fast Open before flushLocal completes syncProjectRoles(dirB)
+     calls.length=0;d2.submit(localCx);await flushLocal();
+     assert.equal(rolesDisk.get(rolesJsonPath()),beforeOpenB);
+     d2.close();
+
+     // Delete variant: clearing sole role in A then switching to B never deletes B's override
+     const dDel=new openerModule.namespace.default();dDel.init({},localCx);await flushLocal();
+     dDel.input.set_value(dirDelA);dDel.input.events.change({},localCx);await flushLocal();
+     assert.deepEqual(plain(dDel.roleDraft.get('claude').roles),['helper']);
+     byId(dDel.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     assert.equal(dDel.roleDraft.get('claude'),undefined);
+     dDel.input.set_value(dirDelB);dDel.input.events.change({},localCx);await flushLocal();
+     assert.deepEqual(plain(dDel.roleDraft.get('claude').roles),['reviewer']);
+     calls.length=0;dDel.submit(localCx);await flushLocal();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[realDelB].claude,'reviewer');
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[realDelA].claude,'helper');
+     // Returning to dirDelA still shows cleared state and deletes only dirDelA on Open
+     dDel.input.set_value(dirDelA);dDel.input.events.change({},localCx);await flushLocal();
+     assert.equal(dDel.roleDraft.get('claude'),undefined);
+     calls.length=0;dDel.submit(localCx);await flushLocal();
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[realDelA],undefined);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[realDelB].claude,'reviewer');
+     dDel.close();
+
+     // 3) Preview caption and launchSpec both honor asDefault + project override priority
+     const d3=new openerModule.namespace.default();d3.init({},localCx);await flushLocal();
+     d3.input.set_value(dirA);d3.input.events.change({},localCx);await flushLocal();
+     const inp3=d3.ensureRoleInput('claude','helper');
+     inp3.set_value('model-y');inp3.events.change({},localCx);
+     byId(d3.render(),'open-project-role-claude-default').events.on_click({},localCx);
+     byId(d3.render(),'project-agent-claude').events.on_click({},localCx);
+     const prev3=byId(d3.render(),'open-project-session-preview');
+     assert.equal(text(prev3),'Откроется с: Claude · model-a');
+     calls.length=0;d3.submit(localCx);await flushLocal();
+     const saved3=JSON.parse(rolesDisk.get(rolesJsonPath()));
+     assert.deepEqual(saved3.defaults.claude,{roles:['helper'],models:{helper:{model:'model-y'}}});
+     assert.deepEqual(saved3.projects[realA].claude,{roles:['helper'],models:{helper:{model:'model-a'}}});
+     assert.deepEqual(plain(calls.find(c=>c.name==='space.new').args.argv),['claude','--model','model-a']);
+     d3.close();
+
+     // Unassigned + Default deletes default while keeping project override model in both preview and argv
+     const d3b=new openerModule.namespace.default();d3b.init({},localCx);await flushLocal();
+     d3b.input.set_value(dirA);d3b.input.events.change({},localCx);await flushLocal();
+     byId(d3b.render(),'open-project-role-claude-none').events.on_click({},localCx);
+     byId(d3b.render(),'open-project-role-claude-default').events.on_click({},localCx);
+     byId(d3b.render(),'project-agent-claude').events.on_click({},localCx);
+     assert.equal(text(byId(d3b.render(),'open-project-session-preview')),'Откроется с: Claude · model-a');
+     calls.length=0;d3b.submit(localCx);await flushLocal();
+     const saved3b=JSON.parse(rolesDisk.get(rolesJsonPath()));
+     assert.equal(saved3b.defaults.claude,undefined);
+     assert.deepEqual(saved3b.projects[realA].claude,{roles:['helper'],models:{helper:{model:'model-a'}}});
+     assert.deepEqual(plain(calls.find(c=>c.name==='space.new').args.argv),['claude','--model','model-a']);
+     d3b.close();
+
+     // 4) Local agent launch awaits delayed roles.refresh(); plain terminal & remote do NOT wait
+     rolesSvc.resetCache();rolesSvc.loaded=false;rolesSvc.data={version:2,defaults:{},projects:{}};
+     let releaseRead;
+     rolesReadHook=async p=>{if(p===rolesJsonPath()&&!releaseRead)await new Promise(r=>{releaseRead=r;});};
+     const dWait=new openerModule.namespace.default();dWait.init({},localCx);
+     await waitTicks();
+     assert.equal(rolesSvc.loaded,false);
+     assert.ok(releaseRead);
+     // Pick Claude while roles.json is still blocked
+     dWait.agents=[{key:'claude',name:'Claude',run:['claude'],installed:true}];
+     dWait.loading=false;dWait.choice='claude';dWait.path=dirWait;
+     calls.length=0;dWait.submit(localCx);
+     await waitTicks();
+     assert.equal(calls.some(c=>c.name==='space.new'),false,'local agent must wait for roles.refresh');
+     rolesReadHook=null;releaseRead();
+     await flushLocal();
+     assert.deepEqual(plain(calls.find(c=>c.name==='space.new').args.argv),['claude','--model','claude-sonnet-5-6','--effort','medium']);
+     dWait.close();
+
+     // Terminal without agent does NOT wait for delayed roles.refresh
+     rolesSvc.resetCache();rolesSvc.loaded=false;rolesSvc.data={version:2,defaults:{},projects:{}};
+     let releaseTermRead;
+     rolesReadHook=async p=>{if(p===rolesJsonPath()&&!releaseTermRead)await new Promise(r=>{releaseTermRead=r;});};
+     const dTerm=new openerModule.namespace.default();dTerm.init({},localCx);
+     await waitTicks();
+     assert.ok(releaseTermRead);
+     dTerm.choice='terminal';dTerm.path=dirTerm;calls.length=0;
+     dTerm.submit(localCx);
+     await waitTicks(12);
+     assert.ok(calls.some(c=>c.name==='space.new'),'terminal without agent must not wait for roles.refresh');
+     // Remote launch also does NOT wait for delayed roles.refresh
+     const dRem=new openerModule.namespace.default();dRem.init({},localCx);
+     await waitTicks();
+     execFixture=async(cmd,args,opts)=>{
+       if(cmd==='pwd'&&opts?.on==='vps'&&!opts.cwd)return {code:0,stdout:'/home/remote\n',stderr:''};
+       if(cmd==='pwd'&&opts?.on==='vps')return {code:0,stdout:'/srv/rem-wait\n',stderr:''};
+       if(cmd==='git'&&opts?.on==='vps')return {code:1,stdout:'',stderr:'not a git repository'};
+       return {code:1,stdout:'',stderr:'unavailable'};
+     };
+     dRem.on='vps';dRem.agents=[{key:'claude',name:'Claude',run:['claude'],installed:true}];
+     dRem.loading=false;dRem.choice='claude';dRem.path='/srv/rem-wait';calls.length=0;
+     dRem.submit(localCx);
+     await waitTicks(12);
+     assert.deepEqual(plain(calls.find(c=>c.name==='space.new').args.argv),['claude']);
+     execFixture=null;rolesReadHook=null;releaseTermRead();
+     await flushLocal();
+     dTerm.close();dRem.close();
+
+     // 5) Long spaceless model name truncates in the preview caption under folder and keeps full tooltip
+     const longModel='m'.repeat(100);
+     const d5=new openerModule.namespace.default();d5.init({},localCx);await flushLocal();
+     byId(d5.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     const longInput=d5.ensureRoleInput('claude','helper');
+     longInput.set_value(longModel);longInput.events.change({},localCx);
+     byId(d5.render(),'project-agent-claude').events.on_click({},localCx);
+     const prev5=byId(d5.render(),'open-project-session-preview');
+     assert.ok(prev5);
+     assert.equal(prev5.attrs.min_w,0);
+     assert.equal(prev5.attrs.tooltip,`Claude · ${longModel}`);
+     const inner5=prev5._children[0];
+     assert.equal(inner5.attrs.min_w,0);
+     assert.ok('truncate' in inner5.attrs);
+     d5.close();
+   } finally {
+     execFixture=null;rolesReadHook=null;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     pr=savedProps;knownAgentsFixture=savedKnown;machineList=savedMachines;calls.length=0;
+   }
+ });
+
  console.log(`${n} project tree tests passed`);
 } finally {fs.rmSync(temp,{recursive:true,force:true});}
