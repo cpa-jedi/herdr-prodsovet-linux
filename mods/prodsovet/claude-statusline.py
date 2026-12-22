@@ -30,7 +30,12 @@ RESET_TOLERANCE_SEC = 60
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
 
 
 def _valid_window(value):
@@ -62,7 +67,7 @@ def limits(session):
 def _load_windows(path):
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError, OverflowError, TypeError):
         return {}
     if not isinstance(raw, dict):
         return {}
@@ -151,7 +156,7 @@ def main():
     if windows:
         try:
             save(windows)
-        except OSError:
+        except Exception:
             pass  # The status line still shows; Herdr keeps its last numbers.
     print(line(session, windows))
 

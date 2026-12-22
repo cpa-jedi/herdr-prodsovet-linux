@@ -1,7 +1,9 @@
 """Claude limits through Claude Code's own status line: no token, no network."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -100,6 +102,49 @@ class StatusLineBridge(unittest.TestCase):
         bridge.save({'five_hour': {'used_percentage': 25.0, 'resets_at': 3000}}, self.file, now=1020)
         saved = json.loads(self.file.read_text(encoding='utf-8'))
         self.assertEqual(saved['five_hour'], {'used_percentage': 25.0, 'resets_at': 3000})
+
+    def test_script_recovers_from_huge_int_in_cache(self):
+        cache_path = Path(self.dir.name) / 'herdr-prodsovet' / 'claude-limits.json'
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps({
+            'at': 1000,
+            'five_hour': {'used_percentage': 10**400, 'resets_at': 2000},
+            'seven_day': {'used_percentage': 12.0, 'resets_at': 10**400},
+        }), encoding='utf-8')
+        env = {**os.environ, 'XDG_CACHE_HOME': self.dir.name}
+        proc = subprocess.run(
+            [sys.executable, '-I', '-B', str(ROOT / 'mods/prodsovet/claude-statusline.py')],
+            input=json.dumps(SESSION),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), 'Opus · 5h 23% · 7d 41%')
+        saved = json.loads(cache_path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['five_hour'], {'used_percentage': 23.4, 'resets_at': 2000})
+        self.assertEqual(saved['seven_day'], {'used_percentage': 41.0, 'resets_at': 500})
+
+    def test_invalid_numbers_in_input_are_dropped(self):
+        self.assertEqual(bridge.limits({
+            'rate_limits': {
+                'five_hour': {'used_percentage': 10**400, 'resets_at': 2000},
+                'seven_day': {'used_percentage': float('nan'), 'resets_at': 2000},
+            }
+        }), {})
+        self.assertEqual(bridge.limits({
+            'rate_limits': {
+                'five_hour': {'used_percentage': '42', 'resets_at': 2000},
+                'seven_day': {'used_percentage': 15, 'resets_at': 10**400},
+            }
+        }), {'seven_day': {'used_percentage': 15.0, 'resets_at': None}})
+
+    def test_deeply_nested_broken_cache_is_replaced(self):
+        self.file.write_text('[' * 2000, encoding='utf-8')
+        bridge.save({'five_hour': {'used_percentage': 19.0, 'resets_at': 2000}}, self.file, now=1000)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved, {'at': 1000, 'five_hour': {'used_percentage': 19.0, 'resets_at': 2000}})
 
     def test_no_token_off_macos(self):
         if sys.platform == 'darwin':
