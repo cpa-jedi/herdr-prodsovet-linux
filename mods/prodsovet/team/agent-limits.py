@@ -22,13 +22,11 @@ Verdict rule (same for every agent):
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-import glob
 import importlib.util
 import json
 import math
 import os
 from pathlib import Path
-import stat
 import sys
 import time
 
@@ -37,19 +35,27 @@ SHORT_GO_PCT = 80.0
 SHORT_SOON_MINUTES = 60.0
 SHORT_SOON_GO_PCT = 95.0
 CODEX_WINDOW_SECONDS = 5 * 3600
+CODEX_ACTIVE_SECONDS = 15 * 60
+DEFAULT_CODEX_SESSION_WARN_TOKENS = 5_000_000
 
 EXIT_GO = 0
 EXIT_STOP = 1
 EXIT_NO_DATA = 2
 
 AGENTS = ("claude", "codex", "agy", "hermes")
+_LIMITS_MODULE = None
 
 
 def load_limits_module(path=None):
+    global _LIMITS_MODULE
+    if path is None and _LIMITS_MODULE is not None:
+        return _LIMITS_MODULE
     target = Path(path) if path is not None else Path(__file__).resolve().parent.parent / "limits.py"
     spec = importlib.util.spec_from_file_location("prodsovet_limits", target)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if path is None:
+        _LIMITS_MODULE = module
     return module
 
 
@@ -196,115 +202,13 @@ def format_hermes_line(codex_windows, codex_error, hermes_data, hermes_error, no
 
 
 def _shorten_home(path_str, home=None):
-    if not path_str:
-        return "?"
-    base = os.path.expanduser(home if home is not None else "~").rstrip(os.sep)
-    if not base:
-        return path_str
-    if path_str == base:
-        return "~"
-    if path_str.startswith(base + os.sep):
-        return "~" + path_str[len(base):]
-    return path_str
+    return load_limits_module()._shorten_home(path_str, home=home)
 
 
-def _parse_ts(value, parse_iso):
-    if value is None:
-        return None
-    try:
-        return parse_iso(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _read_codex_session(path, window_start, parse_iso):
-    """Extract (cwd, first_ts, last_ts, input_tokens) for events at or after window_start.
-
-    Reads only `session_meta.cwd`, timestamps, and numeric `token_count` input token
-    fields. Never reads or stores conversation text.
-    """
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return None
-    if not stat.S_ISREG(st.st_mode) or st.st_mtime < window_start:
-        return None
-
-    cwd = None
-    first_ts = None
-    last_ts = None
-    baseline_total = 0
-    latest_total_in_window = None
-    sum_last_in_window = 0
-
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                has_meta = cwd is None and '"session_meta"' in line
-                has_tok = '"token_count"' in line
-                if not has_meta and not has_tok:
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                payload = record.get("payload")
-                if not isinstance(payload, dict):
-                    payload = {}
-                rec_type = record.get("type")
-                ts = _parse_ts(record.get("timestamp"), parse_iso)
-
-                if has_meta and rec_type == "session_meta":
-                    raw_cwd = payload.get("cwd") or record.get("cwd")
-                    if isinstance(raw_cwd, str) and raw_cwd.strip():
-                        cwd = raw_cwd.strip()
-                    if ts is not None and ts >= window_start:
-                        if first_ts is None or ts < first_ts:
-                            first_ts = ts
-                        if last_ts is None or ts > last_ts:
-                            last_ts = ts
-                    continue
-
-                if has_tok and (payload.get("type") == "token_count" or rec_type == "token_count"):
-                    info = payload.get("info")
-                    total_in = None
-                    last_in = None
-                    if isinstance(info, dict):
-                        tu = info.get("total_token_usage")
-                        if isinstance(tu, dict):
-                            total_in = _finite(tu.get("input_tokens"))
-                        lu = info.get("last_token_usage")
-                        if isinstance(lu, dict):
-                            last_in = _finite(lu.get("input_tokens"))
-                    if ts is not None and ts < window_start:
-                        if total_in is not None and total_in >= 0:
-                            baseline_total = int(total_in)
-                    elif ts is not None:
-                        if first_ts is None or ts < first_ts:
-                            first_ts = ts
-                        if last_ts is None or ts > last_ts:
-                            last_ts = ts
-                        if total_in is not None and total_in >= 0:
-                            latest_total_in_window = int(total_in)
-                        if last_in is not None and last_in >= 0:
-                            sum_last_in_window += int(last_in)
-    except OSError:
-        return None
-
-    if first_ts is None:
-        return None
-    if latest_total_in_window is not None:
-        input_tokens = max(0, latest_total_in_window - baseline_total)
-    else:
-        input_tokens = sum_last_in_window
-    return {
-        "cwd": cwd or "?",
-        "first_ts": first_ts,
-        "last_ts": last_ts if last_ts is not None else first_ts,
-        "input_tokens": input_tokens,
-    }
+def _read_codex_session(path, window_start, parse_iso=None):
+    """Delegate to the shared reader in limits.py (no duplicate log parsing)."""
+    mod = load_limits_module()
+    return mod._read_codex_session(path, window_start, mod.parse_iso_timestamp if parse_iso is None else parse_iso)
 
 
 def codex_window_start(codex_windows, now):
@@ -316,22 +220,25 @@ def codex_window_start(codex_windows, now):
 
 
 def codex_sessions_in_window(window_start, codex_home=None, parse_iso=None):
-    """List Codex sessions that wrote to JSONL logs since window_start."""
-    if parse_iso is None:
-        parse_iso = load_limits_module().parse_iso_timestamp
-    base = (
-        Path(os.path.expanduser(str(codex_home)))
-        if codex_home is not None
-        else Path(os.environ.get("CODEX_HOME") or (Path(os.path.expanduser("~")) / ".codex"))
+    """List Codex sessions that wrote to JSONL logs since window_start (shared via limits.py)."""
+    mod = load_limits_module()
+    return mod.codex_sessions_in_window(
+        window_start,
+        codex_home=codex_home,
+        parse_iso=mod.parse_iso_timestamp if parse_iso is None else parse_iso,
     )
-    pattern = str(base / "sessions" / "*" / "*" / "*" / "*.jsonl")
-    sessions = []
-    for path in glob.glob(pattern):
-        entry = _read_codex_session(path, window_start, parse_iso)
-        if entry is not None:
-            sessions.append(entry)
-    sessions.sort(key=lambda s: (s["input_tokens"], s["last_ts"]), reverse=True)
-    return sessions
+
+
+def _load_codex_warn_tokens(panel_config_path=None):
+    mod = load_limits_module()
+    if panel_config_path is None:
+        app_home = os.environ.get("HERDR_APP_HOME") or os.path.join(os.path.expanduser("~"), ".config", "herdr-app")
+        panel_config_path = Path(app_home) / "data" / "prodsovet" / "limits-panel.json"
+    try:
+        data = json.loads(Path(panel_config_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return DEFAULT_CODEX_SESSION_WARN_TOKENS
+    return mod.codex_warn_tokens_from_config(data)
 
 
 def _format_time_range(first_ts, last_ts):
@@ -342,15 +249,39 @@ def _format_time_range(first_ts, last_ts):
     return "%s-%s" % (start.strftime("%m-%d %H:%M"), end.strftime("%m-%d %H:%M"))
 
 
-def format_codex_sessions(sessions, window_start, home=None):
+def format_codex_sessions(
+    sessions,
+    window_start,
+    home=None,
+    now=None,
+    warn_tokens=None,
+    active_seconds=CODEX_ACTIVE_SECONDS,
+):
     since = datetime.fromtimestamp(window_start).strftime("%H:%M")
     if not sessions:
         return ["Codex sessions in current 5H window (since %s): none" % since]
+    threshold = DEFAULT_CODEX_SESSION_WARN_TOKENS if warn_tokens is None else warn_tokens
     lines = ["Codex sessions in current 5H window (since %s):" % since]
     for s in sessions:
         folder = _shorten_home(s["cwd"], home=home)
         span = _format_time_range(s["first_ts"], s["last_ts"])
-        lines.append("  %s  %s  %s in" % (folder, span, format_tokens(s["input_tokens"])))
+        win_tok = s["input_tokens"]
+        sess_tok = s.get("session_input_tokens", win_tok)
+        is_heavy = (
+            threshold > 0
+            and now is not None
+            and s["last_ts"] >= float(now) - float(active_seconds)
+            and sess_tok >= threshold
+        )
+        if is_heavy:
+            tok_text = (
+                "%s in (%s session)" % (format_tokens(win_tok), format_tokens(sess_tok))
+                if sess_tok > win_tok
+                else "%s in" % format_tokens(win_tok)
+            )
+            lines.append("  ⚠ %s  %s  %s  [close session]" % (folder, span, tok_text))
+        else:
+            lines.append("  %s  %s  %s in" % (folder, span, format_tokens(win_tok)))
     return lines
 
 
@@ -407,7 +338,7 @@ def build_parser():
     return parser
 
 
-def main(argv=None, limits_mod=None, now=None, codex_home=None, home=None):
+def main(argv=None, limits_mod=None, now=None, codex_home=None, home=None, warn_tokens=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     mod = load_limits_module() if limits_mod is None else limits_mod
@@ -434,7 +365,8 @@ def main(argv=None, limits_mod=None, now=None, codex_home=None, home=None):
     if args.agent in (None, "codex", "hermes"):
         win_start = codex_window_start(codex_win, current)
         sessions = codex_sessions_in_window(win_start, codex_home=codex_home, parse_iso=mod.parse_iso_timestamp)
-        for line in format_codex_sessions(sessions, win_start, home=home):
+        threshold = _load_codex_warn_tokens() if warn_tokens is None else warn_tokens
+        for line in format_codex_sessions(sessions, win_start, home=home, now=current, warn_tokens=threshold):
             print(line)
 
     return EXIT_GO if args.agent is None else exit_code

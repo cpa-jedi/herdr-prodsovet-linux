@@ -293,7 +293,14 @@ try {
     // New team rules and sections (HPS-A48).
     assert.ok(md.includes('Каждому, кто правит файлы проекта, выдаёт отдельный `git worktree` и ветку'));
     assert.ok(md.includes('без исключений'));
-    assert.ok(md.includes('новую сессию (новый терминал) на каждую задачу'));
+    assert.ok(md.includes('новую сессию (новый терминал) на **каждый раунд** ревью'));
+    assert.ok(!md.includes('в той же сессии можно только следующие раунды'));
+    assert.ok(md.includes('Задача на раунд со 2-го содержит только: диапазон коммитов исправлений'));
+    assert.ok(md.includes('Длинная сессия перечитывает весь накопленный контекст на каждом шаге, её стоимость растёт быстрее числа шагов'));
+    assert.ok(md.includes('Ревьюеру не давать большие файлы целиком (историю ревью, логи, сборки)'));
+    assert.ok(md.includes('отчёт прошлого раунда — только раздел обязательных исправлений'));
+    assert.ok(md.includes('В задаче на 1-й раунд ревью указывает диапазон коммитов'));
+    assert.ok(!md.includes('каждый следующий раунд проверяет только обязательные исправления предыдущего'));
     assert.ok(md.includes('до 4 раундов ревью'));
     assert.ok(md.includes('`git diff --stat`'));
     assert.ok(md.includes('python3 -I /tmp/custom-herdr/mods/prodsovet/team/agent-limits.py <agent>'));
@@ -303,7 +310,10 @@ try {
     assert.ok(md.includes('только слияние и установка'));
     assert.ok(md.includes('Читает только дифф из задачи и названные файлы'));
     assert.ok(md.includes('один раз за раунд, на проверяемом коммите'));
-    assert.ok(md.includes('40 шагов'));
+    assert.ok(md.includes('Работает экономно: проверки одной командой, файлы читает нужными участками'));
+    assert.ok(md.includes('одна сессия — один раунд'));
+    assert.ok(md.includes('перевалила за ~40 шагов — выносит вердикт по проверенному и заканчивает'));
+    assert.ok(!md.includes('Примерно после 40 шагов'));
     assert.ok(md.includes('по сути исследование, а не ревью'));
     assert.ok(md.includes('## Лимиты'));
     assert.ok(md.includes('делят один лимит OpenAI'));
@@ -317,12 +327,22 @@ try {
     const winMd = M.renderRulesMarkdown({ dataDir: 'C:\\Users\\dev\\.config\\herdr-app\\data\\prodsovet' });
     assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\hc-approve.py'));
     assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\agent-limits.py'));
+    // Hard stop after 4 review rounds & separate round reports (HPS-A54).
+    assert.ok(md.includes('Каждый раунд ревью — отдельный файл отчёта (`<ID>-review-r<N>.md`)'));
+    assert.ok(md.includes('отчёты не дописываются в один файл'));
+    assert.ok(md.includes('После 4-го раунда оркестратор **обязан остановиться**'));
+    assert.ok(md.includes('даже если вердикт FAIL; продолжать — только с согласия пользователя'));
+    assert.ok(md.includes('Находки, которые не являются обязательными исправлениями прошлого раунда, — новая задача, её решает пользователь'));
+    assert.ok(md.includes('Если сторож Codex сообщил о тяжёлой сессии — закрыть её и продолжать в новой'));
+    assert.ok(md.includes('Пишет вердикт каждого раунда в отдельный файл'));
+    assert.ok(md.includes('со 2-го раунда проверяет только обязательные исправления прошлого раунда и не ищет новое'));
+    assert.ok(md.includes('отдельным списком «вне раунда», они не влияют на вердикт'));
     const roleRulesOnly = md.slice(md.indexOf('## Правила ролей'), md.indexOf('## Уборка после задачи'));
-    assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini)`, 'i').test(roleRulesOnly));
+    assert.ok(!new RegExp(`(?:claude|codex|agy|antigravity|hermes|gemini)`, 'i').test(roleRulesOnly.replace(/сторож Codex/g, 'сторож')));
     const rulesPart = md.slice(md.indexOf('## Правила ролей'));
     assert.ok(!rulesPart.includes('/home/'));
     assert.ok(!new RegExp(`(?:${'il' + 'ya'}|${'dan' + 'iel'})`, 'i').test(rulesPart));
-    assert.ok(M.byteLength(md) < 16384);
+    assert.ok(M.byteLength(md) < 24576);
   });
 
   // ── Service + real filesystem / git / CAS concurrency tests ──

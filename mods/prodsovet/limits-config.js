@@ -2,6 +2,7 @@
 // Pure configuration schema, defaults, and normalization for the limits block.
 
 export const LIMITS_PANEL_VERSION = 1;
+export const DEFAULT_CODEX_SESSION_WARN_TOKENS = 5_000_000;
 export const LIMITS_AGENTS = ["claude", "codex", "antigravity"];
 export const AGENT_LABELS = {
   claude: "Claude",
@@ -22,6 +23,7 @@ export function defaultLimitsPanelConfig() {
   return {
     version: LIMITS_PANEL_VERSION,
     agents: [...LIMITS_AGENTS],
+    codexSessionWarnTokens: DEFAULT_CODEX_SESSION_WARN_TOKENS,
     providers: [
       { id: "cr", type: "closerouter", name: "CloseRouter", enabled: true },
       { id: "hermes", type: "hermes-local", name: "Hermes", enabled: true },
@@ -88,10 +90,17 @@ export function parseLimitsPanelConfig(rawText, knownTypes = KNOWN_PROVIDER_TYPE
     providers = defaultLimitsPanelConfig().providers;
   }
 
+  const rawWarn = raw.codexSessionWarnTokens;
+  const codexSessionWarnTokens =
+    typeof rawWarn === "number" && Number.isFinite(rawWarn) && rawWarn >= 0
+      ? Math.floor(rawWarn)
+      : DEFAULT_CODEX_SESSION_WARN_TOKENS;
+
   return {
     config: {
       version: typeof raw.version === "number" ? raw.version : LIMITS_PANEL_VERSION,
       agents,
+      codexSessionWarnTokens,
       providers,
     },
     status: "ok",

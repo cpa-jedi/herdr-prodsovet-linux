@@ -41,6 +41,56 @@ export function resetIn(rawSec) {
 export const usd = (v) => (typeof v !== "number" ? "-" : v > 0 && v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`);
 export const fmtTokens = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}k` : `${v ?? 0}`);
 
+function heavySessionsFromSnapshot(snapshot) {
+  if (!Array.isArray(snapshot?.codexHeavy)) return [];
+  return snapshot.codexHeavy.filter(
+    (s) => s && typeof s === "object" && typeof s.cwd === "string" && typeof s.tokens === "number" && Number.isFinite(s.tokens),
+  );
+}
+
+export const CODEX_WARN_ICON_SIZE = 9;
+const CODEX_WARN_ICON_GAP = 1;
+
+export function formatCodexHeavyTooltip(heavy, guardInfo = null) {
+  return heavy.map((item) => {
+    const info = typeof item.session === "string" && guardInfo instanceof Map
+      ? guardInfo.get(item.session)
+      : null;
+    const project = typeof info?.project === "string" ? info.project.trim() : "";
+    const terminal = typeof info?.terminal === "string" && info.terminal.trim() ? info.terminal.trim() : null;
+    const sent = info?.sent === true;
+    const reason = info?.reason ?? "";
+    const tokText = fmtTokens(item.tokens);
+    const lines = [L("Heavy Codex session", "Тяжёлая сессия Codex")];
+    lines.push(project ? `${project} · ${item.cwd}` : item.cwd);
+    const termPart = terminal
+      ? L(`terminal ${terminal}`, `терминал ${terminal}`)
+      : L("terminal not found", "терминал не найден");
+    const sincePart = item.since ? L(`since ${item.since}`, `с ${item.since}`) : "";
+    lines.push([termPart, sincePart, L(`${tokText} input tokens`, `${tokText} входных токенов`)].filter(Boolean).join(" · "));
+    if (sent) {
+      lines.push(L("Warning sent to the lead.", "Ведущему отправлено предупреждение."));
+    } else if (reason === "already-notified") {
+      lines.push(L("Warning was already sent.", "Предупреждение уже отправлялось."));
+    } else if (reason === "unconfirmed") {
+      lines.push(L("Delivery not confirmed.", "Доставка не подтверждена."));
+    } else if (reason === "no-parent" && terminal) {
+      lines.push(L(
+        "Warning not sent: lead terminal not found.",
+        "Предупреждение не отправлено: ведущий не найден.",
+      ));
+    } else if (!terminal) {
+      lines.push(L(
+        "Warning not sent: terminal could not be determined.",
+        "Предупреждение не отправлено: терминал не определён.",
+      ));
+    } else {
+      lines.push(L("Warning not sent.", "Предупреждение не отправлено."));
+    }
+    return lines.join("\n");
+  }).join("\n\n");
+}
+
 function readCollapsed() {
   const sh = typeof shared === "function" ? shared(COLLAPSED_SHARED_KEY) : undefined;
   if (typeof sh === "boolean") return sh;
@@ -322,14 +372,17 @@ export class LimitsView {
       );
   }
 
-  renderAgentRow(t, agentKey, src, colWidths = {}) {
+  renderAgentRow(t, agentKey, src, colWidths = {}, heavy = []) {
     const label = AGENT_LABELS[agentKey] ?? agentKey;
     const nameWidths = (this.nameWidths ??= new Map());
     const maxNameW = colWidths.name ?? 0;
+    const showHeavyIcon = agentKey === "codex" && heavy.length > 0;
+    const codexNameW = nameWidths.get("codex") ?? 0;
     return h_flex().id(`limits-agent-${agentKey}`).w_full().min_w(0).h(metric("limits.row")).flex_none().items_center().gap(ROW_COL_GAP)
       .child(
         h_flex().flex_none().justify_start().items_center()
           .when(maxNameW > 0, (el) => el.min_w(maxNameW))
+          .when(showHeavyIcon, (el) => el.relative())
           .child(
             trackWidth(
               div().id(`limits-name-${agentKey}`).flex_none().whitespace_nowrap().text_size(fontSize("limits.body")).text_color(src?.error ? t.dim : t.foreground)
@@ -338,6 +391,17 @@ export class LimitsView {
               nameWidths,
               agentKey,
               this.cx,
+            ),
+          )
+          .when(showHeavyIcon, (el) =>
+            el.child(
+              h_flex().id("limits-codex-heavy-icon")
+                .absolute().top(0).bottom(0).left(codexNameW > 0 ? codexNameW + CODEX_WARN_ICON_GAP : 0)
+                .items_center()
+                .text_size(CODEX_WARN_ICON_SIZE)
+                .text_color(t.blocked)
+                .tooltip(formatCodexHeavyTooltip(heavy, limitsService.guardInfo))
+                .child("⚠"),
             ),
           ),
       )
@@ -361,6 +425,7 @@ export class LimitsView {
     const snapshot = limitsService.snapshot();
     const agentsList = this.visibleAgents(config, snapshot);
     const providers = enabledProviders(config);
+    const heavy = heavySessionsFromSnapshot(snapshot);
     this.syncHeight(agentsList.length, providers.length, false);
 
     const activeKeys = new Set();
@@ -453,7 +518,9 @@ export class LimitsView {
                           .child(div().flex_1().flex_shrink(1).min_w(0).child(L("7D", "7Д"))),
                       ),
                   )
-                  .children(agentsList.map((key) => this.renderAgentRow(t, key, snapshot[key], colWidths)))
+                  .children(
+                    agentsList.map((key) => this.renderAgentRow(t, key, snapshot[key], colWidths, key === "codex" ? heavy : [])),
+                  )
                   .when(!showReset, (table) =>
                     table.child(
                       v_flex().id("limits-rst-probes").absolute().top(0).left(0).items_start().invisible().opacity(0)

@@ -1,5 +1,13 @@
 # Validation record
 
+## Unreleased: Codex session guard & hard stop after 4 review rounds (2026-12-22)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 139 Python unit tests (`OK (skipped=6)` Windows/macOS-only; `tests/test_limits_panel.py` covers `codex_heavy_sessions_with_meta` threshold, 15-minute activity window, exact boundary with `last_token_usage`, `warn_tokens=0` disabling, config validation, strict `{cwd, tokens, since, session}` fields without chat text, `codexHeavyStartedMs`, and `limits.py --panel-config` opt-in gating; `tests/test_team_tools.py` covers `agent-limits.py codex` marking heavy active sessions with `⚠` while leaving exit codes unchanged, idle/disabled sessions unmarked, and window-spanning session totals), and all 19 Node suites (`13` tests in `tests/test_limits_ui.mjs`, covering `codexSessionWarnTokens` config, zero-layout-impact `⚠` icon beside `Codex` with no `limits-codex-heavy-*` rows, unchanged name-column width and row layout with/without `codexHeavy`, exact Russian/English tooltip with project/path/terminal/sent status, soft handoff notification text, doublings `5M`/`10M`/`20M`, pre-send persistence, `75 s` send timeout, unreadable/corrupt/unwritable `codex-guard.json`, physical `cwd` + `120 s` launch-window `created_ms` matching, live non-self parent requirement, and `hc` failures/invalid JSON/exceptions without crashing; `19` tests in `tests/test_roles.mjs`, covering separate per-round review files, one reviewer session per round, mandatory stop after round 4, "out of round" reviewer findings, and Codex guard guidance), `All package checks passed.`
+- No real `hc send` calls were made in tests; all `hc` interactions used stubbed handlers. No conversation text from Codex logs was read.
+- Personal username / home path scan (`git grep`) exited `1` (no matches). `CHECKSUMS.sha256` was updated for the 15 files touched by this task (6 unrelated entries already differed on base `0c5a517`).
+
 ## Unreleased: CloseRouter spend per key (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

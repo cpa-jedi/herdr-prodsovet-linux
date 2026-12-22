@@ -35,6 +35,9 @@ import time
 import urllib.request
 
 HOME = os.path.expanduser("~")
+CODEX_WINDOW_SECONDS = 5 * 3600
+CODEX_ACTIVE_SECONDS = 15 * 60
+DEFAULT_CODEX_SESSION_WARN_TOKENS = 5_000_000
 
 
 def parse_iso_timestamp(value):
@@ -94,6 +97,234 @@ def claude():
             used = 0.0 if resets is not None and resets < current else float(w["utilization"])
             out[name] = {"used": used, "minutes": minutes, "resets": resets}
     return out
+
+
+def _shorten_home(path_str, home=None):
+    if not path_str:
+        return "?"
+    base = os.path.expanduser(home if home is not None else "~").rstrip(os.sep)
+    if not base:
+        return path_str
+    if path_str == base:
+        return "~"
+    if path_str.startswith(base + os.sep):
+        return "~" + path_str[len(base):]
+    return path_str
+
+
+def _parse_ts(value, parse_iso=None):
+    if value is None:
+        return None
+    fn = parse_iso_timestamp if parse_iso is None else parse_iso
+    try:
+        return fn(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_codex_session(path, window_start, parse_iso=None):
+    """Extract session metadata and input token counts for events at or after window_start.
+
+    Reads only `session_meta` (`cwd`, `id`), timestamps, and numeric `token_count`
+    input token fields. Never reads or stores conversation text.
+    """
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_mtime < window_start:
+        return None
+
+    cwd = None
+    session_id = None
+    first_ts = None
+    session_first_ts = None
+    last_ts = None
+    baseline_total = 0
+    latest_total_in_window = None
+    sum_last_before_window = 0
+    sum_last_in_window = 0
+
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                has_meta = (cwd is None or session_id is None) and '"session_meta"' in line
+                has_tok = '"token_count"' in line
+                if not has_meta and not has_tok:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                payload = record.get("payload")
+                if not isinstance(payload, dict):
+                    payload = {}
+                rec_type = record.get("type")
+                ts = _parse_ts(record.get("timestamp"), parse_iso)
+
+                if has_meta and rec_type == "session_meta":
+                    if cwd is None:
+                        raw_cwd = payload.get("cwd") or record.get("cwd")
+                        if isinstance(raw_cwd, str) and raw_cwd.strip():
+                            cwd = raw_cwd.strip()
+                    if session_id is None:
+                        raw_id = payload.get("id") or payload.get("session_id") or record.get("session_id")
+                        if isinstance(raw_id, str) and raw_id.strip():
+                            session_id = raw_id.strip()
+                    if ts is not None:
+                        if session_first_ts is None or ts < session_first_ts:
+                            session_first_ts = ts
+                        if ts >= window_start:
+                            if first_ts is None or ts < first_ts:
+                                first_ts = ts
+                            if last_ts is None or ts > last_ts:
+                                last_ts = ts
+                    continue
+
+                if has_tok and (payload.get("type") == "token_count" or rec_type == "token_count"):
+                    info = payload.get("info")
+                    total_in = None
+                    last_in = None
+                    if isinstance(info, dict):
+                        tu = info.get("total_token_usage")
+                        if isinstance(tu, dict):
+                            total_in = _finite_number(tu.get("input_tokens"))
+                        lu = info.get("last_token_usage")
+                        if isinstance(lu, dict):
+                            last_in = _finite_number(lu.get("input_tokens"))
+                    if ts is not None and (session_first_ts is None or ts < session_first_ts):
+                        session_first_ts = ts
+                    if ts is not None and ts < window_start:
+                        if total_in is not None:
+                            baseline_total = int(total_in)
+                        if last_in is not None:
+                            sum_last_before_window += int(last_in)
+                    elif ts is not None:
+                        if first_ts is None or ts < first_ts:
+                            first_ts = ts
+                        if last_ts is None or ts > last_ts:
+                            last_ts = ts
+                        if total_in is not None:
+                            latest_total_in_window = int(total_in)
+                        if last_in is not None:
+                            sum_last_in_window += int(last_in)
+    except OSError:
+        return None
+
+    if first_ts is None:
+        return None
+    if latest_total_in_window is not None:
+        input_tokens = max(0, latest_total_in_window - baseline_total)
+        session_input_tokens = latest_total_in_window
+    else:
+        input_tokens = sum_last_in_window
+        session_input_tokens = max(baseline_total, sum_last_before_window) + sum_last_in_window
+    return {
+        "session": session_id or Path(path).stem,
+        "cwd": cwd or "?",
+        "first_ts": first_ts,
+        "session_first_ts": session_first_ts if session_first_ts is not None else first_ts,
+        "last_ts": last_ts if last_ts is not None else first_ts,
+        "input_tokens": input_tokens,
+        "session_input_tokens": session_input_tokens,
+    }
+
+
+def codex_sessions_in_window(window_start, codex_home=None, parse_iso=None):
+    """List Codex sessions that wrote to JSONL logs at or after window_start."""
+    base = (
+        Path(os.path.expanduser(str(codex_home)))
+        if codex_home is not None
+        else Path(os.environ.get("CODEX_HOME") or (Path(HOME) / ".codex"))
+    )
+    pattern = str(base / "sessions" / "*" / "*" / "*" / "*.jsonl")
+    sessions = []
+    for path in glob.glob(pattern):
+        entry = _read_codex_session(path, window_start, parse_iso)
+        if entry is not None:
+            sessions.append(entry)
+    sessions.sort(key=lambda s: (s["input_tokens"], s["last_ts"]), reverse=True)
+    return sessions
+
+
+def codex_warn_tokens_from_config(panel_cfg):
+    """Return validated codexSessionWarnTokens threshold (0 disables the guard)."""
+    if not isinstance(panel_cfg, dict) or "codexSessionWarnTokens" not in panel_cfg:
+        return DEFAULT_CODEX_SESSION_WARN_TOKENS
+    val = panel_cfg.get("codexSessionWarnTokens")
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return DEFAULT_CODEX_SESSION_WARN_TOKENS
+    fval = float(val)
+    if not math.isfinite(fval) or fval < 0:
+        return DEFAULT_CODEX_SESSION_WARN_TOKENS
+    return int(fval)
+
+
+def codex_heavy_sessions_with_meta(
+    now=None,
+    warn_tokens=DEFAULT_CODEX_SESSION_WARN_TOKENS,
+    active_seconds=CODEX_ACTIVE_SECONDS,
+    codex_home=None,
+    home=None,
+    parse_iso=None,
+):
+    """Return (heavy_list, started_ms_by_session) for active heavy Codex sessions.
+
+    Each item in heavy_list has strictly {cwd, tokens, since, session}. Full start
+    timestamps (epoch ms) are returned separately in started_ms_by_session for
+    matching against terminal creation times without exposing extra item fields.
+    """
+    if warn_tokens is None or warn_tokens <= 0:
+        return [], {}
+    current = time.time() if now is None else float(now)
+    cutoff = current - float(active_seconds)
+    found = codex_sessions_in_window(cutoff, codex_home=codex_home, parse_iso=parse_iso)
+    entries = []
+    for s in found:
+        if s["last_ts"] < cutoff:
+            continue
+        tokens = int(s.get("session_input_tokens", s["input_tokens"]))
+        if tokens < warn_tokens:
+            continue
+        since_ts = float(s.get("session_first_ts", s["first_ts"]))
+        session_id = str(s.get("session") or "")
+        item = {
+            "cwd": _shorten_home(s["cwd"], home=HOME if home is None else home),
+            "tokens": tokens,
+            "since": datetime.fromtimestamp(since_ts).strftime("%H:%M"),
+            "session": session_id,
+        }
+        entries.append((item, int(round(since_ts * 1000.0))))
+    entries.sort(key=lambda pair: (-pair[0]["tokens"], pair[0]["since"], pair[0]["session"]))
+    heavy = []
+    started_ms = {}
+    for item, start_ms in entries:
+        heavy.append(item)
+        if item["session"] and item["session"] not in started_ms:
+            started_ms[item["session"]] = start_ms
+    return heavy, started_ms
+
+
+def codex_heavy_sessions(
+    now=None,
+    warn_tokens=DEFAULT_CODEX_SESSION_WARN_TOKENS,
+    active_seconds=CODEX_ACTIVE_SECONDS,
+    codex_home=None,
+    home=None,
+    parse_iso=None,
+):
+    """Return active heavy Codex sessions with only {cwd, tokens, since, session}."""
+    heavy, _started = codex_heavy_sessions_with_meta(
+        now=now,
+        warn_tokens=warn_tokens,
+        active_seconds=active_seconds,
+        codex_home=codex_home,
+        home=home,
+        parse_iso=parse_iso,
+    )
+    return heavy
 
 
 def codex():
@@ -403,6 +634,16 @@ def main(argv=None):
     result = {"at": time.time()}
     if args.panel_config:
         result["providers"] = {}
+        result["codexHeavy"] = []
+        result["codexHeavyStartedMs"] = {}
+        warn_tokens = codex_warn_tokens_from_config(panel_cfg)
+        if config.get("codex") is True and (not isinstance(allowed_agents, list) or "codex" in allowed_agents) and warn_tokens > 0:
+            def run_heavy(wt=warn_tokens):
+                try:
+                    return codex_heavy_sessions_with_meta(warn_tokens=wt, home=HOME)
+                except Exception:
+                    return [], {}
+            tasks.append((None, "__codexHeavyPair__", run_heavy))
 
     def run_one(fn):
         try:
@@ -413,7 +654,9 @@ def main(argv=None):
     if len(tasks) == 1:
         section, key, fn = tasks[0]
         value = run_one(fn)
-        if section:
+        if key == "__codexHeavyPair__" and isinstance(value, tuple) and len(value) == 2:
+            result["codexHeavy"], result["codexHeavyStartedMs"] = value
+        elif section:
             result[section][key] = value
         else:
             result[key] = value
@@ -422,7 +665,9 @@ def main(argv=None):
             futures = [(section, key, pool.submit(run_one, fn)) for section, key, fn in tasks]
             for section, key, future in futures:
                 value = future.result()
-                if section:
+                if key == "__codexHeavyPair__" and isinstance(value, tuple) and len(value) == 2:
+                    result["codexHeavy"], result["codexHeavyStartedMs"] = value
+                elif section:
                     result[section][key] = value
                 else:
                     result[key] = value
