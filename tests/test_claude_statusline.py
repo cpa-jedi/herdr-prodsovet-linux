@@ -50,6 +50,57 @@ class StatusLineBridge(unittest.TestCase):
         self.file.write_text('{not json')
         self.assertIsNone(limits.claude_status_line(self.file))
 
+    def test_same_reset_lower_keeps_higher(self):
+        bridge.save({'five_hour': {'used_percentage': 55.0, 'resets_at': 2000}}, self.file, now=1000)
+        bridge.save({'five_hour': {'used_percentage': 20.0, 'resets_at': 2030}}, self.file, now=1010)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['at'], 1010)
+        self.assertEqual(saved['five_hour'], {'used_percentage': 55.0, 'resets_at': 2000})
+
+    def test_same_reset_higher_updates(self):
+        bridge.save({'five_hour': {'used_percentage': 20.0, 'resets_at': 2000}}, self.file, now=1000)
+        bridge.save({'five_hour': {'used_percentage': 65.0, 'resets_at': 1970}}, self.file, now=1010)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['at'], 1010)
+        self.assertEqual(saved['five_hour'], {'used_percentage': 65.0, 'resets_at': 1970})
+
+    def test_later_reset_with_lower_value_takes_new(self):
+        bridge.save({'five_hour': {'used_percentage': 80.0, 'resets_at': 2000}}, self.file, now=1000)
+        bridge.save({'five_hour': {'used_percentage': 12.0, 'resets_at': 20000}}, self.file, now=20100)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['five_hour'], {'used_percentage': 12.0, 'resets_at': 20000})
+
+    def test_earlier_reset_keeps_old(self):
+        bridge.save({'five_hour': {'used_percentage': 12.0, 'resets_at': 20000}}, self.file, now=20100)
+        bridge.save({'five_hour': {'used_percentage': 80.0, 'resets_at': 2000}}, self.file, now=20200)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['five_hour'], {'used_percentage': 12.0, 'resets_at': 20000})
+
+    def test_single_window_preserves_other_from_file(self):
+        bridge.save({
+            'five_hour': {'used_percentage': 30.0, 'resets_at': 2000},
+            'seven_day': {'used_percentage': 45.0, 'resets_at': 50000},
+        }, self.file, now=1000)
+        bridge.save({'five_hour': {'used_percentage': 42.0, 'resets_at': 2000}}, self.file, now=1010)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['five_hour'], {'used_percentage': 42.0, 'resets_at': 2000})
+        self.assertEqual(saved['seven_day'], {'used_percentage': 45.0, 'resets_at': 50000})
+
+    def test_broken_file_is_replaced(self):
+        self.file.write_text('{not json')
+        bridge.save({'five_hour': {'used_percentage': 18.0, 'resets_at': 2000}}, self.file, now=1000)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved, {'at': 1000, 'five_hour': {'used_percentage': 18.0, 'resets_at': 2000}})
+
+    def test_none_reset_takes_new(self):
+        bridge.save({'five_hour': {'used_percentage': 55.0, 'resets_at': 2000}}, self.file, now=1000)
+        bridge.save({'five_hour': {'used_percentage': 10.0, 'resets_at': None}}, self.file, now=1010)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['five_hour'], {'used_percentage': 10.0, 'resets_at': None})
+        bridge.save({'five_hour': {'used_percentage': 25.0, 'resets_at': 3000}}, self.file, now=1020)
+        saved = json.loads(self.file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['five_hour'], {'used_percentage': 25.0, 'resets_at': 3000})
+
     def test_no_token_off_macos(self):
         if sys.platform == 'darwin':
             self.skipTest('macOS keeps its Keychain source')
