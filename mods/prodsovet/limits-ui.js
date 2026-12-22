@@ -41,6 +41,20 @@ export function resetIn(rawSec) {
 export const usd = (v) => (typeof v !== "number" ? "-" : v > 0 && v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`);
 export const fmtTokens = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}k` : `${v ?? 0}`);
 
+export function shortSessionPath(cwd) {
+  if (typeof cwd !== "string" || !cwd.trim()) return "?";
+  const parts = cwd.trim().split(/[/\\]+/).filter(Boolean);
+  if (parts.length <= 2) return parts.join("/") || cwd.trim();
+  return parts.slice(-2).join("/");
+}
+
+function heavySessionsFromSnapshot(snapshot) {
+  if (!Array.isArray(snapshot?.codexHeavy)) return [];
+  return snapshot.codexHeavy.filter(
+    (s) => s && typeof s === "object" && typeof s.cwd === "string" && typeof s.tokens === "number" && Number.isFinite(s.tokens),
+  );
+}
+
 function readCollapsed() {
   const sh = typeof shared === "function" ? shared(COLLAPSED_SHARED_KEY) : undefined;
   if (typeof sh === "boolean") return sh;
@@ -224,21 +238,22 @@ export class LimitsView {
     limitsService.detach(this.cx);
   }
 
-  desiredHeight(agentCount, providerCount) {
+  desiredHeight(agentCount, providerCount, heavyCount = 0) {
     if (this.collapsed) return metric("limits.header");
     const header = metric("limits.header");
     const row = metric("limits.row");
     const prov = metric("limits.providerRow");
     const tableHead = agentCount > 0 ? 22 : 0;
-    const agentsHeight = agentCount > 0 ? tableHead + agentCount * row : 26;
+    const heavyHeight = heavyCount > 0 ? Math.min(2, heavyCount) * 18 : 0;
+    const agentsHeight = agentCount > 0 ? tableHead + agentCount * row + heavyHeight : 26 + heavyHeight;
     const providersHeight = providerCount > 0 ? 12 + providerCount * prov : 0;
     return Math.min(460, Math.max(96, header + agentsHeight + providersHeight + 14));
   }
 
-  syncHeight(agentCount, providerCount, force = false) {
+  syncHeight(agentCount, providerCount, force = false, heavyCount = 0) {
     const node = findNode(typeof layout === "function" ? layout() : null, "limits");
     if (!node) return;
-    const want = this.desiredHeight(agentCount, providerCount);
+    const want = this.desiredHeight(agentCount, providerCount, heavyCount);
     const currentPx = node?.size?.px;
     if (force || (this.collapsed && currentPx > metric("limits.header") + 2) || (!this.collapsed && typeof currentPx === "number" && currentPx <= metric("limits.header") + 2) || (this.lastSyncedTarget !== want && this.lastSyncedTarget !== null)) {
       if (currentPx !== want) {
@@ -258,7 +273,8 @@ export class LimitsView {
     const snapshot = limitsService.snapshot();
     const visibleAgents = this.visibleAgents(config, snapshot);
     const providers = enabledProviders(config);
-    this.syncHeight(visibleAgents.length, providers.length, true);
+    const heavy = heavySessionsFromSnapshot(snapshot);
+    this.syncHeight(visibleAgents.length, providers.length, true, heavy.length);
     cx?.notify?.();
   }
 
@@ -348,6 +364,39 @@ export class LimitsView {
       );
   }
 
+  renderHeavyCodexRows(t, heavy) {
+    const shown = heavy.slice(0, 2);
+    const extra = heavy.length - shown.length;
+    const extraTip = extra > 0
+      ? "\n" + heavy.slice(2).map((s) => `${s.cwd} · ${fmtTokens(s.tokens)}${s.since ? ` (${s.since})` : ""}`).join("\n")
+      : "";
+    return shown.map((item, idx) => {
+      const shortPath = shortSessionPath(item.cwd);
+      const tokText = fmtTokens(item.tokens);
+      const text = L(
+        `⚠ ${shortPath} ${tokText} — close session`,
+        `⚠ ${shortPath} ${tokText} — закрыть сессию`,
+      );
+      const sincePart = item.since ? L(`Since ${item.since}`, `С ${item.since}`) : "";
+      const tipLines = [
+        item.cwd,
+        [sincePart, L(`${tokText} input tokens`, `${tokText} входных токенов`)].filter(Boolean).join(" · "),
+        L(
+          "Close the Codex session, run the next round in a new one",
+          "Закрыть сессию Codex, следующий раунд — в новой",
+        ),
+      ];
+      const isLastWithExtra = extra > 0 && idx === shown.length - 1;
+      return h_flex().id(`limits-codex-heavy-${idx}`).w_full().min_w(0).pl(8).gap(4).items_center()
+        .text_size(fontSize("limits.meta")).text_color(t.blocked)
+        .tooltip(tipLines.join("\n") + (isLastWithExtra ? extraTip : ""))
+        .child(div().flex_1().min_w(0).truncate().child(text))
+        .when(isLastWithExtra, (row) =>
+          row.child(div().id("limits-codex-heavy-more").flex_none().whitespace_nowrap().child(`+${extra}`)),
+        );
+    });
+  }
+
   renderProvider(t, provider, snapshot) {
     const src = snapshot?.providers?.[provider.id] ?? (provider.type === "closerouter" ? snapshot?.closerouter : null);
     const renderer = PROVIDER_RENDERERS[provider.type];
@@ -361,7 +410,9 @@ export class LimitsView {
     const snapshot = limitsService.snapshot();
     const agentsList = this.visibleAgents(config, snapshot);
     const providers = enabledProviders(config);
-    this.syncHeight(agentsList.length, providers.length, false);
+    const heavy = heavySessionsFromSnapshot(snapshot);
+    const hasCodexRow = agentsList.includes("codex");
+    this.syncHeight(agentsList.length, providers.length, false, heavy.length);
 
     const activeKeys = new Set();
     const activeNames = new Set(["__header__"]);
@@ -453,7 +504,17 @@ export class LimitsView {
                           .child(div().flex_1().flex_shrink(1).min_w(0).child(L("7D", "7Д"))),
                       ),
                   )
-                  .children(agentsList.map((key) => this.renderAgentRow(t, key, snapshot[key], colWidths)))
+                  .children(
+                    agentsList.flatMap((key) => {
+                      const row = this.renderAgentRow(t, key, snapshot[key], colWidths);
+                      return key === "codex" && heavy.length > 0
+                        ? [row, ...this.renderHeavyCodexRows(t, heavy)]
+                        : [row];
+                    }),
+                  )
+                  .when(!hasCodexRow && heavy.length > 0, (table) =>
+                    table.children(this.renderHeavyCodexRows(t, heavy)),
+                  )
                   .when(!showReset, (table) =>
                     table.child(
                       v_flex().id("limits-rst-probes").absolute().top(0).left(0).items_start().invisible().opacity(0)

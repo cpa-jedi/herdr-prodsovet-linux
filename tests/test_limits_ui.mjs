@@ -97,6 +97,7 @@ let themeOverride = null;
 let settingsOverride = null;
 let propsNow = { role: 'limits' };
 let pythonHandler = async () => ({ code: 0, stdout: '{}', stderr: '' });
+let hcHandler = async () => ({ code: 1, stdout: '', stderr: '' });
 let layoutTree = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanced.json'), 'utf8'));
 const timerCallbacks = [];
 
@@ -141,7 +142,7 @@ const host = {
   },
   readTextFile: async (p) => (files.has(p) ? files.get(p) : null),
   writeTextFile: async (p, text) => { files.set(p, text); },
-  hc: async () => ({ code: 1, stdout: '', stderr: '' }),
+  hc: async (...args) => await hcHandler(...args),
   machines: () => [{ name: null, layout: 'ready' }],
   knownAgents: async () => [],
   pickFolder: async () => null,
@@ -214,11 +215,11 @@ const cfg = cfgMod.namespace;
 
 const svcMod = await load(path.join(root, 'mods/prodsovet/limits-service.js'));
 await svcMod.evaluate();
-const { limitsService } = svcMod.namespace;
+const { limitsService, codexWarnLevel, formatTokensShort, expandHomePath, findCodexTerminal } = svcMod.namespace;
 
 const uiMod = await load(path.join(root, 'mods/prodsovet/limits-ui.js'));
 await uiMod.evaluate();
-const { resetIn, toResetSec, formatLimitPercent } = uiMod.namespace;
+const { resetIn, toResetSec, formatLimitPercent, shortSessionPath } = uiMod.namespace;
 
 const fsMod = await load(path.join(root, 'mods/prodsovet/filesystem.js'));
 await fsMod.evaluate();
@@ -941,5 +942,206 @@ await test('Status bar is unloaded: keeps counts/lang/palette and omits limits/s
   assert.ok(statusText.includes('КОМАНДЫ'));
   for (const removed of ['CLAUDE', 'CODEX', 'AGY', 'BAL', 'CloseRouter']) {
     assert.equal(statusText.includes(removed), false, `Status must not render ${removed}`);
+  }
+});
+
+await test('Codex session guard config, UI rows (max 2 + "+N"), tooltip, and warning color', () => {
+  assert.equal(cfg.DEFAULT_CODEX_SESSION_WARN_TOKENS, 5000000);
+  assert.equal(cfg.defaultLimitsPanelConfig().codexSessionWarnTokens, 5000000);
+  assert.equal(cfg.parseLimitsPanelConfig(JSON.stringify({ codexSessionWarnTokens: 0 })).config.codexSessionWarnTokens, 0);
+  assert.equal(cfg.parseLimitsPanelConfig(JSON.stringify({ codexSessionWarnTokens: 7500000 })).config.codexSessionWarnTokens, 7500000);
+  assert.equal(cfg.parseLimitsPanelConfig(JSON.stringify({ codexSessionWarnTokens: -5 })).config.codexSessionWarnTokens, 5000000);
+  assert.equal(cfg.parseLimitsPanelConfig(JSON.stringify({ codexSessionWarnTokens: 'bad' })).config.codexSessionWarnTokens, 5000000);
+
+  assert.equal(shortSessionPath('~/work/repo-alpha'), 'work/repo-alpha');
+  assert.equal(shortSessionPath('/home/dev/a/b/c'), 'b/c');
+  assert.equal(shortSessionPath('~/solo'), '~/solo');
+
+  propsNow = { role: 'limits' };
+  const prevData = limitsService.data;
+  const prevShared = sharedState.get('prodsovet.limits.v1');
+  const prevLang = sharedState.get('ui.lang');
+  try {
+    sharedState.set('ui.lang', 'ru');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const snap = {
+      at: nowSec,
+      codex: { '5h': { used: 72, resets: nowSec + 3600 }, '7d': { used: 30, resets: nowSec + 86400 } },
+      codexHeavy: [
+        { cwd: '~/work/repo-alpha', tokens: 16500000, since: '10:15', session: 's1' },
+        { cwd: '~/work/repo-beta', tokens: 8200000, since: '10:40', session: 's2' },
+        { cwd: '~/work/repo-gamma', tokens: 5100000, since: '11:00', session: 's3' },
+        { cwd: '~/work/repo-delta', tokens: 5000000, since: '11:10', session: 's4' },
+      ],
+    };
+    limitsService.data = snap;
+    sharedState.set('prodsovet.limits.v1', snap);
+    const view = new ProdSovet();
+    view.init({}, dummyCx);
+    const tree = view.render(dummyCx);
+
+    const row0 = findById(tree, 'limits-codex-heavy-0');
+    const row1 = findById(tree, 'limits-codex-heavy-1');
+    assert.ok(row0 && row1, 'at most 2 heavy rows rendered under Codex');
+    assert.equal(findById(tree, 'limits-codex-heavy-2'), null);
+    assert.equal(row0.attrs.text_color, host.theme().blocked);
+    assert.ok(collectText(row0).join(' ').includes('⚠ work/repo-alpha 16.5M — закрыть сессию'));
+    assert.ok(row0.attrs.tooltip.includes('~/work/repo-alpha'));
+    assert.ok(row0.attrs.tooltip.includes('10:15'));
+    assert.ok(row0.attrs.tooltip.includes('Закрыть сессию Codex, следующий раунд — в новой'));
+    assert.ok(collectText(row1).join(' ').includes('⚠ work/repo-beta 8.2M — закрыть сессию'));
+    assert.equal(collectText(findById(tree, 'limits-codex-heavy-more')).join(''), '+2');
+    assert.ok(row1.attrs.tooltip.includes('~/work/repo-gamma'));
+    assert.ok(row1.attrs.tooltip.includes('~/work/repo-delta'));
+
+    // Empty codexHeavy hides warning rows.
+    limitsService.data = { ...snap, codexHeavy: [] };
+    sharedState.set('prodsovet.limits.v1', limitsService.data);
+    const cleanTree = view.render(dummyCx);
+    assert.equal(findById(cleanTree, 'limits-codex-heavy-0'), null);
+
+    // EN wording check.
+    sharedState.set('ui.lang', 'en');
+    limitsService.data = { ...snap, codexHeavy: [snap.codexHeavy[0]] };
+    sharedState.set('prodsovet.limits.v1', limitsService.data);
+    const enTree = view.render(dummyCx);
+    const enRow = findById(enTree, 'limits-codex-heavy-0');
+    assert.ok(collectText(enRow).join(' ').includes('⚠ work/repo-alpha 16.5M — close session'));
+    assert.equal(findById(enTree, 'limits-codex-heavy-more'), null);
+  } finally {
+    limitsService.data = prevData;
+    sharedState.set('prodsovet.limits.v1', prevShared);
+    sharedState.set('ui.lang', prevLang);
+  }
+});
+
+await test('Codex session guard notifications: doublings, persistence, physical cwd, missing parent, and hc failures', async () => {
+  assert.equal(codexWarnLevel(4999999, 5000000), 0);
+  assert.equal(codexWarnLevel(5000000, 5000000), 5000000);
+  assert.equal(codexWarnLevel(9999999, 5000000), 5000000);
+  assert.equal(codexWarnLevel(10000000, 5000000), 10000000);
+  assert.equal(codexWarnLevel(16500000, 5000000), 10000000);
+  assert.equal(codexWarnLevel(20000000, 5000000), 20000000);
+  assert.equal(codexWarnLevel(20000000, 0), 0);
+  assert.equal(formatTokensShort(16500000), '16.5M');
+  assert.equal(expandHomePath('~/proj/a', '/home/tester'), '/home/tester/proj/a');
+
+  const physMap = new Map([
+    ['/home/tester/link-proj', '/real/proj'],
+    ['/real/proj', '/real/proj'],
+    ['/home/tester/no-parent', '/real/no-parent'],
+  ]);
+  const resolveMock = async (p) => physMap.get(p) ?? p;
+  const matched = await findCodexTerminal('~/link-proj', [
+    { address: 't1', agent: 'claude-code', cwd: '/real/proj', state: 'live' },
+    { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
+  ], { home: '/home/tester', resolvePath: resolveMock });
+  assert.deepEqual(plain(matched), { address: 't2', parent: 't1' });
+  assert.equal(await findCodexTerminal('~/no-parent', [
+    { address: 't3', agent: 'codex', cwd: '/real/no-parent', state: 'live' },
+  ], { home: '/home/tester', resolvePath: resolveMock }), null);
+  assert.equal(await findCodexTerminal('~/missing', [
+    { address: 't2', agent: 'codex', cwd: '/real/proj', parent: 't1', state: 'live' },
+  ], { home: '/home/tester', resolvePath: resolveMock }), null);
+
+  const prevHcHandler = hcHandler;
+  const prevConfig = limitsService.config;
+  const guardPath = '/tmp/fake-herdr-home/data/prodsovet/codex-guard.json';
+  const hcCalls = [];
+  let lsResponse = {
+    code: 0,
+    stdout: JSON.stringify({
+      terminals: [
+        { address: 't10', agent: 'claude-code', cwd: '/home/tester/app', state: 'live' },
+        { address: 't20', agent: 'codex', cwd: '/home/tester/app', parent: 't10', state: 'live' },
+        { address: 't21', agent: 'codex', cwd: '/home/tester/orphan', state: 'live' },
+      ],
+    }),
+    stderr: '',
+  };
+  let sendResponse = { code: 0, stdout: 'sent', stderr: '' };
+  try {
+    files.clear();
+    limitsService.config = { ...cfg.defaultLimitsPanelConfig(), codexSessionWarnTokens: 5000000 };
+    hcHandler = async (args) => {
+      hcCalls.push(args);
+      if (args[0] === 'ls') return lsResponse;
+      if (args[0] === 'send') return sendResponse;
+      return { code: 1, stdout: '', stderr: 'unknown' };
+    };
+
+    // First alert at 5.2M (level 5M); orphan without parent is skipped silently.
+    await limitsService.checkCodexGuard({
+      codexHeavy: [
+        { cwd: '~/app', tokens: 5200000, since: '10:00', session: 'sess-1' },
+        { cwd: '~/orphan', tokens: 9000000, since: '10:05', session: 'sess-orphan' },
+      ],
+    });
+    const sends1 = hcCalls.filter((c) => c[0] === 'send');
+    assert.equal(sends1.length, 1);
+    assert.equal(sends1[0][1], 't10');
+    assert.equal(sends1[0][2], 'Сторож Codex: сессия t20 (~/app) набрала 5.2M входных токенов. Закрой её (hc kill/rm) и следующий раунд веди в новой сессии — правила ролей.');
+    const saved1 = JSON.parse(files.get(guardPath));
+    assert.deepEqual(plain(saved1), { version: 1, notified: { 'sess-1': 5000000 } });
+
+    // Growth to 8.9M (still < 10M): must NOT re-notify and must NOT call hc ls.
+    hcCalls.length = 0;
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 8900000, since: '10:00', session: 'sess-1' }],
+    });
+    assert.equal(hcCalls.length, 0);
+
+    // Doubling to 16.5M (level 10M): notifies again once.
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 16500000, since: '10:00', session: 'sess-1' }],
+    });
+    const sends2 = hcCalls.filter((c) => c[0] === 'send');
+    assert.equal(sends2.length, 1);
+    assert.ok(sends2[0][2].includes('16.5M'));
+    assert.equal(JSON.parse(files.get(guardPath)).notified['sess-1'], 10000000);
+
+    // Still under 20M (19.9M): no repeat.
+    hcCalls.length = 0;
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 19900000, since: '10:00', session: 'sess-1' }],
+    });
+    assert.equal(hcCalls.length, 0);
+
+    // Guard disabled (warnTokens = 0): no hc calls even at 25M.
+    limitsService.config = { ...cfg.defaultLimitsPanelConfig(), codexSessionWarnTokens: 0 };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 25000000, since: '10:00', session: 'sess-1' }],
+    });
+    assert.equal(hcCalls.length, 0);
+
+    // hc errors / unavailable / bad JSON / send failure do not throw or record.
+    limitsService.config = { ...cfg.defaultLimitsPanelConfig(), codexSessionWarnTokens: 5000000 };
+    lsResponse = { code: 1, stdout: '', stderr: 'hc down' };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-err' }],
+    });
+    lsResponse = { code: 0, stdout: '{bad json', stderr: '' };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-err' }],
+    });
+    lsResponse = {
+      code: 0,
+      stdout: JSON.stringify({ terminals: [{ address: 't20', agent: 'codex', cwd: '/home/tester/app', parent: 't10', state: 'live' }] }),
+      stderr: '',
+    };
+    sendResponse = { code: 1, stdout: '', stderr: 'send failed' };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-err' }],
+    });
+    assert.equal(JSON.parse(files.get(guardPath)).notified['sess-err'], undefined);
+
+    hcHandler = async () => { throw new Error('hc missing'); };
+    await limitsService.checkCodexGuard({
+      codexHeavy: [{ cwd: '~/app', tokens: 6000000, since: '10:00', session: 'sess-throw' }],
+    });
+    assert.equal(JSON.parse(files.get(guardPath)).notified['sess-throw'], undefined);
+  } finally {
+    hcHandler = prevHcHandler;
+    limitsService.config = prevConfig;
   }
 });

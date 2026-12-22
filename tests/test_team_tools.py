@@ -347,6 +347,95 @@ class AgentLimitsTests(unittest.TestCase):
             self.assertIn("~/proj-b", rendered)
             self.assertNotIn("SENSITIVE_PROMPT_SHOULD_NOT_APPEAR", rendered)
 
+    def test_agent_limits_marks_heavy_active_session_without_changing_exit_code(self):
+        now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc).timestamp()
+        win_start = now - 5 * 3600
+
+        def iso(ts):
+            return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+        fake_limits = types.SimpleNamespace(
+            claude_status_line=MagicMock(return_value={}),
+            codex=MagicMock(return_value={
+                "5h": {"used": 30, "minutes": 300, "resets": now + 7200},
+                "7d": {"used": 20, "minutes": 10080, "resets": now + 86400},
+            }),
+            antigravity=MagicMock(return_value={}),
+            hermes_local=MagicMock(return_value={}),
+            parse_iso_timestamp=limits_mod.parse_iso_timestamp,
+            codex_sessions_in_window=limits_mod.codex_sessions_in_window,
+            codex_warn_tokens_from_config=limits_mod.codex_warn_tokens_from_config,
+            _shorten_home=limits_mod._shorten_home,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            sessions_dir = Path(td) / "sessions" / "2026" / "12" / "22"
+            sessions_dir.mkdir(parents=True)
+
+            # Heavy active session (16.5M, last event 2m ago).
+            heavy = sessions_dir / "heavy.jsonl"
+            heavy.write_text("\n".join([
+                json.dumps({"timestamp": iso(now - 3600), "type": "session_meta", "payload": {"id": "sess-heavy", "cwd": "/home/dev/work/app"}}),
+                json.dumps({"timestamp": iso(now - 120), "type": "event_msg", "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 16_500_000}},
+                }}),
+            ]) + "\n", encoding="utf-8")
+            os.utime(heavy, (now - 10, now - 10))
+
+            # Heavy but idle session (last event 20m ago) -> must NOT get warning mark.
+            idle = sessions_dir / "idle.jsonl"
+            idle.write_text("\n".join([
+                json.dumps({"timestamp": iso(now - 4000), "type": "session_meta", "payload": {"id": "sess-idle", "cwd": "/home/dev/work/old"}}),
+                json.dumps({"timestamp": iso(now - 20 * 60), "type": "event_msg", "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 8_000_000}},
+                }}),
+            ]) + "\n", encoding="utf-8")
+            os.utime(idle, (now - 10, now - 10))
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = agent_limits.main(["codex"], limits_mod=fake_limits, now=now, codex_home=td, home="/home/dev", warn_tokens=5_000_000)
+            out = buf.getvalue()
+            # Exit code remains GO (0) even with heavy active session.
+            self.assertEqual(rc, 0)
+            lines = out.splitlines()
+            heavy_line = next(l for l in lines if "~/work/app" in l)
+            idle_line = next(l for l in lines if "~/work/old" in l)
+            self.assertIn("⚠", heavy_line)
+            self.assertIn("16.50M", heavy_line)
+            self.assertNotIn("⚠", idle_line)
+
+            # Threshold 0 disables warning mark.
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = agent_limits.main(["codex"], limits_mod=fake_limits, now=now, codex_home=td, home="/home/dev", warn_tokens=0)
+            self.assertEqual(rc2, 0)
+            self.assertNotIn("⚠", buf2.getvalue())
+
+            # Session spanning window start: total session tokens >= threshold marks warning.
+            span = sessions_dir / "span.jsonl"
+            span.write_text("\n".join([
+                json.dumps({"timestamp": iso(win_start - 3600), "type": "session_meta", "payload": {"id": "sess-span", "cwd": "/home/dev/work/span"}}),
+                json.dumps({"timestamp": iso(win_start - 1800), "type": "event_msg", "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 4_000_000}},
+                }}),
+                json.dumps({"timestamp": iso(now - 60), "type": "event_msg", "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 5_500_000}},
+                }}),
+            ]) + "\n", encoding="utf-8")
+            os.utime(span, (now - 10, now - 10))
+            buf3 = io.StringIO()
+            with contextlib.redirect_stdout(buf3):
+                rc3 = agent_limits.main(["codex"], limits_mod=fake_limits, now=now, codex_home=td, home="/home/dev", warn_tokens=5_000_000)
+            self.assertEqual(rc3, 0)
+            span_line = next(l for l in buf3.getvalue().splitlines() if "~/work/span" in l)
+            self.assertIn("⚠", span_line)
+            self.assertIn("5.50M session", span_line)
+
     def test_main_summary_single_agent_and_no_closerouter(self):
         now = 1_700_000_000.0
         fake_limits = types.SimpleNamespace(

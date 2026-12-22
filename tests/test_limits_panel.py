@@ -219,6 +219,115 @@ class HermesLocalAdapterTests(unittest.TestCase):
         self.assertEqual(parsed['7d']['used'], 3.0)
         self.assertEqual(parsed['7d']['resets'], now + 3600)
 
+    def test_codex_heavy_sessions_threshold_disable_activity_and_fields(self):
+        from datetime import timezone
+        now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc).timestamp()
+
+        def iso(ts):
+            return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace('+00:00', 'Z')
+
+        sessions_dir = self.root / 'sessions' / '2026' / '12' / '22'
+        sessions_dir.mkdir(parents=True)
+        fake_home = '/home/dev'
+
+        # 1) Active heavy session with sensitive prompt text (must never be read or returned).
+        s_heavy = sessions_dir / 's1.jsonl'
+        s_heavy.write_text('\n'.join([
+            json.dumps({'timestamp': iso(now - 3600), 'type': 'session_meta', 'payload': {'id': 'uuid-heavy', 'cwd': f'{fake_home}/work/alpha'}}),
+            json.dumps({'timestamp': iso(now - 300), 'type': 'response_item', 'payload': {'text': 'SECRET_CHAT_TEXT'}}),
+            json.dumps({'timestamp': iso(now - 180), 'type': 'event_msg', 'payload': {
+                'type': 'token_count',
+                'info': {'total_token_usage': {'input_tokens': 16_500_000}},
+            }}),
+        ]) + '\n', encoding='utf-8')
+        os.utime(s_heavy, (now - 10, now - 10))
+
+        # 2) Active session just below threshold (4,999,999) -> excluded.
+        s_below = sessions_dir / 's2.jsonl'
+        s_below.write_text('\n'.join([
+            json.dumps({'timestamp': iso(now - 600), 'type': 'session_meta', 'payload': {'id': 'uuid-below', 'cwd': f'{fake_home}/work/beta'}}),
+            json.dumps({'timestamp': iso(now - 60), 'type': 'event_msg', 'payload': {
+                'type': 'token_count',
+                'info': {'total_token_usage': {'input_tokens': 4_999_999}},
+            }}),
+        ]) + '\n', encoding='utf-8')
+        os.utime(s_below, (now - 10, now - 10))
+
+        # 3) Heavy session idle for 16 minutes (even with fresh mtime) -> excluded.
+        s_idle = sessions_dir / 's3.jsonl'
+        s_idle.write_text('\n'.join([
+            json.dumps({'timestamp': iso(now - 7200), 'type': 'session_meta', 'payload': {'id': 'uuid-idle', 'cwd': f'{fake_home}/work/gamma'}}),
+            json.dumps({'timestamp': iso(now - 16 * 60), 'type': 'event_msg', 'payload': {
+                'type': 'token_count',
+                'info': {'total_token_usage': {'input_tokens': 12_000_000}},
+            }}),
+        ]) + '\n', encoding='utf-8')
+        os.utime(s_idle, (now - 10, now - 10))
+
+        # 4) Active session right on 15-minute boundary and using only last_token_usage spanning before cutoff.
+        s_last = sessions_dir / 's4.jsonl'
+        s_last.write_text('\n'.join([
+            json.dumps({'timestamp': iso(now - 4000), 'type': 'session_meta', 'payload': {'cwd': f'{fake_home}/work/delta'}}),
+            json.dumps({'timestamp': iso(now - 2000), 'type': 'event_msg', 'payload': {
+                'type': 'token_count',
+                'info': {'last_token_usage': {'input_tokens': 3_000_000}},
+            }}),
+            json.dumps({'timestamp': iso(now - 15 * 60), 'type': 'event_msg', 'payload': {
+                'type': 'token_count',
+                'info': {'last_token_usage': {'input_tokens': 2_000_000}},
+            }}),
+        ]) + '\n', encoding='utf-8')
+        os.utime(s_last, (now - 10, now - 10))
+
+        found = limits.codex_heavy_sessions(now=now, warn_tokens=5_000_000, codex_home=self.root, home=fake_home)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(set(found[0].keys()), {'cwd', 'tokens', 'since', 'session'})
+        self.assertEqual(found[0]['cwd'], '~/work/alpha')
+        self.assertEqual(found[0]['tokens'], 16_500_000)
+        self.assertEqual(found[0]['session'], 'uuid-heavy')
+        self.assertEqual(found[0]['since'], datetime.fromtimestamp(now - 3600).strftime('%H:%M'))
+        self.assertEqual(found[1]['cwd'], '~/work/delta')
+        self.assertEqual(found[1]['tokens'], 5_000_000)
+        self.assertEqual(found[1]['session'], 's4')
+        self.assertNotIn('SECRET_CHAT_TEXT', json.dumps(found))
+
+        # warn_tokens=0 disables guard.
+        self.assertEqual(limits.codex_heavy_sessions(now=now, warn_tokens=0, codex_home=self.root, home=fake_home), [])
+
+        # Config validation.
+        self.assertEqual(limits.codex_warn_tokens_from_config({}), 5_000_000)
+        self.assertEqual(limits.codex_warn_tokens_from_config({'codexSessionWarnTokens': 0}), 0)
+        self.assertEqual(limits.codex_warn_tokens_from_config({'codexSessionWarnTokens': 2_000_000}), 2_000_000)
+        self.assertEqual(limits.codex_warn_tokens_from_config({'codexSessionWarnTokens': -1}), 5_000_000)
+        self.assertEqual(limits.codex_warn_tokens_from_config({'codexSessionWarnTokens': True}), 5_000_000)
+        self.assertEqual(limits.codex_warn_tokens_from_config({'codexSessionWarnTokens': 'bad'}), 5_000_000)
+
+        # Panel CLI includes codexHeavy only when codex enabled and warn_tokens > 0.
+        folder = self.root / 'mod2'
+        folder.mkdir()
+        script = folder / 'limits.py'
+        (folder / 'limits.local.json').write_text('{"codex": true}\n', encoding='utf-8')
+        panel_cfg = self.root / 'panel-heavy.json'
+        panel_cfg.write_text(json.dumps({'version': 1, 'agents': ['codex'], 'codexSessionWarnTokens': 5_000_000, 'providers': []}), encoding='utf-8')
+        with patch.object(limits, '__file__', str(script)), \
+             patch.object(limits, 'HOME', fake_home), \
+             patch.object(limits, 'codex', return_value={'5h': {'used': 50, 'minutes': 300, 'resets': None}}), \
+             patch.object(limits, 'codex_heavy_sessions', return_value=found) as mock_heavy, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            limits.main(['--panel-config', str(panel_cfg)])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload['codexHeavy'], found)
+        mock_heavy.assert_called_once()
+
+        panel_cfg_off = self.root / 'panel-off.json'
+        panel_cfg_off.write_text(json.dumps({'version': 1, 'agents': ['codex'], 'codexSessionWarnTokens': 0, 'providers': []}), encoding='utf-8')
+        with patch.object(limits, '__file__', str(script)), \
+             patch.object(limits, 'codex', return_value={'5h': {'used': 50, 'minutes': 300, 'resets': None}}), \
+             patch.object(limits, 'codex_heavy_sessions', side_effect=AssertionError('must not run when 0')), \
+             contextlib.redirect_stdout(io.StringIO()) as out_off:
+            limits.main(['--panel-config', str(panel_cfg_off)])
+        self.assertEqual(json.loads(out_off.getvalue())['codexHeavy'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
