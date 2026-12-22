@@ -12,15 +12,16 @@ import { spaceColor } from "./space-colors.js";
 
 export const mono = () => labelFont() ?? appearance().fonts.mono;
 
-const AGENT_ANSI = { claude: "ansi3", codex: "ansi6", gemini: "ansi4", hermes: "ansi5", other: "ansi6" };
+const AGENT_ANSI = { claude: "ansi3", codex: "ansi6", gemini: "ansi4", hermes: "ansi5", pi: "ansi2", other: "ansi6" };
 
 // The agent's own accent (profile palette on own theme, theme ANSI on others); Terminal and unknown programs use the foreground.
 export function tint(t, key) {
   const st = safeTheme(t);
   if (!key || key === "terminal") return st.foreground;
-  if (!style("agentAccents")) return st.foreground;
+  const ownMap = style("agentAccents");
+  if (!ownMap) return st.foreground;
   const kind = accentKind(key);
-  const own = usingOwnTheme() ? agentAccent(kind) : null;
+  const own = usingOwnTheme() && Object.hasOwn(ownMap, kind) ? agentAccent(kind) : null;
   if (own) return own;
   const ansiKey = AGENT_ANSI[kind] ?? AGENT_ANSI.other;
   return st[ansiKey] ?? st.foreground;

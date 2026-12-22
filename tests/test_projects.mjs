@@ -11,7 +11,7 @@ const plain=x=>JSON.parse(JSON.stringify(x));
 const state=new Map([['layout','PA-Advanced'],['ui.lang','ru']]);
 const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
-let execFixture=null;
+let execFixture=null, knownAgentsFixture=null, themeFixture=null;
 let focusNow=()=>({space:'main',agent:'a1'});
 let rolesStorageOn=false, rolesFailWrite=false, rolesReadHook=null, rolesWriteHook=null, setSharedHook=null, hostCallHook=null;
 let settingsNow=()=>({dark:true}), windowNow=()=>({active:true,visible:true,platform:process.platform==='win32'?'windows':'macos'}), layoutNow=()=>({id:'sidebar',size:{px:width}});
@@ -34,7 +34,7 @@ function element(type='div') {
    };
  }});return proxy;
 }
-const theme=()=>new Proxy({}, {get:()=> '#777777'});
+const theme=()=>themeFixture??new Proxy({}, {get:()=> '#777777'});
 const host={
  spaces:()=>{if(hostCallHook)hostCallHook('spaces');return sp;},panes:()=>{if(hostCallHook)hostCallHook('panes');return ps;},terminals:()=>{if(hostCallHook)hostCallHook('terminals');return ts;},agents:()=>{if(hostCallHook)hostCallHook('agents');return ag.map(a=>({...a}));},props:()=>pr,
  machines:()=>{if(hostCallHook)hostCallHook('machines');return machineList;},focused:()=>focusNow(),
@@ -52,7 +52,7 @@ const host={
  settings:()=>settingsNow(),window:()=>windowNow(),theme,
  layout:()=>{if(hostCallHook)hostCallHook('layout');return layoutNow();},setAgentOrder:x=>order=x,
  run:(name,args)=>calls.push({name,args}),notify:n=>calls.push({notify:n}),playSound:x=>calls.push({sound:x}),openOverlay:p=>calls.push({overlay:p}),closeOverlay:id=>calls.push({close:id}),
- knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
+ knownAgents:async({on})=>{agentHosts.push(on);return knownAgentsFixture?knownAgentsFixture(on):[{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
  hc:args=>host.exec('hc',args),watchFolder:()=>Object.assign(new Promise(()=>{}),{cancel(){}}),
  exec:async(cmd,args,opts)=>{
    if(execFixture)return execFixture(cmd,args,opts);
@@ -88,6 +88,9 @@ const renameModule=await load(path.join(root,'mods/prodsovet/session-rename.js')
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
 const archiveModule=await load(path.join(root,'mods/prodsovet/archive.js'));await archiveModule.evaluate();
 const spacesModule=await load(path.join(root,'mods/prodsovet/spaces.js'));await spacesModule.evaluate();
+const creaturesModule=await load(path.join(root,'mods/prodsovet/creatures.js'));await creaturesModule.evaluate();
+const agencyModule=await load(path.join(root,'mods/prodsovet/agency.js'));await agencyModule.evaluate();
+const projectUiModule=await load(path.join(root,'mods/prodsovet/project-ui.js'));await projectUiModule.evaluate();
 const pickerModule=await load(path.join(root,'mods/prodsovet/picker.js'));await pickerModule.evaluate();
 const allViewTasks=[];
 const spawnWithCancel=(fn,opts,viewTasks=null)=>{
@@ -2441,6 +2444,116 @@ try {
      ps.forEach((p,i)=>p.branch=savedBranches[i]);
      if(savedView===undefined)state.delete('projects.view.v1');else state.set('projects.view.v1',savedView);
      tree=owner.render(cx);
+   }
+ });
+
+ await test('OPEN PROJECT lists Pi alongside other agents with Herdr icon, and Pi uses ansi2 across agency and project-ui without claiming a mascot',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedKnown=knownAgentsFixture,savedTheme=themeFixture,savedSettings=settingsNow,savedLayout=state.get('layout');
+   state.set('layout','PA-Advanced');
+   const nightTheme={
+     background:'#050705',foreground:'#f3f4ef',muted:'#969b92',dim:'#767f7a',border:'#292a29',
+     surface:'#0a0c0a',popover:'#0a0c0a',raised:'#141813',hover:'#0d100d',input:'#464745',
+     accent:'#f3f4ef',solid:'#f3f4ef',solid_foreground:'#000000',working:'#ffad55',blocked:'#ff8176',done:'#7ee7ad',
+     ansi2:'#7ee7ad',ansi3:'#ffad55',ansi4:'#a6bbff',ansi5:'#cc9bfa',ansi6:'#85dee7',
+   };
+   const dayTheme={
+     ...nightTheme,background:'#f3f4ef',foreground:'#0b0d0b',
+     ansi2:'#13705a',ansi3:'#9a5300',ansi4:'#2c5fc8',ansi5:'#7a3fb8',ansi6:'#16707c',
+   };
+   try {
+     // Keep AGENT_ANSI identical in agency.js and project-ui.js.
+     const agencySrc=fs.readFileSync(path.join(root,'mods/prodsovet/agency.js'),'utf8');
+     const uiSrc=fs.readFileSync(path.join(root,'mods/prodsovet/project-ui.js'),'utf8');
+     const ansiRe=/const AGENT_ANSI = \{[^}]+\};/;
+     assert.equal(agencySrc.match(ansiRe)?.[0],uiSrc.match(ansiRe)?.[0]);
+
+     const {artKind,accentKind}=creaturesModule.namespace;
+     const {accentOf}=agencyModule.namespace;
+     const {tint,hasMascot}=projectUiModule.namespace;
+     assert.equal(artKind('pi'),'other');
+     assert.equal(hasMascot('pi'),false);
+     assert.equal(accentKind('pi'),'pi');
+     assert.equal(accentKind('PI'),'pi');
+     assert.equal(accentKind('pi-coding-agent'),'pi');
+     assert.equal(accentKind('agy'),'gemini');
+     assert.equal(accentKind('antigravity'),'gemini');
+     assert.equal(accentKind('antigravity-cli'),'gemini');
+     assert.equal(accentKind('unknown'),'other');
+     assert.equal(accentKind('constructor'),'other');
+
+     // Own dark theme (PA-Advanced-Night): Pi uses ansi2 instead of falling back to agentAccents.other.
+     themeFixture=nightTheme;
+     settingsNow=()=>({dark:true,theme_dark:'PA-Advanced-Night',theme_light:'PA-Advanced-Day'});
+     assert.equal(accentOf({key:'pi'},nightTheme),nightTheme.ansi2);
+     assert.equal(accentOf({key:'pi-coding-agent'},nightTheme),nightTheme.ansi2);
+     assert.equal(tint(nightTheme,'pi'),nightTheme.ansi2);
+     assert.equal(tint(nightTheme,'pi-coding-agent'),nightTheme.ansi2);
+     for (const other of ['claude','codex','gemini','hermes','other']) {
+       assert.notEqual(tint(nightTheme,'pi'),tint(nightTheme,other),`pi color must differ from ${other} on dark theme`);
+     }
+
+     // Own light theme (PA-Advanced-Day): Pi uses light ansi2.
+     themeFixture=dayTheme;
+     settingsNow=()=>({dark:false,theme_dark:'PA-Advanced-Night',theme_light:'PA-Advanced-Day'});
+     assert.equal(accentOf({key:'pi'},dayTheme),dayTheme.ansi2);
+     assert.equal(tint(dayTheme,'pi'),dayTheme.ansi2);
+
+     // External theme: Pi still uses theme ansi2.
+     const extTheme={...nightTheme,ansi2:'#a6e3a1',ansi3:'#f9e2af',ansi4:'#89b4fa',ansi5:'#f5c2e7',ansi6:'#94e2d5'};
+     themeFixture=extTheme;
+     settingsNow=()=>({dark:true,theme_dark:'Catppuccin-Mocha',theme_light:'Catppuccin-Latte'});
+     assert.equal(accentOf({key:'pi'},extTheme),extTheme.ansi2);
+     assert.equal(tint(extTheme,'pi'),extTheme.ansi2);
+
+     // OPEN PROJECT 03 ROLES includes Pi from knownAgents() with icons/pi.svg and ansi2 color.
+     // Use a local task list so stale never-resolving promises left in global `pending` by earlier archive tests cannot block here.
+     const localPending=[];
+     const localCx={
+       notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),
+       spawn:(fn)=>{let done=false;const p=Promise.resolve().then(()=>fn(localCx)).finally(()=>{done=true;});localPending.push(p);return {cancel(){done=true;},is_done:()=>done};},
+     };
+     const flushLocal=async()=>{while(localPending.length)await Promise.all(localPending.splice(0));};
+
+     themeFixture=nightTheme;
+     settingsNow=()=>({dark:true,theme_dark:'PA-Advanced-Night',theme_light:'PA-Advanced-Day'});
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{pi:'helper'},projects:{}})+'\n');
+     knownAgentsFixture=()=>[
+       {key:'claude',name:'Claude Code',icon:'icons/claude.svg',tint:false,run:['claude'],installed:true},
+       {key:'codex',name:'Codex',icon:'icons/codex.svg',tint:true,run:['codex'],installed:true},
+       {key:'agy',name:'Antigravity',icon:'icons/antigravity.svg',tint:false,run:['agy'],installed:true},
+       {key:'hermes',name:'Hermes',icon:'icons/hermes.svg',tint:true,run:['hermes'],installed:true},
+       {key:'pi',name:'Pi',icon:'icons/pi.svg',tint:true,run:['pi'],installed:true},
+     ];
+     pr={role:'open-project'};
+     const dialog=new openerModule.namespace.default();dialog.init({},localCx);await flushLocal();
+     const ui=dialog.render();
+     for (const key of ['claude','codex','agy','hermes','pi']) {
+       assert.ok(byId(ui,`open-project-role-${key}`),`missing role row for ${key}`);
+     }
+     const piRow=byId(ui,'open-project-role-pi');
+     assert.ok(text(piRow).includes('Pi'));
+     assert.ok(text(piRow).includes('по умолчанию: Помощник'));
+     const piIcon=nodes(piRow).find(el=>el.attrs.path==='icons/pi.svg');
+     assert.ok(piIcon,'expected icons/pi.svg in Pi role row');
+     assert.equal(piIcon.attrs.text_color,nightTheme.ansi2);
+     dialog.close();
+
+     // Also appears from defaults even if knownAgents() omits Pi, and alias pi-coding-agent maps to open-project-role-pi.
+     knownAgentsFixture=()=>[];
+     const dDefaults=new openerModule.namespace.default();dDefaults.init({},localCx);await flushLocal();
+     assert.ok(byId(dDefaults.render(),'open-project-role-pi'));
+     dDefaults.close();
+
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:1,defaults:{},projects:{}})+'\n');
+     knownAgentsFixture=()=>[{key:'pi-coding-agent',name:'Pi',icon:'icons/pi.svg',tint:true,run:['pi'],installed:true}];
+     const dAlias=new openerModule.namespace.default();dAlias.init({},localCx);await flushLocal();
+     assert.ok(byId(dAlias.render(),'open-project-role-pi'));
+     dAlias.close();
+   } finally {
+     rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
+     pr=savedProps;knownAgentsFixture=savedKnown;themeFixture=savedTheme;settingsNow=savedSettings;
+     if(savedLayout===undefined)state.delete('layout');else state.set('layout',savedLayout);
    }
  });
 

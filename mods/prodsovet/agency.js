@@ -61,7 +61,7 @@ export function watchBackground() {
   if (JSON.stringify(next) !== JSON.stringify(old)) setShared(BACKGROUND_TURNS, next);
 }
 
-const AGENT_ANSI = { claude: "ansi3", codex: "ansi6", gemini: "ansi4", hermes: "ansi5", other: "ansi6" };
+const AGENT_ANSI = { claude: "ansi3", codex: "ansi6", gemini: "ansi4", hermes: "ansi5", pi: "ansi2", other: "ansi6" };
 
 export function usingOwnTheme() {
   const s = typeof settings === "function" ? settings() : null;
@@ -77,9 +77,10 @@ export function accentOf(program, t, status = "working") {
   const st = safeTheme(t);
   if (program) {
     const kind = accentKind(program.key);
-    const own = usingOwnTheme() ? agentAccent(kind) : null;
+    const ownMap = style("agentAccents");
+    const own = usingOwnTheme() && ownMap && Object.hasOwn(ownMap, kind) ? agentAccent(kind) : null;
     if (own) return own;
-    if (style("agentAccents")) {
+    if (ownMap) {
       const key = AGENT_ANSI[kind] ?? AGENT_ANSI.other;
       if (st[key]) return st[key];
     }

@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Pi agent support in roles and colors (`prodsovet` `roles-model.js`, `creatures.js`, `agency.js`, `project-ui.js`, `ACCESS.md`, `tests/test_roles.mjs`, `tests/test_projects.mjs`): added `pi` and `pi-coding-agent` aliases to `AGENT_ALIASES` and `accentKind()`, assigned `pi` the unused `ansi2` slot identically in `AGENT_ANSI` across `agency.js` and `project-ui.js` (checking `Object.hasOwn` on `style("agentAccents")` so Pi uses `ansi2` on the profile's own themes instead of falling back to `other`, while keeping `artKind("pi")` as `"other"` with no mascot strip), and confirmed `OPEN PROJECT` picks up Pi dynamically from `knownAgents()` (with `icons/pi.svg`) and `roles.json` defaults.
+
 - `claude-statusline.py` merges `five_hour` and `seven_day` usage windows monotonically per window so stale Claude Code sessions can no longer roll percentages backward or overwrite a newer window.
 
 - Team worktree rules require orchestrators to assign a separate worktree and branch to everyone editing project files, and helpers to edit files only in their assigned worktree, without exceptions. The main checkout is reserved for merging and installation.

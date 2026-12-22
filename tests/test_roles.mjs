@@ -185,13 +185,17 @@ try {
     assert.equal(M.normalizeAgentType('agy'), 'agy');
     assert.equal(M.normalizeAgentType('hermes-agent'), 'hermes');
     assert.equal(M.normalizeAgentType('codex'), 'codex');
-    assert.equal(M.normalizeAgentType('pi'), 'pi'); // arbitrary specific key preserved
+    assert.equal(M.normalizeAgentType('pi'), 'pi');
+    assert.equal(M.normalizeAgentType('Pi'), 'pi');
+    assert.equal(M.normalizeAgentType('pi-coding-agent'), 'pi');
     // Specific key wins over app
     assert.equal(M.normalizeAgentType({ program: { key: 'claude-code' }, app: 'codex' }), 'claude');
+    assert.equal(M.normalizeAgentType({ program: { key: 'pi-coding-agent' }, app: 'codex' }), 'pi');
     // Generic keys fall back to app
     assert.equal(M.normalizeAgentType({ program: { key: 'agent' }, app: 'claude-code' }), 'claude');
     assert.equal(M.normalizeAgentType({ program: { key: 'program' }, app: 'antigravity-cli' }), 'agy');
     assert.equal(M.normalizeAgentType({ program: { key: 'shell' }, app: 'pi' }), 'pi');
+    assert.equal(M.normalizeAgentType({ program: { key: 'agent' }, app: 'pi-coding-agent' }), 'pi');
     // Generic keys without trustworthy app -> null
     assert.equal(M.normalizeAgentType({ program: { key: 'agent' }, app: null }), null);
     assert.equal(M.normalizeAgentType({ program: { key: 'program' }, app: '' }), null);
@@ -225,8 +229,42 @@ try {
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, projects: { 'rel/path': { claude: 'helper' } } })).status, 'corrupt');
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, projects: { '/work/app': { claude: 'helper' }, '/work/app/': { agy: 'helper' } } })).status, 'corrupt');
     assert.equal(M.parseRoles(JSON.stringify({ version: 1, defaults: { claude: 'helper', 'claude-code': 'orchestrator' } })).status, 'corrupt');
+    assert.equal(M.parseRoles(JSON.stringify({ version: 1, defaults: { pi: 'helper', 'pi-coding-agent': 'orchestrator' } })).status, 'corrupt');
     assert.equal(M.projectKey({ cwd: '/work/app', home: null, meta: { kind: 'folder', cwd: '/work/app' } }), null);
     assert.equal(M.projectKey({ cwd: 'rel/app', home: '/home/dev', meta: { kind: 'folder', cwd: 'rel/app' } }), null);
+  });
+
+  await test('pi roles resolve from roles.json defaults, project overrides, null override, and pi-coding-agent alias', () => {
+    const parsed = M.parseRoles(JSON.stringify({
+      version: 1,
+      defaults: { 'pi-coding-agent': 'helper' },
+      projects: {
+        '/work/coder': { pi: 'orchestrator' },
+        '/work/muted': { 'pi-coding-agent': null },
+      },
+    }));
+    assert.equal(parsed.status, 'ok');
+    assert.equal(parsed.data.defaults.pi, 'helper');
+    assert.equal(parsed.data.projects['/work/coder'].pi, 'orchestrator');
+    assert.equal(parsed.data.projects['/work/muted'].pi, null);
+
+    // Default fallback
+    assert.deepEqual(M.resolveRole(parsed.data, 'pi', '/work/other'), {
+      type: 'pi', role: 'helper', source: 'default', projectState: undefined, defaultRole: 'helper',
+    });
+    assert.equal(M.resolveRole(parsed.data, 'pi-coding-agent', '/work/other').role, 'helper');
+    // Project override
+    assert.deepEqual(M.resolveRole(parsed.data, { program: { key: 'pi' } }, '/work/coder'), {
+      type: 'pi', role: 'orchestrator', source: 'project', projectState: 'orchestrator', defaultRole: 'helper',
+    });
+    // Explicit null disables role despite default
+    assert.deepEqual(M.resolveRole(parsed.data, { program: { key: 'pi-coding-agent' } }, '/work/muted'), {
+      type: 'pi', role: null, source: 'project', projectState: null, defaultRole: 'helper',
+    });
+    // Serialization normalizes to canonical `pi` key
+    const roundTrip = M.parseRoles(M.serializeRoles(parsed.data));
+    assert.equal(roundTrip.status, 'ok');
+    assert.deepEqual(roundTrip.data, parsed.data);
   });
 
   await test('roles-rules.md includes reviewer role, delegated approvals, cleanup section, and drops old approval ban', () => {
