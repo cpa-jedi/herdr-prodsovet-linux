@@ -475,7 +475,17 @@ await test('UI renders sections with done collapsed, cycles status, edits releas
   assert.ok(sharedState.get('workspace.panels').includes('tasks'));
   assert.equal(sharedState.get('prodsovet.panels'), 3);
   assert.ok(elements.has('panel-tasks'));
+  assert.ok(texts.includes('Tasks'));
   assert.ok(texts.includes('2'));
+
+  // Russian locale labels the new tab/panel Бэклог / БЭКЛОГ while keeping Issues as Задачи.
+  sharedState.set('ui.lang', 'ru');
+  renderSafely(view, cx);
+  assert.ok(texts.includes('БЭКЛОГ'));
+  renderSafely(tabs, cx);
+  assert.ok(texts.includes('Бэклог'));
+  assert.ok(texts.includes('Задачи'));
+  sharedState.set('ui.lang', 'en');
   view.close();
 });
 

@@ -749,7 +749,7 @@ export class Tasks {
 
     return v_flex().id("tasks").size_full().min_h(0).min_w(0).rounded(radius(10)).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(fontSize("files.body"))
       .child(h_flex().h(metric("files.toolbar")).flex_none().min_w(0).px(10).gap(4).items_center().border_b(1).border_color(t.border)
-        .child(head(labelFont() ? L("TASKS", "ЗАДАЧИ") : L("Tasks", "Задачи")))
+        .child(head(labelFont() ? L("TASKS", "БЭКЛОГ") : L("Tasks", "Бэклог")))
         .when(ready, (el) => el.child(div().id("tasks-count").flex_none().px(5).py(1).rounded(radius(4)).border_1().border_color(t.border)
           .text_size(fontSize("files.badge")).text_color(this.parsed.openCount > 0 ? t.muted : t.dim)
           .when(Boolean(labelFont()), (e) => e.font_family(labelFont()))
