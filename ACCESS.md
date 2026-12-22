@@ -65,7 +65,10 @@ them in Herdr, add to `~/.claude/settings.json`:
 
 `claude-statusline.py` keeps the latest numbers in
 `~/.cache/herdr-prodsovet/claude-limits.json` (`$XDG_CACHE_HOME` if set) and prints
-`Model · 5h N% · 7d N%` as Claude Code's status line. `limits.py` reads that file
+`Model · 5h N% · 7d N%` as Claude Code's status line. Each window (`five_hour`,
+`seven_day`) is merged monotonically on write (keeping the higher percentage within
+the same reset window, ignoring older windows, and preserving windows missing from
+the current update) under a short file lock when `fcntl` is available. `limits.py` reads that file
 first on every system; a window whose reset time has passed shows zero. No token is
 read and nothing is sent anywhere. The numbers update only while a Claude Code
 session runs. Removing the `statusLine` entry stops it; the installer does not

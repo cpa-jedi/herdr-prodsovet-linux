@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- `claude-statusline.py` merges `five_hour` and `seven_day` usage windows monotonically per window so stale Claude Code sessions can no longer roll percentages backward or overwrite a newer window.
+
 - Team worktree rules require orchestrators to assign a separate worktree and branch to everyone editing project files, and helpers to edit files only in their assigned worktree, without exceptions. The main checkout is reserved for merging and installation.
 
 ## 0.7.0-linux.5 (2026-12-21)
