@@ -1,5 +1,13 @@
 # Validation record
 
+## Unreleased: Several roles per agent and a model per role (2026-12-22)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: package structure, JSON, module copies, privacy scan, hardcoded JS color literal guard, 139 Python unit tests (`OK (skipped=6)` Windows/macOS-only), and all 20 Node suites (`25` tests in `tests/test_roles.mjs`, covering roles.json v1 read -> v2 write without loss, single-role object -> string, role order/dedup, models only for own roles, invalid model/effort -> `corrupt` with `invalid-model`/`invalid-effort`, `resolveRole` `roles`/`models`/primary role, `applyOperations` with objects, click cycle `multi` without write and model preservation, and new rules; `6` tests in `tests/test_agent_launch.mjs`, covering `MODEL_FLAGS`/`EFFORTS`/`MODEL_SUGGESTIONS`, `withModelFlags` for all five agents, missing model, invalid effort/model, unknown agent, and `launchSpec`), `All package checks passed.`
+- Personal username / home path scan (`git grep`) exited `1` (no matches); `git diff --check` exited `0`.
+- `CHECKSUMS.sha256` was updated for the 10 files touched by this task (6 unrelated entries already differed on base `b5b0068`).
+
 ## Unreleased: Codex session guard & hard stop after 4 review rounds (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

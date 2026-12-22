@@ -328,8 +328,15 @@ export class RolesService {
           notifyNeeded = true;
           throw new Error(this.errorMessage);
         }
+        let multi = false;
         if (resolvedOps === null) {
-          resolvedOps = R.coalesceOperations(opsOrBuilder(parsed.data));
+          const built = opsOrBuilder(parsed.data);
+          if (built === "multi") {
+            multi = true;
+            resolvedOps = [];
+          } else {
+            resolvedOps = R.coalesceOperations(built);
+          }
         }
         if (!resolvedOps.length) {
           this.data = parsed.data;
@@ -341,7 +348,7 @@ export class RolesService {
           this.lastLoadedAt = Date.now();
           this.writeEpoch++;
           notifyNeeded = true;
-          return this.data;
+          return multi ? "multi" : this.data;
         }
         const nextData = R.applyOperations(parsed.data, resolvedOps);
         const nextText = R.serializeRoles(nextData);
@@ -430,6 +437,7 @@ export class RolesService {
     return this.commit(freshData => {
       const cur = R.resolveRole(freshData, agentType, projectKey);
       const nextState = R.nextProjectState(cur.projectState);
+      if (nextState === "multi") return "multi";
       return [{ scope: "project", projectKey, agentType, value: nextState }];
     }, acx);
   }
@@ -511,11 +519,13 @@ export class RolesService {
         this.notifyAll(acx);
         return { ok: false, reason: "stale-target", actualKey: freshKey };
       }
-      await this._executeCommit(freshData => {
+      const outcome = await this._executeCommit(freshData => {
         const cur = R.resolveRole(freshData, agentType, freshKey);
         const nextState = R.nextProjectState(cur.projectState);
+        if (nextState === "multi") return "multi";
         return [{ scope: "project", projectKey: freshKey, agentType, value: nextState }];
       }, acx, active);
+      if (outcome === "multi") return { ok: false, reason: "multi" };
       return { ok: true, projectKey: freshKey };
     });
   }
