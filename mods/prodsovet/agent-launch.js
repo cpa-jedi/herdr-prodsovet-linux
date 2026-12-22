@@ -3,32 +3,34 @@
 // Pure data and functions, no side effects.
 import { normalizeAgentType, isValidModel, isValidEffort, resolveRole } from "./roles-model.js";
 
-const FLAG_PARTS = {
+const dict = entries => Object.assign(Object.create(null), entries);
+
+const FLAG_PARTS = dict({
   claude: { model: ["--model", "M"], effort: ["--effort", "E"] },
   codex: { model: ["-m", "M"], effort: ["-c", 'model_reasoning_effort="E"'] },
   agy: { model: ["--model", "M"], effort: ["--effort", "E"] },
   pi: { model: ["--model", "M"], effort: ["--thinking", "E"] },
   hermes: { model: ["-m", "M"], effort: null },
-};
+});
 
-export const MODEL_FLAGS = Object.fromEntries(
+export const MODEL_FLAGS = dict(Object.fromEntries(
   Object.entries(FLAG_PARTS).map(([type, parts]) => [type, [...parts.model, ...(parts.effort ?? [])].join(" ")])
-);
+));
 
-export const EFFORTS = {
+export const EFFORTS = dict({
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["minimal", "low", "medium", "high", "xhigh"],
   agy: ["none", "low", "medium", "high", "xhigh", "max"],
   pi: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
   hermes: [],
-};
+});
 
-export const MODEL_SUGGESTIONS = {
+export const MODEL_SUGGESTIONS = dict({
   claude: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"],
   codex: ["gpt-6.2-sol"],
   agy: ["Gemini Helium (High)", "Gemini Helium (XHigh)", "Gemini Hydrogen (High)", "Gemini Neon (High)"],
   pi: ["deepseek/deepseek-v4.1-flash-1214", "z-ai/glm-5.4", "z-ai/glm-5.3-flash", "moonshotai/kimi-k3.1-pro", "moonshotai/kimi-k3"],
-};
+});
 
 export function withModelFlags(agentType, argv, { model, effort } = {}) {
   const out = Array.isArray(argv) ? [...argv] : [];
@@ -45,6 +47,6 @@ export function withModelFlags(agentType, argv, { model, effort } = {}) {
 export function launchSpec(data, agentType, projKey, argv) {
   const res = resolveRole(data, agentType, projKey);
   if (!res.role) return Array.isArray(argv) ? [...argv] : [];
-  const spec = res.models?.[res.role] ?? {};
+  const spec = res.models && Object.hasOwn(res.models, res.role) ? res.models[res.role] : {};
   return withModelFlags(res.type ?? agentType, argv, { model: spec.model, effort: spec.effort });
 }
