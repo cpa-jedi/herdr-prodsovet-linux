@@ -477,6 +477,8 @@ try {
     assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/hc-approve.py'));
     assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/agent-limits.py'));
     assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/backlog.py'));
+    // Size and proportionality section (HPS-A65).
+    assert.ok(md.includes('## Размер и соразмерность'));
     // Project backlog section (HPS-A61).
     assert.ok(md.includes('## Бэклог проекта'));
     assert.ok(md.includes('BACKLOG.local.md'));
