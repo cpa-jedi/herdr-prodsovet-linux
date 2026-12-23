@@ -1,7 +1,7 @@
 import { appearance, fontSize, metric, radius, labelFont, style, L } from "./appearance.js";
 // SPDX-License-Identifier: Apache-2.0
 // ProdAdvice for Herdr: customized interface and behavior, 2026. See NOTICE.
-// Tasks panel backed by BACKLOG.local.md at the focused Git project root:
+// Tasks panel backed by BACKLOG.local.md at the focused project root (Git or a plain folder):
 // quick capture into "## Новые", cycle new -> in progress -> done -> new,
 // move completed tasks into "## Сделано", edit release tags, and preserve
 // all untouched lines and line endings byte-for-byte via atomic CAS writes.
@@ -20,6 +20,7 @@ const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const TASK_LINE_RE = /^([ \t]*)(-\s*\[([ ~xX])\])([ \t]+)(.*)$/;
 const LEGACY_WIP_RE = /^\(в работе(?:\s*,[^)]*|\s*)\)/i;
 const RELEASE_SUFFIX_RE = / \(выпуск ([^)\r\n]+)\)$/;
+const NOT_GIT_RE = /not a git repository|не найден git репозиторий|не является репозиторием git/i;
 
 const KNOWN_SECTIONS = new Map([
   ["новые", "new"],
@@ -36,9 +37,9 @@ function location() {
   const space = spaces().find((s) => s.active), f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on, space: space?.id ?? null };
+  return { cwd: pane?.cwd || f?.cwd || space?.folder || null, folder: space?.folder ?? null, on, space: space?.id ?? null };
 }
-const locationKey = (place = location()) => JSON.stringify([place.space, place.cwd, place.on]);
+const locationKey = (place = location()) => JSON.stringify([place.space, place.cwd, place.folder, place.on]);
 
 // Split text into `{ content, eol }` entries so untouched lines rejoin byte-for-byte.
 export function splitLines(text) {
@@ -438,7 +439,7 @@ export class Tasks {
   resetContext(place, nextKey) {
     this.watcher?.cancel();
     this.watched = null;
-    this.context = { key: nextKey, space: place.space, cwd: place.cwd, on: place.on };
+    this.context = { key: nextKey, space: place.space, cwd: place.cwd, folder: place.folder, on: place.on };
     this.root = null;
     this.file = null;
     this.on = place.on;
@@ -479,11 +480,12 @@ export class Tasks {
         if (!this.root) {
           const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: place.cwd, on: place.on, timeout: 15000 });
           if (!this.current(context)) return;
-          if (top.code !== 0 || !top.stdout.trim()) {
+          const failed = top.code !== 0 || !top.stdout.trim();
+          if (failed && !NOT_GIT_RE.test(top.stderr ?? "")) {
             this.clearContent("not-git", context.space);
             return;
           }
-          this.root = native(top.stdout.trim());
+          this.root = native(failed ? context.folder || place.cwd : top.stdout.trim());
           this.file = join(this.root, FILENAME);
           this.on = place.on;
           this.space = context.space;
