@@ -1,5 +1,5 @@
-"""Pixel size of a picture for the Markdown preview, read from its header
-(PNG, JPEG, GIF, WebP, BMP, SVG). Used where macOS's sips is missing.
+"""Pixel size of a picture for the file tab and Markdown preview, read from its header
+(PNG, JPEG, GIF, WebP, BMP, ICO, SVG). Used where macOS's sips is missing.
 argv: the file. Prints one JSON line: {"w": int, "h": int} or {} when unknown."""
 import json
 import re
@@ -41,6 +41,19 @@ def size(data):
                 h, w = struct.unpack('>HH', data[i + 5:i + 9])
                 return w, h
             i += 2 + length
+    if data[:4] == b'\x00\x00\x01\x00' and len(data) >= 22:
+        count = struct.unpack('<H', data[4:6])[0]
+        best = None
+        for i in range(count):
+            off = 6 + i * 16
+            if off + 16 > len(data):
+                break
+            w = data[off] or 256
+            h = data[off + 1] or 256
+            if best is None or w * h > best[0] * best[1]:
+                best = (w, h)
+        if best:
+            return best
     head = data[:4096].decode('utf-8', 'replace')
     if '<svg' in head:
         tag = re.search(r'<svg\b[^>]*>', head, re.S)

@@ -88,6 +88,8 @@ class ImageSize(unittest.TestCase):
         self.assertEqual(self.size_of(vp8x, '.webp'), {'w': 100, 'h': 50})
         bmp = b'BM' + b'\0' * 16 + struct.pack('<ii', 12, -7)
         self.assertEqual(self.size_of(bmp, '.bmp'), {'w': 12, 'h': 7})
+        ico = b'\x00\x00\x01\x00\x02\x00' + bytes([16, 16]) + b'\0' * 14 + bytes([0, 0]) + b'\0' * 14
+        self.assertEqual(self.size_of(ico, '.ico'), {'w': 256, 'h': 256})
         self.assertEqual(self.size_of(b'<svg xmlns="x" width="120px" height="60">', '.svg'), {'w': 120, 'h': 60})
         self.assertEqual(self.size_of(b'<svg viewBox="0 0 24 12">', '.svg'), {'w': 24, 'h': 12})
 
