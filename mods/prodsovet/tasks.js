@@ -423,8 +423,6 @@ export class Tasks {
     this.releaseGen = 0;
     this.editingGen = 0;
     this.winActive = window()?.active ?? true;
-    this.roots = new Map(); // location key -> root of a local project already opened here
-    this.dirtyInputs = new Set();
 
     this.newInput = InputState.new({ placeholder: L("New task…", "Новая задача…") });
     this.newInput.on("submit", (_e, cx) => this.addTask(cx));
@@ -442,7 +440,10 @@ export class Tasks {
       // A throwing tick must not end the poll. "loading" with no load running is a dropped one.
       try {
         if (locationKey() !== this.context?.key || (this.state === "loading" && !this.loading)) this.refresh(tcx);
-        else this.syncBacklogs(tcx);
+        else {
+          if (this.root && !this.on && this.watched !== this.root) this.watch(this.root, this.context, tcx);
+          this.syncBacklogs(tcx);
+        }
       } catch { /* retried in a second */ }
     });
   }
@@ -553,10 +554,10 @@ export class Tasks {
     await this.loadListState(context, lists, this.selected);
   }
 
-  drainPending(context, cx) {
+  async drainPending(context, cx) {
     if (!this.refreshPending || !this.current(context)) return;
     this.refreshPending = false;
-    this.refresh(cx, true);
+    await this.runRefresh(cx, true);
   }
 
   // Defer refresh triggered by render() into a microtask so render never touches
@@ -568,23 +569,24 @@ export class Tasks {
       await Promise.resolve();
       this.refreshQueued = false;
       if (this.closed) return;
-      this.refresh(acx, true, { skipBacklogs: true });
+      await this.runRefresh(acx, true, { skipBacklogs: true });
     });
   }
 
   watch(root, context, cx) {
-    if (this.on || this.watched === root || !cx?.spawn) return;
-    this.watcher?.cancel();
+    if (this.on || this.watched === root || !cx?.spawn || !this.current(context)) return;
     this.watched = root;
     cx.spawn(async (acx) => {
       try {
+        // Yield once so render() can arm the watcher at spawn depth 1 without calling watchFolder.
+        await Promise.resolve();
         while (this.current(context) && this.watched === root) {
           this.watcher = watchFolder(root);
           const paths = await this.watcher;
           if (!this.current(context)) return;
           if (!paths?.some((p) => samePath(p, root) || samePath(p, this.file) || listNameFromFile(basename(p)) !== null)) continue;
           if (this.busy || this.loading) this.refreshPending = true;
-          else this.scheduleRefresh(acx);
+          else this.runRefresh(acx, true, { skipBacklogs: true });
         }
       } catch { /* Focus changes trigger the next refresh when folder watching is unavailable. */ } finally {
         if (this.context === context && this.watched === root) this.watched = null;
@@ -614,26 +616,12 @@ export class Tasks {
     this.editingRelease = null;
     this.editingTarget = null;
     this.editingGen = 0;
+    this.newInput.set_value("");
+    this.releaseInput.set_value("");
     this.listMenu = false;
     this.addingList = false;
+    this.listInput.set_value("");
     this.state = place.cwd ? "loading" : "no-folder";
-    for (const input of [this.newInput, this.releaseInput, this.listInput]) this.clearInput(input);
-  }
-
-  // Herdr may refuse set_value outside an event handler: retry on the next event.
-  clearInput(input) {
-    try { input.set_value(""); this.dirtyInputs.delete(input); } catch { this.dirtyInputs.add(input); }
-  }
-
-  flushInputs() {
-    for (const input of this.dirtyInputs) this.clearInput(input);
-  }
-
-  // The Refresh button also forgets where the project root is.
-  rescan(cx) {
-    this.roots.delete(this.context?.key);
-    if (!this.loading && !this.busy) this.root = null;
-    this.refresh(cx);
   }
 
   async readBacklogs() {
@@ -713,43 +701,48 @@ export class Tasks {
         if (selected === this.selected) return;
         this.selected = selected;
         if (this.loading || this.busy) { this.refreshPending = true; return; }
-        this.refresh(acx, true, { skipBacklogs: true });
+        await this.runRefresh(acx, true, { skipBacklogs: true });
       } finally {
         this.backlogsSyncing = false;
       }
     });
   }
 
-  selectList(name, cx) {
-    if (!this.root || this.busy || this.loading || !this.current(this.context)) return;
+  async runSelectList(context, name, cx, note = null) {
+    if (!this.root || this.busy || this.loading || !this.current(context)) return;
     if (name !== MAIN_LIST && !isCustomListName(name)) return;
     if (name !== MAIN_LIST && !this.lists.includes(name)) return;
-    const context = this.context;
     if (!context.space) return;
     this.busy = true;
-    this.note = null;
+    this.note = note;
     this.editingRelease = null;
     this.editingTarget = null;
     this.editingGen = 0;
     cx?.notify?.();
-    cx.spawn(async (acx) => {
-      try {
-        const ok = await this.writeSelection(context.space, name);
-        if (!this.current(context)) return;
-        if (!ok) {
-          this.note = L("Could not save the backlog selection.", "Не удалось сохранить выбор списка.");
-          return;
-        }
-        const lists = await listRootFiles(this.root, this.on);
-        if (!this.current(context)) return;
-        await this.loadListState(context, lists, name);
-      } catch (e) {
-        if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
-      } finally {
-        if (this.context === context) this.busy = false;
-        acx?.notify?.();
-        this.drainPending(context, acx);
+    try {
+      const ok = await this.writeSelection(context.space, name);
+      if (!this.current(context)) return;
+      if (!ok) {
+        this.note = L("Could not save the backlog selection.", "Не удалось сохранить выбор списка.");
+        return;
       }
+      const lists = await listRootFiles(this.root, this.on);
+      if (!this.current(context)) return;
+      await this.loadListState(context, lists, name);
+    } catch (e) {
+      if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
+    } finally {
+      if (this.context === context) this.busy = false;
+      cx?.notify?.();
+      await this.drainPending(context, cx);
+    }
+  }
+
+  selectList(name, cx) {
+    const context = this.context;
+    if (!this.root || this.busy || this.loading || !this.current(context)) return;
+    cx.spawn(async (acx) => {
+      await this.runSelectList(context, name, acx);
     });
   }
 
@@ -797,39 +790,38 @@ export class Tasks {
       this.busy = false;
       if (created && this.current(context)) {
         this.addingList = false;
-        this.clearInput(this.listInput);
+        this.listInput.set_value("");
         this.lists = [...this.lists, name];
-        this.selectList(name, acx);
-        this.note = warning;
+        await this.runSelectList(context, name, acx, warning);
+        return;
       }
       acx?.notify?.();
-      if (!this.busy) this.drainPending(context, acx);
+      if (!this.busy) await this.drainPending(context, acx);
     });
   }
 
-  refresh(cx, quiet = false, { skipBacklogs = false } = {}) {
-    if (this.closed) return;
-    const place = location(), nextKey = locationKey(place);
-    const reset = nextKey !== this.context?.key;
-    if (reset) {
-      this.resetContext(place, nextKey);
-      this.root = this.roots.get(nextKey) ?? null;
-    }
-    const context = this.context;
-    if (!place.cwd) {
-      this.clearContent("no-folder", place.space);
+  // Keep each refresh inside one cx.spawn: Herdr ignores notify() from nested spawns.
+  async runRefresh(cx, quiet = false, { skipBacklogs = false } = {}) {
+    let context = null;
+    do {
+      if (this.closed) return;
+      const place = location(), nextKey = locationKey(place);
+      const reset = nextKey !== this.context?.key;
+      if (reset) this.resetContext(place, nextKey);
+      context = this.context;
+      if (!place.cwd) {
+        this.clearContent("no-folder", place.space);
+        if (!quiet || reset) cx?.notify?.();
+        return;
+      }
+      if (this.loading || this.busy) {
+        this.refreshPending = true;
+        return;
+      }
+      this.loading = true;
+      this.refreshPending = false;
       if (!quiet || reset) cx?.notify?.();
-      return;
-    }
-    if (this.loading || this.busy) {
-      this.refreshPending = true;
-      return;
-    }
-    this.loading = true;
-    this.refreshPending = false;
-    if (!quiet || reset) cx?.notify?.();
-    const readSelection = !skipBacklogs || reset || !this.root;
-    cx.spawn(async (acx) => {
+      const readSelection = !skipBacklogs || reset || !this.root;
       try {
         if (!this.root) {
           const root = await this.resolveRoot(place, context);
@@ -841,7 +833,6 @@ export class Tasks {
             return;
           }
           this.root = root;
-          if (!place.on) this.roots.set(context.key, root);
           this.on = place.on;
           this.space = context.space;
         }
@@ -852,16 +843,22 @@ export class Tasks {
         }
         const lists = await listRootFiles(this.root, place.on);
         if (!this.current(context)) return;
-        // Arm the watcher before reading so edits during the read are queued.
-        this.watch(this.root, context, acx);
         await this.loadListState(context, lists, this.selected);
       } catch (e) {
         if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
       } finally {
         if (this.context === context) this.loading = false;
-        acx?.notify?.();
-        this.drainPending(context, acx);
+        cx?.notify?.();
       }
+      quiet = true;
+      skipBacklogs = false;
+    } while (this.refreshPending && this.current(context));
+  }
+
+  refresh(cx, quiet = false, opts = {}) {
+    if (this.closed) return;
+    cx.spawn(async (acx) => {
+      await this.runRefresh(acx, quiet, opts);
     });
   }
 
@@ -886,7 +883,7 @@ export class Tasks {
       } finally {
         if (this.context === context) this.busy = false;
         acx?.notify?.();
-        this.drainPending(context, acx);
+        await this.drainPending(context, acx);
       }
     });
   }
@@ -964,19 +961,17 @@ export class Tasks {
       } finally {
         if (this.context === context) this.busy = false;
         acx?.notify?.();
-        this.drainPending(context, acx);
+        await this.drainPending(context, acx);
       }
     });
   }
 
   addTask(cx) {
-    // A field not cleared on a project switch may hold the other project's text.
-    if (this.dirtyInputs.has(this.newInput)) return this.flushInputs();
     const value = this.newInput.value().trim();
     if (!value) return;
     this.mutate(cx, (fresh) => addTaskToText(fresh, value), {
       retryOnCas: true,
-      onSuccess: () => { this.clearInput(this.newInput); },
+      onSuccess: () => { this.newInput.set_value(""); },
     });
   }
 
@@ -1064,7 +1059,7 @@ export class Tasks {
 
   field(t, el) {
     return div().w_full().min_w(0).px(8).py(5).rounded(radius(6)).border_1().border_color(t.input).bg(t.background)
-      .on_mouse_down("left", (_e, cx) => { this.flushInputs(); cx.stop_propagation(); }).child(el);
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(el);
   }
 
   statusIcon(t, status) {
@@ -1180,6 +1175,7 @@ export class Tasks {
     const regainsFocus = active && this.winActive === false;
     this.winActive = active;
     if (cx && (keyChanged || regainsFocus)) this.scheduleRefresh(cx);
+    else if (cx && this.root && !this.on && this.watched !== this.root) this.watch(this.root, this.context, cx);
 
     const ctxSnap = this.context;
     const rawSnap = this.rawText;
@@ -1207,7 +1203,6 @@ export class Tasks {
     const canEdit = !this.on;
 
     return v_flex().id("tasks").size_full().min_h(0).min_w(0).rounded(radius(10)).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(fontSize("files.body"))
-      .on_mouse_down("left", () => this.flushInputs())
       .child(h_flex().h(metric("files.toolbar")).flex_none().min_w(0).px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(head(labelFont() ? L("TASKS", "БЭКЛОГ") : L("Tasks", "Бэклог")))
         .when(ready, (el) => el.child(div().id("tasks-count").flex_none().px(5).py(1).rounded(radius(4)).border_1().border_color(t.border)
@@ -1219,7 +1214,7 @@ export class Tasks {
         .when(ready && Boolean(fileSnap), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${fileLabel}`, `Открыть ${fileLabel}`), () => {
           if (this.current(ctxSnap)) openFile(fileSnap, onSnap, ctxSnap.space);
         })))
-        .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.rescan(cx))))
+        .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.refresh(cx))))
       .when(showLists, (el) => el.child(h_flex().id("tasks-lists").flex_none().min_w(0).px(10).py(4).items_center().border_b(1).border_color(t.border)
         .child(h_flex().id("tasks-lists-button").min_w(0).h(20).px(6).gap(4).items_center().rounded(radius(4)).border_1().border_color(t.border)
           .text_size(fontSize("files.badge")).text_color(t.foreground).tooltip(fileLabel).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -1244,7 +1239,7 @@ export class Tasks {
           this.listMenu = false;
           this.addingList = true;
           this.note = null;
-          this.clearInput(this.listInput);
+          this.listInput.set_value("");
           cx.timer?.after?.(20, () => this.listInput.focus());
           cx.notify();
         })))))
