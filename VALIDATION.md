@@ -1,6 +1,12 @@
 # Validation record
 
-## Unreleased: TASKS panel backed by BACKLOG.local.md (2026-12-22)
+## Release v0.7.0-linux.6 (2026-12-23)
+
+- AFK Mode and the `TASKS` panel project switch were checked in a separate
+  Herdr App 0.1.21 window (Linux, X11, Xephyr) with a stub agent.
+- AFK Mode was not checked with a real agent, or on Wayland, macOS or Windows.
+
+### TASKS panel backed by BACKLOG.local.md (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
 
@@ -9,7 +15,7 @@ On Linux (Python 3.12.3, Node.js v26.8.1).
 - `CHECKSUMS.sha256` was updated for the 11 files added or touched by this task (5 unrelated entries already differed on base `941e6a0`).
 - Not checked live in this worktree step: interactive rendering inside a running Herdr GUI window (assessed after merge and install).
 
-## Unreleased: OPEN PROJECT multi-role toggles, per-role models and sidebar display (2026-12-22)
+### OPEN PROJECT multi-role toggles, per-role models and sidebar display (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
 
@@ -17,7 +23,7 @@ On Linux (Python 3.12.3, Node.js v26.8.1).
 - Personal username / home path scan (`git grep`) exited `1` (no matches); `git diff --check` exited `0`.
 - `CHECKSUMS.sha256` was updated for the 8 files touched by this task (5 unrelated entries already differed on base `fa7a579`).
 
-## Unreleased: Several roles per agent and a model per role (2026-12-22)
+### Several roles per agent and a model per role (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
 
@@ -25,7 +31,7 @@ On Linux (Python 3.12.3, Node.js v26.8.1).
 - Personal username / home path scan (`git grep`) exited `1` (no matches); `git diff --check` exited `0`.
 - `CHECKSUMS.sha256` was updated for the 10 files touched by this task (6 unrelated entries already differed on base `b5b0068`).
 
-## Unreleased: Codex session guard & hard stop after 4 review rounds (2026-12-22)
+### Codex session guard & hard stop after 4 review rounds (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
 
@@ -33,7 +39,7 @@ On Linux (Python 3.12.3, Node.js v26.8.1).
 - No real `hc send` calls were made in tests; all `hc` interactions used stubbed handlers. No conversation text from Codex logs was read.
 - Personal username / home path scan (`git grep`) exited `1` (no matches). `CHECKSUMS.sha256` was updated for the 15 files touched by this task (6 unrelated entries already differed on base `0c5a517`).
 
-## Unreleased: CloseRouter spend per key (2026-12-22)
+### CloseRouter spend per key (2026-12-22)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
 
