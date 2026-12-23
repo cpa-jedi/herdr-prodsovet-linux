@@ -12,6 +12,39 @@ import { operation, isLocked, activeDocuments, workspace, fileGlyph, basename, p
 import { MdPreview } from "./md-preview.js";
 
 const LANG = { ts: "js", tsx: "js", mjs: "js", cjs: "js", jsx: "js", js: "js", json: "json", jsonc: "json", md: "markdown", markdown: "markdown", py: "python", sh: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", toml: "yaml", html: "html", css: "css", rs: "rust", go: "go", vue: "html", svelte: "html" };
+export const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico"]);
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const IMAGE_CACHE_DIR = "data/md-preview";
+export const isImageExt = (ext) => IMAGE_EXTS.has(String(ext ?? "").toLowerCase());
+export function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n < 1024) return L(`${n} B`, `${n} Б`);
+  if (n < 1024 * 1024) return L(`${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`, `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} КБ`);
+  return L(`${(n / (1024 * 1024)).toFixed(1)} MB`, `${(n / (1024 * 1024)).toFixed(1)} МБ`);
+}
+export function fitImageSize(natW, natH, maxW, maxH) {
+  if (!(natW > 0) || !(natH > 0)) return null;
+  const availW = Math.max(1, maxW), availH = Math.max(1, maxH);
+  const scale = Math.min(1, availW / natW, availH / natH);
+  return { w: Math.max(1, Math.round(natW * scale)), h: Math.max(1, Math.round(natH * scale)) };
+}
+function imageHash(s) {
+  let h1 = 2166136261, h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619);
+    h2 = Math.imul(h2 ^ (c + i), 2246822519);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+}
+function parseStatOutput(stdout) {
+  const parts = String(stdout ?? "").trim().split(/\s+/);
+  if (parts.length < 2) return null;
+  const mode = parseInt(parts[0], 16), size = Number(parts[1]);
+  if (!Number.isFinite(mode) || !Number.isFinite(size) || size < 0) return null;
+  return { isFile: (mode & 0xf000) === 0x8000, size: Math.floor(size) };
+}
 const base = (p) => isWindowsPath(p) ? basename(p) : p.split("/").pop();
 
 // The editor paints its selection with Base's "accent" at ~39% opacity, and Herdr maps
@@ -83,7 +116,7 @@ export default class FileTab extends View {
     localStorage.setItem("tab", this.tab ?? "");
     workspace(this.space);
     this.h = cx.focus_handle();
-    this.code = null; this.original = null; this.preview = Boolean(pr.preview); this.renaming = null; this.openMenu = Boolean(pr.menu);
+    this.code = null; this.original = null; this.image = null; this.previewSize = null; this.preview = Boolean(pr.preview); this.renaming = null; this.openMenu = Boolean(pr.menu);
     this.ext = (this.file?.includes(".") ? this.file.split(".").pop() : "txt").toLowerCase();
     this.register();
     if (!this.tab) this.retryTab(cx);
@@ -166,10 +199,80 @@ export default class FileTab extends View {
     this.removed = Boolean(document.removed);
   }
 
+  canPreviewImage() {
+    return !this.on && isImageExt(this.ext) && (onMac() || onLinux()) && Boolean(this.file) && !isWindowsPath(this.file);
+  }
+
+  async probeImageSize(dest) {
+    if (onMac()) {
+      const r = await exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", dest]).catch(() => null);
+      const mw = r?.stdout?.match(/pixelWidth:\s*(\d+)/), mh = r?.stdout?.match(/pixelHeight:\s*(\d+)/);
+      if (mw && mh && +mw[1] > 0 && +mh[1] > 0) return { w: +mw[1], h: +mh[1] };
+    }
+    const r = await python([`${appHome()}/mods/file-tab/image-size.py`, dest], { timeout: 15000 }).catch(() => null);
+    try {
+      const s = JSON.parse(r?.stdout ?? "");
+      if (s?.w > 0 && s?.h > 0) return { w: s.w, h: s.h };
+    } catch {}
+    return { w: null, h: null };
+  }
+
+  async loadImage(cx, file) {
+    // Locale-independent hex mode + byte size without reading file contents.
+    const statArgs = onMac() ? ["-L", "-f", "%Xp %z", "--", file] : ["-L", "-c", "%f %s", "--", file];
+    const sr = await exec("stat", statArgs);
+    this.syncDocument();
+    if (file !== this.file) { this.load(cx); return; }
+    const info = sr?.code === 0 ? parseStatOutput(sr.stdout) : null;
+    if (!info || !info.isFile) {
+      this.image = null;
+      this.error = L("The file is missing or cannot be opened", "Файла нет или его не удалось открыть");
+      this.publish();
+      return;
+    }
+    if (info.size > MAX_IMAGE_BYTES) {
+      this.image = { file, rel: null, size: info.size, w: null, h: null, tooLarge: true, empty: false, error: null };
+      this.error = null;
+      this.publish();
+      return;
+    }
+    if (info.size === 0) {
+      this.image = { file, rel: null, size: 0, w: null, h: null, tooLarge: false, empty: true, error: null };
+      this.error = null;
+      this.publish();
+      return;
+    }
+    const cache = `${appHome()}/${IMAGE_CACHE_DIR}`;
+    const name = `ft-${imageHash(file)}.${this.ext}`;
+    const dest = `${cache}/${name}`;
+    const mk = await exec("mkdir", ["-p", "--", cache]);
+    const ln = mk?.code === 0 ? await exec("ln", ["-sf", "--", file, dest]) : mk;
+    this.syncDocument();
+    if (file !== this.file) { this.load(cx); return; }
+    if (ln?.code !== 0) {
+      this.image = { file, rel: null, size: info.size, w: null, h: null, tooLarge: false, empty: false, error: L("Could not prepare image preview", "Не удалось подготовить превью картинки") };
+      this.error = null;
+      this.publish();
+      return;
+    }
+    const dims = await this.probeImageSize(dest);
+    this.syncDocument();
+    if (file !== this.file) { this.load(cx); return; }
+    this.image = { file, rel: `${IMAGE_CACHE_DIR}/${name}`, size: info.size, w: dims.w, h: dims.h, tooLarge: false, empty: false, error: null };
+    this.error = null;
+    this.publish();
+  }
+
   load(cx) {
     cx.spawn(async (cx) => {
       try {
         const file = this.file;
+        if (this.canPreviewImage()) {
+          await this.loadImage(cx, file);
+          cx.notify();
+          return;
+        }
+        this.image = null;
         const text = await readTextFile(file, { on: this.on });
         this.syncDocument();
         if (file !== this.file) { this.load(cx); return; }
@@ -319,11 +422,18 @@ export default class FileTab extends View {
     this.renaming?.release(); this.renaming = null;
     if (!name || name === base(this.file)) return cx.notify();
     try {
+      const prev = this.file;
       this.syncDocument();
       await operation({ action: "rename", path: this.file, on: this.on }, name);
       this.syncDocument(); this.publish();
+      if (!this.code && this.file !== prev && (this.image || this.canPreviewImage())) this.load(cx);
     } catch (e) { notify({ title: L("Not renamed", "Не переименован"), body: String(e.message ?? e), level: "error" }); }
     cx.notify();
+  }
+
+  async openDefault() {
+    try { await openExternal(this.file); }
+    catch (e) { notify({ title: L("Could not open in app", "Не открылось в приложении"), body: String(e.message ?? e), level: "error" }); }
   }
 
   async openIn(a) {
@@ -353,6 +463,48 @@ export default class FileTab extends View {
       const map = { ...(shared("file-tab.open") ?? {}) };
       if (map[this.file] === this.tab) { delete map[this.file]; setShared("file-tab.open", map); }
     }
+  }
+
+  renderImage(t, btn) {
+    const img = this.image;
+    const availW = Math.max(80, (this.previewSize?.width ?? 820) - 32);
+    const availH = Math.max(80, (this.previewSize?.height ?? 620) - 96);
+    const fit = img.w > 0 && img.h > 0 ? fitImageSize(img.w, img.h, availW, availH) : null;
+    const meta = [
+      this.file ? base(this.file) : "",
+      formatBytes(img.size),
+      img.w > 0 && img.h > 0 ? `${img.w} × ${img.h}` : "",
+    ].filter(Boolean).join(" · ");
+    let content;
+    if (img.tooLarge) {
+      content = div().id("ft-image-large").text_size(fontSize("fileTab.body")).text_color(t.dim)
+        .child(L("Image is larger than 20 MB, preview is skipped", "Картинка больше 20 МБ, превью не загружено"));
+    } else if (img.empty) {
+      content = div().id("ft-image-empty").text_size(fontSize("fileTab.body")).text_color(t.dim)
+        .child(L("Empty image file", "Пустой файл картинки"));
+    } else if (img.error || !img.rel) {
+      content = div().id("ft-image-error").text_size(fontSize("fileTab.body")).text_color(t.blocked)
+        .child(img.error ?? L("Could not preview image", "Не удалось показать картинку"));
+    } else {
+      const el = fit
+        ? image(img.rel).w(fit.w).h(fit.h).flex_none().rounded(radius(6))
+        : image(img.rel).max_w(availW).max_h(availH).rounded(radius(6));
+      content = div().id("ft-image-frame").flex_none().rounded(radius(6)).border_1().border_color(t.border).overflow_hidden().child(el);
+    }
+    return v_flex().id("ft-image").flex_1().min_h(0).w_full().items_center().justify_center().p(16).gap(12)
+      .on_size_change((size, cx) => {
+        const zoom = settings()?.zoom > 0 ? settings().zoom : 1;
+        const w = Math.max(0, (size?.width ?? 0) / zoom);
+        const h = Math.max(0, (size?.height ?? 0) / zoom);
+        if (!this.previewSize || Math.abs(this.previewSize.width - w) >= 1 || Math.abs(this.previewSize.height - h) >= 1) {
+          this.previewSize = { width: w, height: h };
+          cx.notify();
+        }
+      })
+      .child(content)
+      .child(h_flex().max_w(availW).gap(10).items_center().justify_center()
+        .child(div().id("ft-image-meta").min_w(0).truncate().text_size(fontSize("fileTab.meta")).text_color(t.dim).child(meta))
+        .when(!this.removed, (el) => el.child(btn("ft-open-app", L("Open in app", "Открыть в приложении"), () => { this.openDefault(); }, false).flex_none().border_1().border_color(t.border).bg(t.chrome))));
   }
 
   // Markdown preview. On macOS and Linux the pictures are drawn too (relative paths, ~/, file://, https://).
@@ -410,7 +562,9 @@ export default class FileTab extends View {
               .on_mouse_down("left", (_e, cx) => this.applySelection(cx, true))
               .on_modifiers_changed((e, cx) => { if (e.modifiers?.shift) this.applySelection(cx, true); })
               .child(Editor.new(this.code).size_full()))
-        : div().p(16).text_color(this.error ? t.blocked : t.dim).child(this.error ?? L("Opening…", "Открываю…")))
+        : this.image
+          ? this.renderImage(t, btn)
+          : div().p(16).text_color(this.error ? t.blocked : t.dim).child(this.error ?? L("Opening…", "Открываю…")))
       // the "Открыть в" dropdown: a small box under the button, over the text
       .when(this.openMenu && !this.on, (el) => el.child(
         v_flex().id("ft-menu").absolute().top(38).right(12).w(170).p(4).gap(2)

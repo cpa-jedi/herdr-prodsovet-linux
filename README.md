@@ -103,7 +103,10 @@ Antigravity each have their own; Antigravity is a bubbling flask. Sub-agents app
 beneath their parent, and a detached one can go back to it from its card or tab menu.
 On macOS, Antigravity sessions are named after their conversation.
 
-**Files beside the terminal.** A file tree, file tabs with an editor and Markdown preview,
+**Files beside the terminal.** A file tree, file tabs with an editor, Markdown preview,
+and local image preview on macOS and Linux (`png`, `jpg`/`jpeg`, `gif`, `webp`, `svg`, `ico`,
+fitted without upscaling, showing name, size and resolution when known; files over 20 MB skip
+the preview and keep the open buttons),
 and project search with `Cmd+Shift+O`: file names, text in files and open terminals.
 Drag a file or folder from the tree, or an open file by its name in the editor, onto a
 terminal to paste its path. Dropped onto a terminal on another machine, a local file is
