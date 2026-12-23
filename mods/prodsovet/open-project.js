@@ -51,10 +51,11 @@ export default class OpenProject extends View {
     this.skillStatus = "idle";
     this.skillError = "";
     this.skillItems = [];
-    this.skillSaved = {};
+    this.skillSaved = S.emptyDict();
     this.skillSavedByRoot = new Map();
     this.skillDrafts = new Map();
     this.skillRequest = 0;
+    this.skillResolving = false;
     this.input = InputState.new({ value: "", placeholder: L("Absolute project folder", "Полный путь к папке проекта") });
     this.input.on("change", (_e, cx) => {
       this.path = this.input.value();
@@ -119,11 +120,12 @@ export default class OpenProject extends View {
     this.on = on; this.path = ""; this.input.set_value(""); this.error = "";
     this.pathRequest = (this.pathRequest ?? 0) + 1;
     this.skillRequest = (this.skillRequest ?? 0) + 1;
+    this.skillResolving = false;
     this.skillProjectRoot = null;
     this.skillStatus = "idle";
     this.skillError = "";
     this.skillItems = [];
-    this.skillSaved = {};
+    this.skillSaved = S.emptyDict();
     this.loadAgents(cx);
     this.loadHome(cx);
     if (!on) this.syncProjectRoles(cx);
@@ -206,21 +208,22 @@ export default class OpenProject extends View {
     return typeof checking === "function" ? checking() : false;
   }
 
-  setSkillState(status, { root = null, error = "", items = [], saved = {} } = {}, cx = null) {
+  setSkillState(status, { root = null, error = "", items = [], saved = S.emptyDict() } = {}, cx = null) {
     this.skillProjectRoot = root;
     this.skillStatus = status;
     this.skillError = error;
     this.skillItems = items;
-    this.skillSaved = saved;
+    this.skillSaved = S.toSafeDict(saved);
     if (cx) cx.notify();
   }
 
-  loadProjectSkills(skillRoot, physHome, pathReq, cx) {
+  loadProjectSkills(skillRoot, physHome, _pathReq, cx) {
     if (this.closed || this.on || this.skillsDisabled()) return;
     if (
       this.skillProjectRoot === skillRoot
       && (this.skillStatus === "ready" || this.skillStatus === "corrupt" || this.skillStatus === "loading")
     ) {
+      if (cx) cx.notify();
       return;
     }
     const req = this.skillRequest = (this.skillRequest ?? 0) + 1;
@@ -228,14 +231,14 @@ export default class OpenProject extends View {
     this.skillStatus = "loading";
     this.skillError = "";
     this.skillItems = [];
-    this.skillSaved = {};
+    this.skillSaved = S.emptyDict();
     cx.notify();
     cx.spawn(async cx => {
       try {
         const script = `${appHome()}/mods/prodsovet/project-skills.py`;
         const payload = JSON.stringify({ action: "load", home: physHome, projectRoot: skillRoot });
         const r = await python([script, payload], { timeout: 8000 });
-        if (this.closed || this.on || this.pathRequest !== pathReq || this.skillRequest !== req) return;
+        if (this.closed || this.on || this.skillRequest !== req) return;
         let res = null;
         try { res = JSON.parse(r.stdout); } catch { res = null; }
         if (!res || r.code || !res.ok) {
@@ -246,7 +249,7 @@ export default class OpenProject extends View {
           return;
         }
         const items = S.mergeSkillLists(res.userSkills, res.projectSkills);
-        if (res.settingsError) {
+        if (res.settingsError && res.settingsStatus !== "corrupt") {
           this.setSkillState("error", {
             root: skillRoot,
             error: res.settingsMessage || L("Could not read .claude/settings.local.json.", "Не удалось прочитать .claude/settings.local.json."),
@@ -254,8 +257,7 @@ export default class OpenProject extends View {
           }, cx);
           return;
         }
-        const parsed = S.parseSkillOverrides(res.settingsText);
-        if (parsed.status === "corrupt") {
+        if (res.settingsStatus === "corrupt") {
           this.setSkillState("corrupt", {
             root: skillRoot,
             error: L(
@@ -266,10 +268,11 @@ export default class OpenProject extends View {
           }, cx);
           return;
         }
-        this.skillSavedByRoot.set(skillRoot, parsed.overrides);
-        this.setSkillState("ready", { root: skillRoot, items, saved: parsed.overrides }, cx);
+        const saved = S.toSafeDict(res.skillOverrides);
+        this.skillSavedByRoot.set(skillRoot, saved);
+        this.setSkillState("ready", { root: skillRoot, items, saved }, cx);
       } catch (e) {
-        if (this.closed || this.on || this.pathRequest !== pathReq || this.skillRequest !== req) return;
+        if (this.closed || this.on || this.skillRequest !== req) return;
         this.setSkillState("error", {
           root: skillRoot,
           error: String(e?.message ?? e),
@@ -301,7 +304,7 @@ export default class OpenProject extends View {
   }
 
   setSkillDraft(name, mode, cx) {
-    if (!this.skillProjectRoot || this.skillStatus !== "ready") return;
+    if (!this.skillProjectRoot || this.skillStatus !== "ready" || this.skillResolving) return;
     const action = S.normalizeSkillAction(mode);
     if (!action) return;
     const root = this.skillProjectRoot;
@@ -327,13 +330,13 @@ export default class OpenProject extends View {
   }
 
   getSkillChanges(projectRoot) {
-    if (!projectRoot) return {};
-    if (this.skillProjectRoot === projectRoot && this.skillStatus === "corrupt") return {};
+    if (!projectRoot) return S.emptyDict();
+    if (this.skillProjectRoot === projectRoot && this.skillStatus === "corrupt") return S.emptyDict();
     const draftMap = this.skillDrafts.get(projectRoot);
-    if (!draftMap || draftMap.size === 0) return {};
-    const saved = this.skillProjectRoot === projectRoot
-      ? this.skillSaved
-      : this.skillSavedByRoot.get(projectRoot);
+    if (!draftMap || draftMap.size === 0) return S.emptyDict();
+    const saved = this.skillSavedByRoot.has(projectRoot)
+      ? this.skillSavedByRoot.get(projectRoot)
+      : (this.skillProjectRoot === projectRoot && this.skillStatus === "ready" ? this.skillSaved : null);
     return S.computeSkillChanges(saved, draftMap);
   }
 
@@ -346,11 +349,13 @@ export default class OpenProject extends View {
     if (!raw || !isAbsolute(raw)) {
       if (doRoles) this.applyLoadedProject(null, cx);
       if (doSkills) {
+        this.skillResolving = false;
         this.skillRequest = (this.skillRequest ?? 0) + 1;
         this.setSkillState("idle", {}, cx);
       }
       return;
     }
+    if (doSkills) this.skillResolving = true;
     cx.spawn(async cx => {
       try {
         let cwd;
@@ -365,6 +370,7 @@ export default class OpenProject extends View {
         if (!cwd) {
           if (doRoles) this.applyLoadedProject(null, cx);
           if (doSkills) {
+            this.skillResolving = false;
             this.skillRequest = (this.skillRequest ?? 0) + 1;
             this.setSkillState("idle", {}, cx);
           }
@@ -375,6 +381,7 @@ export default class OpenProject extends View {
         if (!physHome || R.isHomePath(cwd, physHome)) {
           if (doRoles) this.applyLoadedProject(null, cx);
           if (doSkills) {
+            this.skillResolving = false;
             this.skillRequest = (this.skillRequest ?? 0) + 1;
             this.setSkillState("home", {}, cx);
           }
@@ -387,6 +394,7 @@ export default class OpenProject extends View {
           this.applyLoadedProject(key, cx);
         }
         if (doSkills) {
+          this.skillResolving = false;
           const skillRoot = meta && !meta.unavailable ? (meta.root || cwd) : null;
           if (!skillRoot) {
             this.skillRequest = (this.skillRequest ?? 0) + 1;
@@ -404,6 +412,7 @@ export default class OpenProject extends View {
         if (!this.closed && !this.on && this.pathRequest === request) {
           if (doRoles) this.applyLoadedProject(null, cx);
           if (doSkills) {
+            this.skillResolving = false;
             this.skillRequest = (this.skillRequest ?? 0) + 1;
             this.setSkillState("idle", {}, cx);
           }
@@ -732,21 +741,24 @@ export default class OpenProject extends View {
             const writeRes = await this.saveProjectSkills(folder, skillChanges);
             if (!writeRes.ok) {
               if (writeRes.error === "corrupt" && this.skillProjectRoot === folder) {
+                this.skillRequest = (this.skillRequest ?? 0) + 1;
                 this.skillStatus = "corrupt";
                 this.skillError = L(
                   "Invalid .claude/settings.local.json — skills are shown as On and the file will not be overwritten.",
                   "Файл .claude/settings.local.json повреждён — скиллы показаны как «Вкл», файл не перезаписывается.",
                 );
-                this.skillSaved = {};
+                this.skillSaved = S.emptyDict();
               }
               throw Error(writeRes.message || L("Could not save Claude Code skills to .claude/settings.local.json.", "Не удалось сохранить скиллы Claude Code в .claude/settings.local.json."));
             }
             this.skillDrafts.delete(folder);
-            if (writeRes.settingsText !== undefined && this.skillProjectRoot === folder) {
-              const parsed = S.parseSkillOverrides(writeRes.settingsText);
-              if (parsed.status !== "corrupt") {
-                this.skillSaved = parsed.overrides;
-                this.skillSavedByRoot.set(folder, parsed.overrides);
+            if (writeRes.skillOverrides && typeof writeRes.skillOverrides === "object") {
+              const saved = S.toSafeDict(writeRes.skillOverrides);
+              this.skillSavedByRoot.set(folder, saved);
+              if (this.skillProjectRoot === folder) {
+                this.skillRequest = (this.skillRequest ?? 0) + 1;
+                this.skillSaved = saved;
+                this.skillStatus = "ready";
               }
             }
           }
@@ -956,7 +968,7 @@ export default class OpenProject extends View {
   }
 
   skillsSection(t, idle, working) {
-    const canEditSkills = idle && this.skillStatus === "ready" && Boolean(this.skillProjectRoot) && !this.skillsDisabled();
+    const canEditSkills = idle && !this.skillResolving && this.skillStatus === "ready" && Boolean(this.skillProjectRoot) && !this.skillsDisabled();
     const skillItems = this.skillItems ?? [];
     const seenIds = new Map();
     const rowDomId = (name, idx) => {

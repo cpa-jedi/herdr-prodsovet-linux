@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read Claude Code skill lists and atomically update skillOverrides in settings.local.json.
 
-JSON request in argv[1]; never interprets a shell string and never reads credentials.
+JSON request in argv[1]; never interprets a shell string, never reads credentials,
+never follows symlinks outside the allowed directory trees, and returns only skill
+names and skillOverrides.
 """
 import json
 import os
@@ -14,21 +16,133 @@ MAX_SKILL_BYTES = 64 * 1024
 MAX_SETTINGS_BYTES = 1024 * 1024
 VALID_ACTIONS = {'on', 'user-invocable-only', 'off'}
 FRONTMATTER_RE = re.compile(r'^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)')
+NAME_LINE_RE = re.compile(r'^name[ \t]*:[ \t]*(.*)$')
+TRAILING_COMMENT_RE = re.compile(r'[ \t]+#.*$')
+BLOCK_SCALARS = {'|', '>', '|-', '>-', '|+', '>+'}
+O_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
 
 
-def extract_frontmatter(raw_bytes):
+def _reject_json_constant(token):
+    raise ValueError(f'Invalid JSON constant: {token}')
+
+
+def _is_within_real(target, root_real):
+    try:
+        target_real = os.path.normcase(os.path.realpath(target))
+        root_norm = os.path.normcase(root_real)
+        return os.path.commonpath([root_norm, target_real]) == root_norm
+    except ValueError:
+        return False
+
+
+def _has_symlink_component(base, *parts):
+    cur = base
+    for part in parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return True
+    return False
+
+
+def _open_regular_nofollow(file_path, max_bytes):
+    flags = os.O_RDONLY | O_NOFOLLOW
+    if hasattr(os, 'O_BINARY'):
+        flags |= os.O_BINARY
+    fd = os.open(file_path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, 'not-regular', info.st_size
+        if max_bytes is not None and info.st_size > max_bytes:
+            return None, 'too-large', info.st_size
+        chunks = []
+        total = 0
+        limit = (max_bytes + 1) if max_bytes is not None else None
+        while True:
+            want = 65536 if limit is None else min(65536, limit - total)
+            if want <= 0:
+                break
+            chunk = os.read(fd, want)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b''.join(chunks)
+        if max_bytes is not None and len(data) > max_bytes:
+            return None, 'too-large', len(data)
+        return data, None, len(data)
+    finally:
+        os.close(fd)
+
+
+def _read_skill_prefix(file_path, max_bytes):
+    flags = os.O_RDONLY | O_NOFOLLOW
+    if hasattr(os, 'O_BINARY'):
+        flags |= os.O_BINARY
+    fd = os.open(file_path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        chunks = []
+        total = 0
+        while total < max_bytes:
+            chunk = os.read(fd, min(65536, max_bytes - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
+
+
+def parse_frontmatter_name(raw_bytes, fallback_dir):
+    fallback = fallback_dir.strip() if isinstance(fallback_dir, str) else ''
+    if not raw_bytes:
+        return fallback
     text = raw_bytes.decode('utf-8', errors='replace')
     if text.startswith('\ufeff'):
         text = text[1:]
     match = FRONTMATTER_RE.match(text)
     if not match:
-        return ''
-    return match.group(0)[:4096]
+        return fallback
+    for line in match.group(1).splitlines():
+        m = NAME_LINE_RE.match(line)
+        if not m:
+            continue
+        val = m.group(1).strip()
+        if not val:
+            return fallback
+        if val[0] in ('"', "'"):
+            quote = val[0]
+            end = val.find(quote, 1)
+            if end > 1 and re.sub(r'^#.*$', '', val[end + 1:].strip()) == '':
+                val = val[1:end].strip()
+            else:
+                return fallback
+        else:
+            val = TRAILING_COMMENT_RE.sub('', val).strip()
+            if val in BLOCK_SCALARS:
+                return fallback
+        if not val or '\r' in val or '\n' in val or '\0' in val:
+            return fallback
+        return val
+    return fallback
 
 
-def scan_skills(skills_dir, scope):
+def scan_skills(base_dir, scope):
     items = []
-    if not skills_dir or not os.path.isdir(skills_dir):
+    if not base_dir or not os.path.isdir(base_dir):
+        return items
+    if _has_symlink_component(base_dir, '.claude', 'skills'):
+        return items
+    base_real = os.path.realpath(base_dir)
+    skills_dir = os.path.join(base_dir, '.claude', 'skills')
+    if not os.path.isdir(skills_dir):
+        return items
+    skills_real = os.path.realpath(skills_dir)
+    if not _is_within_real(skills_real, base_real):
         return items
     try:
         entries = list(os.scandir(skills_dir))
@@ -38,22 +152,33 @@ def scan_skills(skills_dir, scope):
         if entry.name.startswith('.'):
             continue
         try:
-            if not entry.is_dir(follow_symlinks=True):
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                 continue
         except OSError:
+            continue
+        if not _is_within_real(entry.path, skills_real):
             continue
         skill_md = os.path.join(entry.path, 'SKILL.md')
         try:
-            if not os.path.isfile(skill_md):
+            if os.path.islink(skill_md):
                 continue
-            with open(skill_md, 'rb') as fh:
-                raw = fh.read(MAX_SKILL_BYTES)
+            info = os.lstat(skill_md)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if not _is_within_real(skill_md, skills_real):
+                continue
+            raw = _read_skill_prefix(skill_md, MAX_SKILL_BYTES)
+            if raw is None:
+                continue
         except OSError:
             continue
+        name = parse_frontmatter_name(raw, entry.name)
+        if not name:
+            continue
         items.append({
+            'name': name,
             'dir': entry.name,
             'scope': scope,
-            'frontmatter': extract_frontmatter(raw),
         })
     return items
 
@@ -72,22 +197,25 @@ def settings_paths(project_root):
 
 def read_settings(project_root):
     claude_dir, settings_file = settings_paths(project_root)
-    if os.path.islink(claude_dir) or os.path.islink(settings_file):
+    if _has_symlink_component(project_root, '.claude', 'settings.local.json'):
         return None, 'symlink', 'settings.local.json is a symlink; refusing to modify it.'
     if not os.path.exists(settings_file):
         return None, None, None
+    project_real = os.path.realpath(project_root)
+    if not _is_within_real(claude_dir, project_real) or not _is_within_real(settings_file, project_real):
+        return None, 'symlink', 'settings.local.json escapes project folder; refusing to modify it.'
     try:
-        info = os.lstat(settings_file)
-        if not stat.S_ISREG(info.st_mode):
+        raw, err, _size = _open_regular_nofollow(settings_file, MAX_SETTINGS_BYTES)
+        if err == 'not-regular':
             return None, 'unreadable', 'settings.local.json is not a regular file.'
-        if info.st_size > MAX_SETTINGS_BYTES:
-            return None, 'unreadable', 'settings.local.json exceeds 1 MiB limit.'
-        with open(settings_file, 'rb') as fh:
-            raw = fh.read(MAX_SETTINGS_BYTES + 1)
-        if len(raw) > MAX_SETTINGS_BYTES:
+        if err == 'too-large':
             return None, 'unreadable', 'settings.local.json exceeds 1 MiB limit.'
         return raw.decode('utf-8'), None, None
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
+        if exc.errno == 40:  # ELOOP on O_NOFOLLOW
+            return None, 'symlink', 'settings.local.json is a symlink; refusing to modify it.'
+        return None, 'unreadable', str(exc)
+    except UnicodeDecodeError as exc:
         return None, 'unreadable', str(exc)
 
 
@@ -97,7 +225,7 @@ def parse_settings(text):
     if not text.strip():
         return 'corrupt', None, 'invalid-json'
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=_reject_json_constant)
     except ValueError:
         return 'corrupt', None, 'invalid-json'
     if not isinstance(data, dict):
@@ -112,17 +240,42 @@ def load_action(req):
     project_root = validate_abs_dir(req.get('projectRoot'), 'projectRoot')
     user_skills = []
     if isinstance(home, str) and os.path.isabs(home) and '\0' not in home:
-        user_skills = scan_skills(os.path.join(os.path.normpath(home), '.claude', 'skills'), 'user')
-    project_skills = scan_skills(os.path.join(project_root, '.claude', 'skills'), 'project')
+        user_skills = scan_skills(os.path.normpath(home), 'user')
+    project_skills = scan_skills(project_root, 'project')
     settings_text, settings_error, settings_message = read_settings(project_root)
+    if settings_error:
+        return {
+            'ok': True,
+            'projectRoot': project_root,
+            'userSkills': user_skills,
+            'projectSkills': project_skills,
+            'settingsStatus': 'error',
+            'skillOverrides': {},
+            'settingsError': settings_error,
+            'settingsMessage': settings_message,
+        }
+    status, data, parse_err = parse_settings(settings_text)
+    if status == 'corrupt':
+        return {
+            'ok': True,
+            'projectRoot': project_root,
+            'userSkills': user_skills,
+            'projectSkills': project_skills,
+            'settingsStatus': 'corrupt',
+            'skillOverrides': {},
+            'settingsError': parse_err,
+            'settingsMessage': f'settings.local.json is invalid ({parse_err}).',
+        }
+    overrides = dict(data.get('skillOverrides', {})) if 'skillOverrides' in data else {}
     return {
         'ok': True,
         'projectRoot': project_root,
         'userSkills': user_skills,
         'projectSkills': project_skills,
-        'settingsText': settings_text,
-        'settingsError': settings_error,
-        'settingsMessage': settings_message,
+        'settingsStatus': status,
+        'skillOverrides': overrides,
+        'settingsError': None,
+        'settingsMessage': None,
     }
 
 
@@ -174,11 +327,14 @@ def write_action(req):
         next_data['skillOverrides'] = next_overrides
 
     if status == 'missing' and not next_data:
-        return {'ok': True, 'changed': False, 'settingsText': None}
+        return {'ok': True, 'changed': False, 'skillOverrides': {}}
     if not modified:
-        return {'ok': True, 'changed': False, 'settingsText': raw_text}
+        return {'ok': True, 'changed': False, 'skillOverrides': next_overrides}
 
-    next_text = json.dumps(next_data, indent=2, ensure_ascii=False) + '\n'
+    try:
+        next_text = json.dumps(next_data, indent=2, ensure_ascii=False, allow_nan=False) + '\n'
+    except ValueError as exc:
+        return {'ok': False, 'error': 'corrupt', 'message': f'Invalid JSON value: {exc}'}
     if len(next_text.encode('utf-8')) > MAX_SETTINGS_BYTES:
         return {'ok': False, 'error': 'too-large', 'message': 'settings.local.json would exceed 1 MiB limit.'}
 
@@ -190,8 +346,9 @@ def write_action(req):
             existing_mode = None
 
     os.makedirs(claude_dir, exist_ok=True)
-    # Re-check symlink right after ensuring directory exists.
-    if os.path.islink(claude_dir) or os.path.islink(settings_file):
+    # Re-check symlink and containment right after ensuring directory exists.
+    project_real = os.path.realpath(project_root)
+    if _has_symlink_component(project_root, '.claude', 'settings.local.json') or not _is_within_real(claude_dir, project_real):
         return {'ok': False, 'error': 'symlink', 'message': 'settings.local.json is a symlink; refusing to modify it.'}
 
     tmp_path = None
@@ -222,7 +379,7 @@ def write_action(req):
             except OSError:
                 pass
 
-    return {'ok': True, 'changed': True, 'settingsText': next_text}
+    return {'ok': True, 'changed': True, 'skillOverrides': next_overrides}
 
 
 def operate(req):
@@ -239,7 +396,7 @@ if __name__ == '__main__':
     try:
         payload = json.loads(sys.argv[1])
         result = operate(payload)
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         if not result.get('ok'):
             sys.exit(1)
     except Exception as error:

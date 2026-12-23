@@ -8,6 +8,18 @@ export const UI_SKILL_STATES = ["on", "user-invocable-only", "off"];
 const isPlainObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
 const isValidName = v => typeof v === "string" && v.trim().length > 0 && !/[\r\n\0]/.test(v);
 
+export const emptyDict = () => Object.create(null);
+export function setOwn(obj, key, value) {
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+  return obj;
+}
+export function toSafeDict(src) {
+  const out = emptyDict();
+  if (!isPlainObj(src)) return out;
+  for (const [k, v] of Object.entries(src)) setOwn(out, k, v);
+  return out;
+}
+
 // Extract top-level `name:` from YAML frontmatter (`--- ... ---`), falling back to dir name.
 export function parseFrontmatterName(text, fallbackDir = "") {
   const fallback = typeof fallbackDir === "string" ? fallbackDir.trim() : "";
@@ -50,30 +62,31 @@ export function normalizeSkillAction(state) {
 // non-object `skillOverrides` returns `status: "corrupt"` so callers never overwrite it.
 export function parseSkillOverrides(text) {
   if (text === null || text === undefined) {
-    return { status: "missing", data: {}, overrides: {} };
+    return { status: "missing", data: emptyDict(), overrides: emptyDict() };
   }
   if (typeof text !== "string" || !text.trim()) {
-    return { status: "corrupt", data: null, overrides: {}, error: "invalid-json" };
+    return { status: "corrupt", data: null, overrides: emptyDict(), error: "invalid-json" };
   }
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { status: "corrupt", data: null, overrides: {}, error: "invalid-json" };
+    return { status: "corrupt", data: null, overrides: emptyDict(), error: "invalid-json" };
   }
   if (!isPlainObj(parsed)) {
-    return { status: "corrupt", data: null, overrides: {}, error: "invalid-root" };
+    return { status: "corrupt", data: null, overrides: emptyDict(), error: "invalid-root" };
   }
-  const overrides = {};
-  if (Object.hasOwn(parsed, "skillOverrides") && parsed.skillOverrides !== undefined) {
-    if (!isPlainObj(parsed.skillOverrides)) {
-      return { status: "corrupt", data: null, overrides: {}, error: "invalid-skill-overrides" };
+  const data = toSafeDict(parsed);
+  const overrides = emptyDict();
+  if (Object.hasOwn(data, "skillOverrides") && data.skillOverrides !== undefined) {
+    if (!isPlainObj(data.skillOverrides)) {
+      return { status: "corrupt", data: null, overrides: emptyDict(), error: "invalid-skill-overrides" };
     }
-    for (const [k, v] of Object.entries(parsed.skillOverrides)) {
-      overrides[k] = v;
+    for (const [k, v] of Object.entries(data.skillOverrides)) {
+      setOwn(overrides, k, v);
     }
   }
-  return { status: "ok", data: parsed, overrides };
+  return { status: "ok", data, overrides };
 }
 
 // Return the current override state for a skill. Missing key means "on".
@@ -111,22 +124,28 @@ export function mergeSkillLists(userSkills = [], projectSkills = []) {
   });
 }
 
-// Build a minimal `{ [skillName]: "on" | "user-invocable-only" | "off" }` object of real changes.
+// Build a minimal null-prototype `{ [skillName]: "on" | "user-invocable-only" | "off" }` of changes.
+// When `savedOverrides` is null/undefined (unknown snapshot), keep all valid draft actions including "on".
 export function computeSkillChanges(savedOverrides, draftMap) {
-  const out = {};
+  const out = emptyDict();
   if (!draftMap) return out;
-  const saved = isPlainObj(savedOverrides) ? savedOverrides : {};
+  const hasSnapshot = isPlainObj(savedOverrides);
+  const saved = hasSnapshot ? toSafeDict(savedOverrides) : null;
   const entries = draftMap instanceof Map ? draftMap.entries() : Object.entries(draftMap);
   for (const [name, next] of entries) {
     if (!isValidName(name)) continue;
     const action = normalizeSkillAction(next);
     if (!action) continue;
+    if (!hasSnapshot) {
+      setOwn(out, name, action);
+      continue;
+    }
     const hasSaved = Object.hasOwn(saved, name);
     const savedVal = hasSaved ? saved[name] : undefined;
     if (action === "on") {
-      if (hasSaved) out[name] = "on";
+      if (hasSaved) setOwn(out, name, "on");
     } else if (savedVal !== action) {
-      out[name] = action;
+      setOwn(out, name, action);
     }
   }
   return out;
@@ -141,8 +160,8 @@ export function applySkillOverrides(rawText, changes) {
   if (parsed.status === "corrupt") {
     return { status: "corrupt", changed: false, text: rawText, data: null, error: parsed.error };
   }
-  const nextData = { ...parsed.data };
-  const nextOverrides = { ...parsed.overrides };
+  const nextData = toSafeDict(parsed.data);
+  const nextOverrides = toSafeDict(parsed.overrides);
   let modified = false;
 
   const entries = changes instanceof Map ? changes.entries() : Object.entries(changes ?? {});
@@ -155,8 +174,8 @@ export function applySkillOverrides(rawText, changes) {
         delete nextOverrides[name];
         modified = true;
       }
-    } else if (nextOverrides[name] !== action) {
-      nextOverrides[name] = action;
+    } else if (!Object.hasOwn(nextOverrides, name) || nextOverrides[name] !== action) {
+      setOwn(nextOverrides, name, action);
       modified = true;
     }
   }
@@ -168,7 +187,7 @@ export function applySkillOverrides(rawText, changes) {
       modified = true;
     }
   } else {
-    nextData.skillOverrides = nextOverrides;
+    setOwn(nextData, "skillOverrides", nextOverrides);
   }
 
   if (parsed.status === "missing" && Object.keys(nextData).length === 0) {

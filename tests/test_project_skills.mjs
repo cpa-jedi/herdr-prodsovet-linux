@@ -17,6 +17,7 @@ async function test(name, fn) {
 }
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'herdr-project-skills-'));
+const plainEntries = obj => Object.entries(obj ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 function runPy(payload) {
   const r = spawnSync('python3', [scriptPath, JSON.stringify(payload)], { encoding: 'utf8' });
@@ -51,8 +52,13 @@ try {
   });
 
   await test('parseSkillOverrides handles missing, valid and corrupt inputs', () => {
-    assert.deepEqual(S.parseSkillOverrides(null), { status: 'missing', data: {}, overrides: {} });
-    assert.deepEqual(S.parseSkillOverrides('{}'), { status: 'ok', data: {}, overrides: {} });
+    const missing = S.parseSkillOverrides(null);
+    assert.equal(missing.status, 'missing');
+    assert.deepEqual(plainEntries(missing.data), []);
+    assert.deepEqual(plainEntries(missing.overrides), []);
+    const empty = S.parseSkillOverrides('{}');
+    assert.equal(empty.status, 'ok');
+    assert.deepEqual(plainEntries(empty.overrides), []);
     const ok = S.parseSkillOverrides(JSON.stringify({
       permissions: { allow: ['Bash(ls)'] },
       skillOverrides: { a: 'off', b: 'user-invocable-only', c: 'name-only', d: 'on' },
@@ -71,8 +77,8 @@ try {
   await test('mergeSkillLists deduplicates project over user and sorts by name', () => {
     const merged = S.mergeSkillLists(
       [
-        { dir: 'zeta', scope: 'user', frontmatter: '---\nname: Zeta\n---\n' },
-        { dir: 'shared', scope: 'user', frontmatter: '---\nname: shared\n---\n' },
+        { dir: 'zeta', scope: 'user', name: 'Zeta' },
+        { dir: 'shared', scope: 'user', name: 'shared' },
       ],
       [
         { dir: 'shared-local', scope: 'project', frontmatter: '---\nname: shared\n---\n' },
@@ -96,7 +102,7 @@ try {
       { 'plugin-skill': 'off', kept: 'name-only', target: 'off' },
       new Map([['target', 'on'], ['added', 'user-invocable-only'], ['untouched-on', 'on']]),
     );
-    assert.deepEqual(changes, { target: 'on', added: 'user-invocable-only' });
+    assert.deepEqual(plainEntries(changes), plainEntries({ target: 'on', added: 'user-invocable-only' }));
     const next = S.applySkillOverrides(orig, changes);
     assert.equal(next.status, 'ok');
     assert.equal(next.changed, true);
@@ -114,6 +120,10 @@ try {
     assert.equal(cleared.changed, true);
     assert.deepEqual(JSON.parse(cleared.text), { custom: 42 });
 
+    // Unknown snapshot keeps explicit "on" so pending removals are not dropped.
+    const unknownSnap = S.computeSkillChanges(null, new Map([['hallmark', 'on'], ['other', 'off']]));
+    assert.deepEqual(plainEntries(unknownSnap), plainEntries({ hallmark: 'on', other: 'off' }));
+
     // Missing file + empty changes does not create output.
     const noop = S.applySkillOverrides(null, { a: 'on' });
     assert.equal(noop.changed, false);
@@ -126,8 +136,32 @@ try {
     assert.equal(corrupt.text, '{broken');
   });
 
+  await test('fix 6: skills-model handles __proto__ safely without dropping overrides or foreign keys', () => {
+    const raw = '{"keep":1,"skillOverrides":{"__proto__":"off","other":"name-only"}}';
+    const parsed = S.parseSkillOverrides(raw);
+    assert.equal(parsed.status, 'ok');
+    assert.equal(Object.hasOwn(parsed.overrides, '__proto__'), true);
+    assert.equal(S.effectiveSkillState(parsed.overrides, '__proto__'), 'off');
+
+    const toSlash = S.computeSkillChanges(parsed.overrides, new Map([['__proto__', 'user-invocable-only']]));
+    assert.equal(Object.hasOwn(toSlash, '__proto__'), true);
+    assert.equal(toSlash['__proto__'], 'user-invocable-only');
+    const updated = S.applySkillOverrides(raw, toSlash);
+    assert.equal(updated.changed, true);
+    assert.equal(JSON.parse(updated.text).skillOverrides['__proto__'], 'user-invocable-only');
+    assert.equal(JSON.parse(updated.text).skillOverrides.other, 'name-only');
+    assert.equal(JSON.parse(updated.text).keep, 1);
+
+    const toOn = S.computeSkillChanges(JSON.parse(updated.text).skillOverrides, new Map([['__proto__', 'on']]));
+    assert.equal(toOn['__proto__'], 'on');
+    const removed = S.applySkillOverrides(updated.text, toOn);
+    assert.equal(Object.hasOwn(JSON.parse(removed.text).skillOverrides, '__proto__'), false);
+    assert.equal(JSON.parse(removed.text).skillOverrides.other, 'name-only');
+    assert.equal(JSON.parse(removed.text).keep, 1);
+  });
+
   // ── project-skills.py filesystem tests ──
-  await test('project-skills.py scans user/project skills, skips hidden and nested synced dirs, writes atomically and preserves keys', () => {
+  await test('project-skills.py scans user/project skills, skips hidden and nested synced dirs, returns minimal data, writes atomically and preserves keys', () => {
     const fakeHome = path.join(temp, 'home-py');
     const proj = path.join(temp, 'proj-py');
     fs.mkdirSync(proj, { recursive: true });
@@ -140,37 +174,49 @@ try {
     const loaded = runPy({ action: 'load', home: fakeHome, projectRoot: proj });
     assert.equal(loaded.code, 0, loaded.stderr);
     assert.equal(loaded.json.ok, true);
-    assert.equal(loaded.json.settingsText, null);
-    assert.deepEqual(loaded.json.userSkills.map(s => s.dir), ['user-a']);
-    assert.deepEqual(loaded.json.projectSkills.map(s => s.dir), ['plain-dir', 'proj-b']);
+    assert.equal(loaded.json.settingsStatus, 'missing');
+    assert.deepEqual(loaded.json.skillOverrides, {});
+    assert.equal('settingsText' in loaded.json, false);
+    assert.deepEqual(loaded.json.userSkills, [{ name: 'alpha', dir: 'user-a', scope: 'user' }]);
+    assert.deepEqual(loaded.json.projectSkills, [
+      { name: 'plain-dir', dir: 'plain-dir', scope: 'project' },
+      { name: 'beta', dir: 'proj-b', scope: 'project' },
+    ]);
 
     // Missing file + "on" creates neither .claude/ nor settings.local.json
     const settingsPath = path.join(proj, '.claude/settings.local.json');
     const noopWrite = runPy({ action: 'write', projectRoot: proj, changes: { alpha: 'on' } });
     assert.equal(noopWrite.code, 0, noopWrite.stderr);
     assert.equal(noopWrite.json.changed, false);
+    assert.equal('settingsText' in noopWrite.json, false);
     assert.equal(fs.existsSync(settingsPath), false);
 
     // Writing overrides creates .claude/settings.local.json atomically (no leftover .tmp)
     const w1 = runPy({ action: 'write', projectRoot: proj, changes: { alpha: 'off', beta: 'user-invocable-only' } });
     assert.equal(w1.code, 0, w1.stderr);
     assert.equal(w1.json.changed, true);
+    assert.equal('settingsText' in w1.json, false);
+    assert.deepEqual(w1.json.skillOverrides, { alpha: 'off', beta: 'user-invocable-only' });
     assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, 'utf8')), {
       skillOverrides: { alpha: 'off', beta: 'user-invocable-only' },
     });
     assert.deepEqual(fs.readdirSync(path.join(proj, '.claude')).filter(f => f.endsWith('.tmp')), []);
 
-    // Preserve foreign keys + Unicode + untouched overrides + POSIX permissions
+    // Preserve foreign keys + Unicode + untouched overrides + POSIX permissions (and never leak foreign keys in stdout)
     fs.writeFileSync(settingsPath, JSON.stringify({
-      custom: { note: 'Привет' },
+      custom: { note: 'Привет', secretMarker: 'DO_NOT_RETURN' },
       permissions: { allow: ['Read'] },
       skillOverrides: { alpha: 'off', beta: 'user-invocable-only', pluginX: 'name-only' },
     }, null, 2) + '\n', 'utf8');
     if (process.platform !== 'win32') fs.chmodSync(settingsPath, 0o600);
+    const loaded2 = runPy({ action: 'load', home: fakeHome, projectRoot: proj });
+    assert.equal(loaded2.stdout.includes('DO_NOT_RETURN'), false);
+    assert.equal(loaded2.json.settingsStatus, 'ok');
     const w2 = runPy({ action: 'write', projectRoot: proj, changes: { alpha: 'on', 'plain-dir': 'off' } });
     assert.equal(w2.code, 0, w2.stderr);
+    assert.equal(w2.stdout.includes('DO_NOT_RETURN'), false);
     assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, 'utf8')), {
-      custom: { note: 'Привет' },
+      custom: { note: 'Привет', secretMarker: 'DO_NOT_RETURN' },
       permissions: { allow: ['Read'] },
       skillOverrides: { beta: 'user-invocable-only', pluginX: 'name-only', 'plain-dir': 'off' },
     });
@@ -181,26 +227,85 @@ try {
     // Removing all overrides deletes `skillOverrides` key completely
     const w3 = runPy({ action: 'write', projectRoot: proj, changes: { beta: 'on', pluginX: 'on', 'plain-dir': 'on' } });
     assert.equal(w3.code, 0, w3.stderr);
+    assert.deepEqual(w3.json.skillOverrides, {});
     assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, 'utf8')), {
-      custom: { note: 'Привет' },
+      custom: { note: 'Привет', secretMarker: 'DO_NOT_RETURN' },
       permissions: { allow: ['Read'] },
     });
   });
 
-  await test('project-skills.py refuses corrupt JSON and symlinks without modifying target', () => {
+  await test('fix 3: project-skills.py extracts name from frontmatter longer than 4096 bytes', () => {
+    const proj = path.join(temp, 'proj-long-fm');
+    fs.mkdirSync(proj, { recursive: true });
+    const longDesc = 'd'.repeat(5000);
+    writeSkill(path.join(proj, '.claude/skills'), 'directory-name', `---\nname: long-fm-skill\ndescription: ${longDesc}\n---\n# body\n`);
+    const loaded = runPy({ action: 'load', home: path.join(temp, 'empty-home'), projectRoot: proj });
+    assert.equal(loaded.code, 0, loaded.stderr);
+    assert.deepEqual(loaded.json.projectSkills, [{ name: 'long-fm-skill', dir: 'directory-name', scope: 'project' }]);
+    assert.equal('frontmatter' in loaded.json.projectSkills[0], false);
+  });
+
+  await test('fix 4 & 5: project-skills.py refuses symlinks (skill file, skill dir, .claude) and strict NaN/Infinity JSON without touching bytes', () => {
     const proj = path.join(temp, 'proj-corrupt');
     const claudeDir = path.join(proj, '.claude');
     fs.mkdirSync(claudeDir, { recursive: true });
     const settingsPath = path.join(claudeDir, 'settings.local.json');
-    for (const raw of ['{not valid json', '["array"]', '{"skillOverrides":"bad"}']) {
+    for (const raw of [
+      '{not valid json',
+      '["array"]',
+      '{"skillOverrides":"bad"}',
+      '{"keep": NaN}',
+      '{"keep": Infinity}',
+      '{"keep": -Infinity}',
+    ]) {
       fs.writeFileSync(settingsPath, raw, 'utf8');
+      const loaded = runPy({ action: 'load', home: path.join(temp, 'empty-home'), projectRoot: proj });
+      assert.equal(loaded.code, 0);
+      assert.equal(loaded.json.settingsStatus, 'corrupt', `expected corrupt on load for: ${raw}`);
       const res = runPy({ action: 'write', projectRoot: proj, changes: { a: 'off' } });
       assert.equal(res.code, 1);
-      assert.equal(res.json.error, 'corrupt');
+      assert.equal(res.json.error, 'corrupt', `expected corrupt on write for: ${raw}`);
       assert.equal(fs.readFileSync(settingsPath, 'utf8'), raw);
     }
 
     if (process.platform !== 'win32') {
+      const outsideRoot = path.join(temp, 'outside-root');
+      const outsideSkillDir = path.join(outsideRoot, 'ext-skill');
+      fs.mkdirSync(outsideSkillDir, { recursive: true });
+      const secretFile = path.join(outsideRoot, 'secret-skill.md');
+      fs.writeFileSync(secretFile, '---\nname: synthetic-secret\n---\n', 'utf8');
+      fs.writeFileSync(path.join(outsideSkillDir, 'SKILL.md'), '---\nname: outside-dir-skill\n---\n', 'utf8');
+
+      const symSkillsProj = path.join(temp, 'proj-sym-skills');
+      const symSkillsDir = path.join(symSkillsProj, '.claude/skills');
+      fs.mkdirSync(path.join(symSkillsDir, 'linked-file'), { recursive: true });
+      fs.symlinkSync(secretFile, path.join(symSkillsDir, 'linked-file/SKILL.md'));
+      fs.symlinkSync(outsideSkillDir, path.join(symSkillsDir, 'linked-dir'));
+      const loadedSkills = runPy({ action: 'load', home: path.join(temp, 'empty-home'), projectRoot: symSkillsProj });
+      assert.equal(loadedSkills.code, 0, loadedSkills.stderr);
+      assert.deepEqual(loadedSkills.json.projectSkills, []);
+      assert.equal(loadedSkills.stdout.includes('synthetic-secret'), false);
+      assert.equal(loadedSkills.stdout.includes('outside-dir-skill'), false);
+
+      // .claude itself symlinked outside project
+      const outsideClaude = path.join(outsideRoot, 'dot-claude');
+      writeSkill(path.join(outsideClaude, 'skills'), 'escape', '---\nname: escaped-claude\n---\n');
+      const outsideSettings = path.join(outsideClaude, 'settings.local.json');
+      fs.writeFileSync(outsideSettings, '{"keep":true,"skillOverrides":{"escaped-claude":"off"}}\n', 'utf8');
+      const symClaudeProj = path.join(temp, 'proj-sym-claude');
+      fs.mkdirSync(symClaudeProj, { recursive: true });
+      fs.symlinkSync(outsideClaude, path.join(symClaudeProj, '.claude'));
+      const loadedClaude = runPy({ action: 'load', home: path.join(temp, 'empty-home'), projectRoot: symClaudeProj });
+      assert.equal(loadedClaude.code, 0);
+      assert.deepEqual(loadedClaude.json.projectSkills, []);
+      assert.equal(loadedClaude.json.settingsError, 'symlink');
+      assert.equal(loadedClaude.stdout.includes('escaped-claude'), false);
+      const writeClaude = runPy({ action: 'write', projectRoot: symClaudeProj, changes: { a: 'off' } });
+      assert.equal(writeClaude.code, 1);
+      assert.equal(writeClaude.json.error, 'symlink');
+      assert.equal(fs.readFileSync(outsideSettings, 'utf8'), '{"keep":true,"skillOverrides":{"escaped-claude":"off"}}\n');
+
+      // settings.local.json symlinked outside project
       const symProj = path.join(temp, 'proj-sym');
       const symClaude = path.join(symProj, '.claude');
       const outside = path.join(temp, 'outside-target.json');
@@ -222,7 +327,6 @@ try {
   const fakeApp = path.join(temp, 'ui-app');
   const realHome = (fs.mkdirSync(fakeHome, { recursive: true }), fs.realpathSync(fakeHome));
   fs.mkdirSync(path.join(fakeApp, 'data/prodsovet'), { recursive: true });
-  // Ensure `appHome()/mods/prodsovet/project-skills.py` resolves to the repo script.
   fs.mkdirSync(path.join(fakeApp, 'mods/prodsovet'), { recursive: true });
   fs.copyFileSync(scriptPath, path.join(fakeApp, 'mods/prodsovet/project-skills.py'));
 
@@ -236,6 +340,7 @@ try {
   let pr = { role: 'open-project' };
   let rendering = false;
   let ioDuringRender = 0;
+  let execHook = null;
 
   function element(type = 'div') {
     const node = { type, _children: [], events: {}, attrs: {} };
@@ -295,6 +400,10 @@ try {
     keys: () => [],
     exec: async (cmd, args, opts) => {
       if (rendering) { ioDuringRender++; throw Error('exec during render'); }
+      if (execHook) {
+        const hooked = await execHook(cmd, args, opts);
+        if (hooked !== undefined) return hooked;
+      }
       if (cmd === 'pwd' && opts?.on === 'remote') return { code: 0, stdout: '/home/remote\n', stderr: '' };
       if (['py', 'python', 'python3'].includes(cmd)) {
         const r = spawnSync(cmd, args, { encoding: 'utf8' });
@@ -369,6 +478,7 @@ try {
     },
   };
   const flush = async () => { while (pending.length) await Promise.all(pending.splice(0)); };
+  const waitTicks = async (count = 10) => { for (let i = 0; i < count; i++) await Promise.resolve(); };
   const nodes = node => (typeof node === 'object' && node ? [node, ...node._children.flatMap(nodes)] : []);
   const byId = (tree, id) => nodes(tree).find(el => el.attrs?.id === id);
   const text = node => (typeof node === 'string' || typeof node === 'number' ? String(node) : node?._children?.map(text).join(' ') ?? '');
@@ -450,6 +560,189 @@ try {
     });
     assert.equal(ioDuringRender, 0);
     dialog.close();
+  });
+
+  await test('fix 1: repeated same-root load (checkout + subdir) completes and toggles stay disabled while resolving new path', async () => {
+    const proj = path.join(temp, 'ui-race-load');
+    const sub = path.join(proj, 'sub');
+    const other = path.join(temp, 'ui-race-other');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(other, { recursive: true });
+    git(proj, 'init', '-q');
+    git(proj, '-c', 'user.name=T', '-c', 'user.email=t@e', 'commit', '--allow-empty', '-qm', 'init');
+
+    const dialog = new OpenProject();
+    dialog.init({}, cx);
+    await flush();
+
+    // Delay the Python load response so a second request for the same git root arrives during loading.
+    const releaseLoads = [];
+    execHook = async (cmd, args) => {
+      if (['py', 'python', 'python3'].includes(cmd) && args[1]?.includes('"action":"load"')) {
+        const r = spawnSync(cmd, args, { encoding: 'utf8' });
+        await new Promise(resolve => { releaseLoads.push(resolve); });
+        return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+      }
+      return undefined;
+    };
+    dialog.input.set_value(proj);
+    dialog.input.events.change({}, cx);
+    await waitTicks(20);
+    assert.equal(dialog.skillStatus, 'loading');
+    // Request subfolder of the same checkout (bumps pathRequest while skill load is in flight).
+    dialog.input.set_value(sub);
+    dialog.input.events.change({}, cx);
+    await waitTicks(20);
+    assert.equal(dialog.skillStatus, 'loading');
+    assert.equal(releaseLoads.length, 1);
+    execHook = null;
+    while (releaseLoads.length) releaseLoads.shift()();
+    await flush();
+    assert.equal(dialog.skillStatus, 'ready');
+    assert.ok(dialog.skillItems.length > 0);
+    assert.equal(dialog.skillResolving, false);
+
+    // While resolving a new path, stale toggles from `proj` are locked.
+    let releasePwd;
+    execHook = async (cmd, _args, opts) => {
+      if (cmd === 'pwd' && opts?.cwd === other) {
+        await new Promise(resolve => { releasePwd = resolve; });
+        return { code: 0, stdout: fs.realpathSync(other) + '\n', stderr: '' };
+      }
+      return undefined;
+    };
+    dialog.input.set_value(other);
+    dialog.input.events.change({}, cx);
+    const resolvingUi = dialog.render();
+    assert.equal(dialog.skillResolving, true);
+    assert.equal(byId(resolvingUi, 'open-project-skill-herdr-team-off').events.on_click, undefined);
+    dialog.setSkillDraft('herdr-team', 'off', cx);
+    assert.equal(dialog.skillDrafts.size, 0);
+    await waitTicks(10);
+    assert.ok(releasePwd, 'expected delayed pwd');
+    execHook = null;
+    releasePwd();
+    await flush();
+    assert.equal(dialog.skillResolving, false);
+    assert.equal(dialog.skillStatus, 'ready');
+    dialog.close();
+  });
+
+  await test('fix 2: A(off->On) -> HOME -> A -> Open before load deletes override, and dual role+skill failure preserves drafts', async () => {
+    const projA = path.join(temp, 'ui-draft-a');
+    const settingsA = path.join(projA, '.claude/settings.local.json');
+    fs.mkdirSync(path.dirname(settingsA), { recursive: true });
+    fs.writeFileSync(settingsA, JSON.stringify({ keep: 'yes', skillOverrides: { hallmark: 'off' } }, null, 2) + '\n', 'utf8');
+
+    const dialog = new OpenProject();
+    dialog.init({}, cx);
+    await flush();
+    dialog.input.set_value(projA);
+    dialog.input.events.change({}, cx);
+    await flush();
+    assert.equal(dialog.displayedSkillState('hallmark'), 'off');
+
+    // Toggle hallmark off -> On, switch to HOME, then back to A with load held open.
+    byId(dialog.render(), 'open-project-skill-hallmark-on').events.on_click({}, cx);
+    dialog.input.set_value(realHome);
+    dialog.input.events.change({}, cx);
+    await flush();
+
+    let releaseLoadA;
+    execHook = async (cmd, args) => {
+      if (['py', 'python', 'python3'].includes(cmd) && args[1]?.includes('"action":"load"')) {
+        const r = spawnSync(cmd, args, { encoding: 'utf8' });
+        await new Promise(resolve => { releaseLoadA = resolve; });
+        return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+      }
+      return undefined;
+    };
+    dialog.input.set_value(projA);
+    dialog.input.events.change({}, cx);
+    await waitTicks(20);
+    assert.equal(dialog.skillStatus, 'loading');
+    // Planned change before reload completes still carries hallmark -> on.
+    assert.equal(dialog.getSkillChanges(fs.realpathSync(projA)).hallmark, 'on');
+
+    calls.length = 0;
+    dialog.submit(cx);
+    await waitTicks(30);
+    assert.equal(JSON.parse(fs.readFileSync(settingsA, 'utf8')).keep, 'yes');
+    assert.equal('skillOverrides' in JSON.parse(fs.readFileSync(settingsA, 'utf8')), false);
+    assert.ok(calls.some(c => c.name === 'space.new'));
+    execHook = null;
+    if (releaseLoadA) releaseLoadA();
+    await flush();
+    dialog.close();
+
+    // Dual drafts (role + skill) when skill write fails (corrupt JSON introduced before submit).
+    const projDual = path.join(temp, 'ui-dual-err');
+    const settingsDual = path.join(projDual, '.claude/settings.local.json');
+    fs.mkdirSync(projDual, { recursive: true });
+    const dDual = new OpenProject();
+    dDual.init({}, cx);
+    await flush();
+    dDual.input.set_value(projDual);
+    dDual.input.events.change({}, cx);
+    await flush();
+    byId(dDual.render(), 'open-project-role-claude-helper').events.on_click({}, cx);
+    byId(dDual.render(), 'open-project-skill-herdr-team-off').events.on_click({}, cx);
+    fs.mkdirSync(path.dirname(settingsDual), { recursive: true });
+    fs.writeFileSync(settingsDual, '{"keep": NaN}', 'utf8');
+    calls.length = 0;
+    dDual.submit(cx);
+    await flush();
+    assert.ok(dDual.error);
+    assert.equal(dDual.skillStatus, 'corrupt');
+    assert.deepEqual(JSON.parse(JSON.stringify(dDual.roleDraft.get('claude').roles)), ['helper']);
+    assert.equal(dDual.skillDrafts.get(fs.realpathSync(projDual)).get('herdr-team'), 'off');
+    assert.equal(fs.readFileSync(settingsDual, 'utf8'), '{"keep": NaN}');
+    assert.equal(calls.some(c => c.name === 'space.new' || 'close' in c), false);
+    dDual.close();
+  });
+
+  await test('fix 6: OPEN PROJECT loads, toggles (/name and On), and saves __proto__ skill safely', async () => {
+    const proj = path.join(temp, 'ui-proto');
+    const settingsPath = path.join(proj, '.claude/settings.local.json');
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    writeSkill(path.join(proj, '.claude/skills'), '__proto__', '# no frontmatter\n');
+    fs.writeFileSync(settingsPath, '{"keep":true,"skillOverrides":{"__proto__":"off","other":"off"}}\n', 'utf8');
+
+    const dialog = new OpenProject();
+    dialog.init({}, cx);
+    await flush();
+    dialog.input.set_value(proj);
+    dialog.input.events.change({}, cx);
+    await flush();
+    assert.equal(dialog.displayedSkillState('__proto__'), 'off');
+
+    byId(dialog.render(), 'open-project-skill-proto-user-invocable-only').events.on_click({}, cx);
+    assert.equal(dialog.displayedSkillState('__proto__'), 'user-invocable-only');
+    calls.length = 0;
+    dialog.submit(cx);
+    await flush();
+    assert.ok(!dialog.error, dialog.error);
+    assert.equal(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).skillOverrides['__proto__'], 'user-invocable-only');
+    assert.equal(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).skillOverrides.other, 'off');
+    assert.equal(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).keep, true);
+    dialog.close();
+
+    // Reload and switch __proto__ back to On (deletes key, preserves other and keep).
+    const d2 = new OpenProject();
+    d2.init({}, cx);
+    await flush();
+    d2.input.set_value(proj);
+    d2.input.events.change({}, cx);
+    await flush();
+    assert.equal(d2.displayedSkillState('__proto__'), 'user-invocable-only');
+    byId(d2.render(), 'open-project-skill-proto-on').events.on_click({}, cx);
+    d2.submit(cx);
+    await flush();
+    const after = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    assert.equal(after.keep, true);
+    assert.equal(Object.hasOwn(after.skillOverrides, '__proto__'), false);
+    assert.equal(after.skillOverrides.other, 'off');
+    d2.close();
   });
 
   await test('OPEN PROJECT shows corrupt JSON error, disables edits, never overwrites corrupt file, and hides block on remote', async () => {
