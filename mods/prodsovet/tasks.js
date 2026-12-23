@@ -427,6 +427,9 @@ export class Tasks {
     this.newInput = InputState.new({ placeholder: L("New task…", "Новая задача…") });
     this.newInput.on("submit", (_e, cx) => this.addTask(cx));
     this.releaseInput = InputState.new({ placeholder: L("Release tag (empty clears)", "Тег выпуска (пусто — убрать)") });
+    this.addingList = false;
+    this.listInput = InputState.new({ placeholder: L("New list name", "Имя нового списка") });
+    this.listInput.on("submit", (_e, cx) => this.createList(cx));
 
     this.refresh(cx);
     // Herdr does not re-render the block on project or focus switches, so poll
@@ -610,6 +613,8 @@ export class Tasks {
     this.editingGen = 0;
     this.newInput.set_value("");
     this.releaseInput.set_value("");
+    this.addingList = false;
+    this.listInput.set_value("");
     this.state = place.cwd ? "loading" : "no-folder";
   }
 
@@ -727,6 +732,60 @@ export class Tasks {
         acx?.notify?.();
         this.drainPending(context, acx);
       }
+    });
+  }
+
+  // Returns a note when the new file could not be hidden from Git, otherwise null.
+  async excludeFromGit(root, name) {
+    try {
+      const r = await exec("git", ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], { cwd: root, timeout: 15000 });
+      if (r.code !== 0 && NOT_GIT_RE.test(r.stderr ?? "")) return null;
+      if (r.code !== 0 || !r.stdout.trim()) throw new Error(r.stderr);
+      const file = native(r.stdout.trim());
+      const text = await readTextFile(file);
+      if (splitLines(text).some((line) => line.content === name)) return null;
+      const eol = detectEol(text);
+      const head = text && !text.endsWith("\n") ? text + eol : text ?? "";
+      await writeTextFile(file, head + name + eol, text);
+      return null;
+    } catch {
+      return L(`Created, but could not add ${name} to info/exclude.`, `Файл создан, но не удалось добавить ${name} в info/exclude.`);
+    }
+  }
+
+  createList(cx) {
+    const context = this.context, root = this.root;
+    if (!this.addingList || !root || this.on || this.busy || this.loading || !context?.space || !this.current(context)) return;
+    const name = this.listInput.value().trim();
+    if (!isCustomListName(name)) {
+      this.note = L("Name: a-z, 0-9 or hyphen, up to 32, not main/local.", "Имя: a-z, 0-9 или дефис, до 32 знаков, не main/local.");
+      cx?.notify?.();
+      return;
+    }
+    const fileName = fileNameForList(name);
+    this.busy = true;
+    this.note = null;
+    cx?.notify?.();
+    cx.spawn(async (acx) => {
+      let created = false, warning = null;
+      try {
+        await writeTextFile(join(root, fileName), createTemplate(basename(root)), null);
+        created = true;
+        warning = await this.excludeFromGit(root, fileName);
+      } catch {
+        if (this.current(context)) this.note = L(`${fileName} was not created: it may already exist.`, `Файл ${fileName} не создан: возможно, он уже есть.`);
+      }
+      if (this.context !== context) return;
+      this.busy = false;
+      if (created && this.current(context)) {
+        this.addingList = false;
+        this.listInput.set_value("");
+        this.lists = [...this.lists, name];
+        this.selectList(name, acx);
+        this.note = warning;
+      }
+      acx?.notify?.();
+      if (!this.busy) this.drainPending(context, acx);
     });
   }
 
@@ -1099,7 +1158,7 @@ export class Tasks {
     const openNameSnap = this.openName;
     const missingSnap = this.missingList;
     const fileLabel = fileSnap ? basename(fileSnap) : FILENAME;
-    const showLists = Boolean(fileSnap) && (listsSnap.length > 1 || selectedSnap !== MAIN_LIST || openNameSnap !== MAIN_LIST);
+    const showLists = Boolean(fileSnap) && (!onSnap || listsSnap.length > 1 || selectedSnap !== MAIN_LIST || openNameSnap !== MAIN_LIST);
     const t = safeTheme(theme());
     const head = (text) => div().font_weight(appearance().weights.semibold).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(text);
     const message = this.state === "no-folder"
@@ -1140,7 +1199,21 @@ export class Tasks {
             .cursor_pointer().hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => { if (this.current(ctxSnap) && !active) this.selectList(name, cx); })
             .child(name === MAIN_LIST ? L("main", "основной") : name);
-        })))))
+        }))))
+        .when(!onSnap, (row) => row.child(div().id("tasks-list-add").flex_none().h(20).px(6).flex().items_center().rounded(radius(4))
+          .border_1().border_color(t.border).text_size(fontSize("files.badge")).text_color(t.dim)
+          .tooltip(L("New list", "Новый список")).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => {
+            if (!this.current(ctxSnap)) return;
+            this.addingList = !this.addingList;
+            this.note = null;
+            this.listInput.set_value("");
+            if (this.addingList) cx.timer?.after?.(20, () => this.listInput.focus());
+            cx.notify();
+          })
+          .child("+"))))
+      .when(this.addingList && !onSnap && Boolean(fileSnap), (el) => el.child(div().id("tasks-list-new").flex_none().p(6).border_b(1).border_color(t.border)
+        .child(this.field(t, Input.new(this.listInput).h(20).text_size(12).text_color(t.foreground)))))
       .when(ready && canEdit, (el) => el.child(div().flex_none().p(6).border_b(1).border_color(t.border)
         .child(this.field(t, Input.new(this.newInput).h(20).text_size(12).text_color(t.foreground)))))
       .child(v_flex().id("tasks-list").flex_1().min_h(0).min_w(0).overflow_y_scrollbar().p(6).gap(1)

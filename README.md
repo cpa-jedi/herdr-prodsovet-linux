@@ -120,7 +120,8 @@ root (Git or a plain folder; worktrees use the main checkout) right beside the t
 capture into `## Новые`, status cycling, move to `## Сделано`, and release tags, keeping
 untouched lines byte-for-byte intact). The chosen list is remembered per project tab, with a
 switcher in the panel header when there is more than one, and `team/backlog.py list|current|use`
-lets an agent pick the list for its tab. While Changes is on screen
+lets an agent pick the list for its tab; on the local machine
+the `+` button in that header creates a new list and selects it. While Changes is on screen
 it suggests a commit subject by itself: this runs your own Codex CLI, if it is
 installed, and sends excerpts of the diff through your Codex account. Without Codex it
 runs your Claude Code once (`claude -p` with Haiku, no tools) and sends them through your
