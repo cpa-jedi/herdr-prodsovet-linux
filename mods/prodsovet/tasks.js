@@ -423,6 +423,8 @@ export class Tasks {
     this.releaseGen = 0;
     this.editingGen = 0;
     this.winActive = window()?.active ?? true;
+    this.roots = new Map(); // location key -> root of a local project already opened here
+    this.dirtyInputs = new Set();
 
     this.newInput = InputState.new({ placeholder: L("New task…", "Новая задача…") });
     this.newInput.on("submit", (_e, cx) => this.addTask(cx));
@@ -437,11 +439,11 @@ export class Tasks {
     // the location key and the per-space backlog selection.
     cx.timer.every(1000, (tcx) => {
       if (this.closed) return;
-      if (locationKey() !== this.context?.key) {
-        this.refresh(tcx);
-        return;
-      }
-      this.syncBacklogs(tcx);
+      // A throwing tick must not end the poll. "loading" with no load running is a dropped one.
+      try {
+        if (locationKey() !== this.context?.key || (this.state === "loading" && !this.loading)) this.refresh(tcx);
+        else this.syncBacklogs(tcx);
+      } catch { /* retried in a second */ }
     });
   }
 
@@ -612,12 +614,26 @@ export class Tasks {
     this.editingRelease = null;
     this.editingTarget = null;
     this.editingGen = 0;
-    this.newInput.set_value("");
-    this.releaseInput.set_value("");
     this.listMenu = false;
     this.addingList = false;
-    this.listInput.set_value("");
     this.state = place.cwd ? "loading" : "no-folder";
+    for (const input of [this.newInput, this.releaseInput, this.listInput]) this.clearInput(input);
+  }
+
+  // Herdr may refuse set_value outside an event handler: retry on the next event.
+  clearInput(input) {
+    try { input.set_value(""); this.dirtyInputs.delete(input); } catch { this.dirtyInputs.add(input); }
+  }
+
+  flushInputs() {
+    for (const input of this.dirtyInputs) this.clearInput(input);
+  }
+
+  // The Refresh button also forgets where the project root is.
+  rescan(cx) {
+    this.roots.delete(this.context?.key);
+    if (!this.loading && !this.busy) this.root = null;
+    this.refresh(cx);
   }
 
   async readBacklogs() {
@@ -781,7 +797,7 @@ export class Tasks {
       this.busy = false;
       if (created && this.current(context)) {
         this.addingList = false;
-        this.listInput.set_value("");
+        this.clearInput(this.listInput);
         this.lists = [...this.lists, name];
         this.selectList(name, acx);
         this.note = warning;
@@ -795,11 +811,14 @@ export class Tasks {
     if (this.closed) return;
     const place = location(), nextKey = locationKey(place);
     const reset = nextKey !== this.context?.key;
-    if (reset) this.resetContext(place, nextKey);
+    if (reset) {
+      this.resetContext(place, nextKey);
+      this.root = this.roots.get(nextKey) ?? null;
+    }
     const context = this.context;
     if (!place.cwd) {
       this.clearContent("no-folder", place.space);
-      if (!quiet) cx?.notify?.();
+      if (!quiet || reset) cx?.notify?.();
       return;
     }
     if (this.loading || this.busy) {
@@ -808,7 +827,7 @@ export class Tasks {
     }
     this.loading = true;
     this.refreshPending = false;
-    if (!quiet) cx?.notify?.();
+    if (!quiet || reset) cx?.notify?.();
     const readSelection = !skipBacklogs || reset || !this.root;
     cx.spawn(async (acx) => {
       try {
@@ -817,10 +836,12 @@ export class Tasks {
           if (!this.current(context)) return;
           if (root === undefined) return;
           if (root === null) {
+            this.file = null;
             this.clearContent("not-git", context.space);
             return;
           }
           this.root = root;
+          if (!place.on) this.roots.set(context.key, root);
           this.on = place.on;
           this.space = context.space;
         }
@@ -949,11 +970,13 @@ export class Tasks {
   }
 
   addTask(cx) {
+    // A field not cleared on a project switch may hold the other project's text.
+    if (this.dirtyInputs.has(this.newInput)) return this.flushInputs();
     const value = this.newInput.value().trim();
     if (!value) return;
     this.mutate(cx, (fresh) => addTaskToText(fresh, value), {
       retryOnCas: true,
-      onSuccess: () => { this.newInput.set_value(""); },
+      onSuccess: () => { this.clearInput(this.newInput); },
     });
   }
 
@@ -1041,7 +1064,7 @@ export class Tasks {
 
   field(t, el) {
     return div().w_full().min_w(0).px(8).py(5).rounded(radius(6)).border_1().border_color(t.input).bg(t.background)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(el);
+      .on_mouse_down("left", (_e, cx) => { this.flushInputs(); cx.stop_propagation(); }).child(el);
   }
 
   statusIcon(t, status) {
@@ -1184,6 +1207,7 @@ export class Tasks {
     const canEdit = !this.on;
 
     return v_flex().id("tasks").size_full().min_h(0).min_w(0).rounded(radius(10)).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(fontSize("files.body"))
+      .on_mouse_down("left", () => this.flushInputs())
       .child(h_flex().h(metric("files.toolbar")).flex_none().min_w(0).px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(head(labelFont() ? L("TASKS", "БЭКЛОГ") : L("Tasks", "Бэклог")))
         .when(ready, (el) => el.child(div().id("tasks-count").flex_none().px(5).py(1).rounded(radius(4)).border_1().border_color(t.border)
@@ -1195,12 +1219,12 @@ export class Tasks {
         .when(ready && Boolean(fileSnap), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${fileLabel}`, `Открыть ${fileLabel}`), () => {
           if (this.current(ctxSnap)) openFile(fileSnap, onSnap, ctxSnap.space);
         })))
-        .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.refresh(cx))))
+        .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.rescan(cx))))
       .when(showLists, (el) => el.child(h_flex().id("tasks-lists").flex_none().min_w(0).px(10).py(4).items_center().border_b(1).border_color(t.border)
         .child(h_flex().id("tasks-lists-button").min_w(0).h(20).px(6).gap(4).items_center().rounded(radius(4)).border_1().border_color(t.border)
           .text_size(fontSize("files.badge")).text_color(t.foreground).tooltip(fileLabel).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => {
-            if (!this.current(ctxSnap)) return;
+            if (!this.current(ctxSnap)) return this.refresh(cx);
             this.listMenu = !this.listMenu && !this.addingList;
             this.addingList = false;
             this.note = null;
@@ -1210,17 +1234,17 @@ export class Tasks {
           .child(div().flex_none().text_color(t.dim).child("▾")))))
       .when(showLists && this.listMenu, (el) => el.child(v_flex().id("tasks-lists-menu").flex_none().min_w(0).px(10).py(4).gap(1).border_b(1).border_color(t.border)
         .children(listsSnap.map((name) => this.menuItem(t, `tasks-list-item-${name}`, listLabel(name), name === openNameSnap, (_e, cx) => {
-          if (!this.current(ctxSnap)) return;
+          if (!this.current(ctxSnap)) return this.refresh(cx);
           this.listMenu = false;
           if (name !== openNameSnap) this.selectList(name, cx);
           cx.notify();
         })))
         .when(!onSnap, (menu) => menu.child(this.menuItem(t, "tasks-lists-add", L("New list…", "Новый список…"), false, (_e, cx) => {
-          if (!this.current(ctxSnap)) return;
+          if (!this.current(ctxSnap)) return this.refresh(cx);
           this.listMenu = false;
           this.addingList = true;
           this.note = null;
-          this.listInput.set_value("");
+          this.clearInput(this.listInput);
           cx.timer?.after?.(20, () => this.listInput.focus());
           cx.notify();
         })))))
