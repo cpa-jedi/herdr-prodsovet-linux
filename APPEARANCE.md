@@ -23,11 +23,32 @@ targets another already-installed bundle using the configuration beside the scri
 `--check` checks generated files without writing. The script preserves the active
 layout and each layout's geometry. Herdr hot-reloads the resulting files.
 
+## Fonts follow Herdr's Settings
+
+A font named in a layout overrides Settings, so the package layouts name none.
+**Terminal font**, its size and **Interface font** chosen in Settings > Look
+apply in PA-Advanced and PA-Light; without a choice Herdr's own apply
+(JetBrains Mono 14, Geist). The terminal font also applies to the file editor
+(its size stays `text.fileTab.editor`) and, as in stock Herdr, to the Changes
+diff. Mono labels of the mods keep `fonts.mono`, and the few labels that name
+`fonts.ui` keep it.
+
+To pin a font regardless of Settings, set it in `appearance.local.json` (below):
+
+```json
+{"PA-Advanced": {"fonts": {"terminal": "JetBrains Mono", "terminalSize": 16}}}
+```
+
+A value set there is always written, even when it equals Herdr's default. A
+value in `appearance_profiles.json` is written only when it differs from the
+default. Running the script or the installer's update removes the fonts that
+earlier releases wrote into the layouts; the chosen theme is kept.
+
 | Profile field | Controls |
 |---|---|
-| `fonts.ui` | Inherited interface font |
-| `fonts.terminal`, `fonts.terminalSize` | Terminal font and size |
-| `fonts.mono`, `fonts.editor` | Mod monospace labels and file editor font |
+| `fonts.ui` | Interface font; the default `Geist` leaves it to Settings |
+| `fonts.terminal`, `fonts.terminalSize` | Terminal font and size; the defaults `JetBrains Mono`, 14 leave them to Settings |
+| `fonts.mono`, `fonts.editor` | Mod monospace labels; file editor font (the default `JetBrains Mono` follows Settings) |
 | `text` | Text sizes for individual mod roles |
 | `weights` | Medium, semibold and bold weights |
 | `metrics` | Main row, toolbar, input and menu heights |
@@ -85,7 +106,7 @@ script again to return to the package look.
 
 For panel widths, padding and overall arrangement, edit the corresponding
 `layouts/ProdAdvice.json` or `layouts/PA-Advanced.json`. These are independent.
-The generator updates their font/theme/preview fields while retaining geometry.
+The generator updates their font/theme/preview fields (fonts only as described above) while retaining geometry.
 Stock Herdr components retain their own sizing rules; `text` and `metrics`
 control the custom mods. Some small icon sizes and padding remain in mod code.
 Choosing a different theme in Herdr overrides that layout's palette and is
@@ -152,8 +173,10 @@ rules `#c3c6c0` and a deep signal green `#1f7a0e` (about 4.9:1 on paper) instead
 the neon accent, which is unreadable on light backgrounds.
 
 Fonts: the page uses Avenir Next (UI), Bodoni 72 (display) and `ui-monospace`,
-which Chrome on macOS resolves to SF Mono. Avenir Next and Bodoni 72 ship with
-macOS; Bodoni 72 has no Cyrillic, so it is only used for the Latin brand title.
+which Chrome on macOS resolves to SF Mono. Avenir Next is absent on Linux, so
+the profile's UI font is Geist, which leaves it to Settings; on macOS set
+`fonts.ui` to `Avenir Next` for the page's face. Bodoni 72 ships with macOS and
+has no Cyrillic, so it is only used for the Latin brand title.
 SF Mono is a hidden system font on macOS and cannot be selected by family name,
 so mono labels, terminal and editor use JetBrains Mono, which is the page's own
 declared fallback after SF Mono. Users who install SF Mono from Apple

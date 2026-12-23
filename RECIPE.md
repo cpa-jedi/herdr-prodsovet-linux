@@ -30,9 +30,9 @@ is 14/12. Mod type sizes and main row heights come from appearance_profiles.json
 Each profile owns a full independent set of values; see APPEARANCE.md.
 
 PA-Advanced uses the agency-page look: canvas #000000, chrome #030403, terminal
-#050705, rules #292a29, square frames (style.radiusScale 0), Avenir Next UI,
+#050705, rules #292a29, square frames (style.radiusScale 0), Geist UI unless Settings choose another,
 Bodoni 72 brand title, JetBrains Mono labels and its own PA-Advanced-Day paper
-palette. On Windows the Mac fonts fall back to system ones.
+palette. On Windows and Linux the Mac title font falls back to a system one.
 
 PA-Light keeps the original look: separate Spaces and Workshop panels, rounded panes
 (radius 10), Files and Changes at the right. Its dark palette is canvas/chrome
@@ -170,7 +170,7 @@ rerun for this distribution. Actual evidence is recorded in VALIDATION.md.
 ## Appearance architecture
 
 appearance_profiles.json is canonical. sync_appearance.py generates one local
-appearance.js helper per mod, the native themes, root font settings and the second
+appearance.js helper per mod, the native themes, pinned root fonts and the second
 layout key scope. Herdr forbids imports across mod directories, so generated
 helpers are identical copies. Each reads the active shared layout name; both
 layouts reference the same feature modules and use the same runtime documents.

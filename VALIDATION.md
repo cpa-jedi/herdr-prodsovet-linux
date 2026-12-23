@@ -1,5 +1,23 @@
 # Validation record
 
+## Fonts from Settings (2026-12-23, unreleased)
+
+Linux, Herdr App 0.1.21 in a separate window (X11, Xephyr) with its own home,
+core session and plain shells.
+
+- Before: with `Andale Mono` 22 chosen in `settings.json`, PA-Advanced stayed at
+  14 px (38 x 86 cells); removing the font fields from the layout applied it.
+- After `install.py --update --apply` over the old layout: the terminal showed
+  Andale Mono 22 (27 x 53), the chosen `graphite` theme was kept, and a second
+  sync and update wrote nothing.
+- The open file editor changed with the terminal font, the panels with
+  `ui_font`, and PA-Light showed the chosen font and size. Without a choice the
+  terminal was back at JetBrains Mono 14 (38 x 86).
+- `terminalSize: 18` in `appearance.local.json` won over Settings and survived
+  an update; `--check` passed; deleting the file released the layout again.
+- Not checked: clicking through the Settings screen (values were written to
+  `settings.json`), Wayland, macOS, Windows.
+
 ## Release v0.7.0-linux.6 (2026-12-23)
 
 - AFK Mode and the `TASKS` panel project switch were checked in a separate

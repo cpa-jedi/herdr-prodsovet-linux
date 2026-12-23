@@ -7,7 +7,7 @@ export const allProfiles = {
       "terminal": "JetBrains Mono",
       "terminalSize": 14,
       "mono": "JetBrains Mono",
-      "editor": "JetBrains Mono"
+      "editor": null
     },
     "text": {
       "brand": {
@@ -268,11 +268,11 @@ export const allProfiles = {
   },
   "PA-Advanced": {
     "fonts": {
-      "ui": "Avenir Next",
+      "ui": "Geist",
       "terminal": "JetBrains Mono",
       "terminalSize": 14,
       "mono": "JetBrains Mono",
-      "editor": "JetBrains Mono"
+      "editor": null
     },
     "text": {
       "brand": {

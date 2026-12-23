@@ -431,7 +431,7 @@ export default class FileTab extends View {
     return {
       language: LANG[this.ext] ?? this.ext, readonly: !this.editable, soft_wrap: true,
       line_numbers: !["md", "markdown", "txt"].includes(this.ext),
-      font_family: appearance().fonts.editor, font_size: fontSize("fileTab.editor"),
+      font_family: appearance().fonts.editor ?? settings()?.font_family ?? "JetBrains Mono", font_size: fontSize("fileTab.editor"),
       syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
     };
   }

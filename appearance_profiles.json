@@ -268,7 +268,7 @@
     },
     "PA-Advanced": {
       "fonts": {
-        "ui": "Avenir Next",
+        "ui": "Geist",
         "terminal": "JetBrains Mono",
         "terminalSize": 14,
         "mono": "JetBrains Mono",

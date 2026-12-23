@@ -227,8 +227,5 @@
     16
   ],
   "toast": "prodsovet",
-  "preview": "layouts/pa-light.png",
-  "ui_font": "Geist",
-  "font": "JetBrains Mono",
-  "font_size": 14
+  "preview": "layouts/pa-light.png"
 }
