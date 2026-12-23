@@ -27,7 +27,7 @@ You need macOS, Windows or Linux, Herdr (opened at least once), Git, `python3` a
 
 ```text
 Install the Herdr layout PA-Advanced from https://github.com/cpa-jedi/herdr-prodsovet-linux
-at tag v0.7.0-linux.5. Clone that tag, read ACCESS.md and tell me what the mods run and read.
+at tag v0.7.0-linux.6. Clone that tag, read ACCESS.md and tell me what the mods run and read.
 Run `python3 install.py` on macOS and Linux or `py install.py` on Windows (a dry run,
 it writes nothing) and show me the plan. After I agree, run it again with --apply, without
 --with-limits. If a name or a key is already taken, stop and ask me. Then run
@@ -47,7 +47,7 @@ macOS:
 ```sh
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.5
+git checkout v0.7.0-linux.6
 python3 install.py           # the plan; writes nothing
 python3 install.py --apply
 herdr-app do layout.switch --name PA-Advanced
@@ -59,7 +59,7 @@ Windows 10/11 x64, in PowerShell, with [Python 3](https://www.python.org/downloa
 winget install BurntSushi.ripgrep.MSVC   # if rg is missing; then restart Herdr
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.5
+git checkout v0.7.0-linux.6
 py install.py --apply
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -74,7 +74,7 @@ need the same programs from their own packages):
 sudo apt install git ripgrep
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.5                  # the release tag
+git checkout v0.7.0-linux.6                  # the release tag
 python3 install.py --apply
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -249,7 +249,7 @@ Three helper programs ship in `mods/prodsovet/team/`:
 
 ### AFK Mode
 
-The clock button on a project's row in PROJECTS (projects on this computer) opens AFK Mode: pick
+The coffee cup button on a project's row in PROJECTS (projects on this computer) opens AFK Mode: pick
 2, 5, 10 or any number of hours from 1 to 24 and press Start. A new Claude Code lead opens in that
 project (in your tab's folder, if that tab is in a subfolder of it), takes the `-[ ]` tasks from «Новые» of its backlog list, never waits for you, merges and
 installs finished work into the local main branch and ends with a summary; the row shows until
@@ -276,12 +276,12 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 
 ## Update and remove
 
-Update, from the clone (`py` instead of `python3` on Windows). `v0.7.0-linux.5` is an example,
+Update, from the clone (`py` instead of `python3` on Windows). `v0.7.0-linux.6` is an example,
 use the tag of the release you want:
 
 ```sh
 git fetch --tags
-git checkout v0.7.0-linux.5
+git checkout v0.7.0-linux.6
 python3 install.py --update          # the plan
 python3 install.py --update --apply
 ```
