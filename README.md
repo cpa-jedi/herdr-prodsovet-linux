@@ -218,7 +218,9 @@ task file (it must be in the list, otherwise `BLOCKED`; unnamed tasks fall back 
 the launched agent as flags before the agent command (`hc run` parameters): `claude`
 `--model M --effort E`, `codex` `-m M -c model_reasoning_effort="E"`, `agy` `--model
 M --effort E`, `pi` `--model M --thinking E`, `hermes` `-m M` (no effort); without a
-model the agent starts with its default flags.
+model the agent starts with its default flags. Codex with a model is started by the
+program's full path, `"$(command -v codex)" --no-daemon`: the bare name `codex` is
+taken by an `hc` template, which turns everything after it into task text.
 
 Three helper programs ship in `mods/prodsovet/team/`:
 

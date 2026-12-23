@@ -449,7 +449,7 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
     "| Агент | Флаги |",
     "| --- | --- |",
     "| `claude` | `--model M --effort E` |",
-    "| `codex` | `-m M -c model_reasoning_effort=\"E\"` |",
+    "| `codex` | `-m M -c model_reasoning_effort=\"E\"`; вместо `codex` пиши `\"$(command -v codex)\" --no-daemon` (имя занято шаблоном `hc`) |",
     "| `agy` | `--model M --effort E` |",
     "| `pi` | `--model M --thinking E` |",
     "| `hermes` | `-m M` (уровень не передаётся) |",

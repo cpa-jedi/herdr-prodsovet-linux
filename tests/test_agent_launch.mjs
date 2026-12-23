@@ -30,7 +30,7 @@ await test('constants expose flags, efforts and model suggestions for every agen
     hermes: [],
   });
   assert.deepEqual(L.MODEL_SUGGESTIONS.claude, ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2']);
-  assert.deepEqual(L.MODEL_SUGGESTIONS.codex, ['gpt-6.2-sol']);
+  assert.deepEqual(L.MODEL_SUGGESTIONS.codex, ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']);
   assert.deepEqual(L.MODEL_SUGGESTIONS.agy, ['Gemini Helium (High)', 'Gemini Helium (XHigh)', 'Gemini Hydrogen (High)', 'Gemini Neon (High)']);
   assert.deepEqual(L.MODEL_SUGGESTIONS.pi, [
     'deepseek/deepseek-v4.1-flash-1214', 'z-ai/glm-5.4', 'z-ai/glm-5.3-flash',

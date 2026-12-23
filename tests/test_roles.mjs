@@ -524,7 +524,8 @@ try {
     assert.ok(md.includes('В каждом файле задачи пиши роль исполнителя (`helper` или `reviewer`)'));
     assert.ok(md.includes('Запуская помощника или ревьюера, бери модель и уровень из `models[<роль>]` этого агента и передавай флагами (параметры `hc run` — до команды агента):'));
     assert.ok(md.includes('| `claude` | `--model M --effort E` |'));
-    assert.ok(md.includes('| `codex` | `-m M -c model_reasoning_effort="E"` |'));
+    assert.ok(md.includes('| `codex` | `-m M -c model_reasoning_effort="E"`;'));
+    assert.ok(md.includes('вместо `codex` пиши `"$(command -v codex)" --no-daemon` (имя занято шаблоном `hc`) |'));
     assert.ok(md.includes('| `agy` | `--model M --effort E` |'));
     assert.ok(md.includes('| `pi` | `--model M --thinking E` |'));
     assert.ok(md.includes('| `hermes` | `-m M` (уровень не передаётся) |'));

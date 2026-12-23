@@ -282,7 +282,9 @@ Markdown), **find** (поиск через ripgrep), **session_fork** (форк 
 `models[<роль>]` флагами до команды агента (параметры `hc run`): `claude` —
 `--model M --effort E`, `codex` — `-m M -c model_reasoning_effort="E"`, `agy` —
 `--model M --effort E`, `pi` — `--model M --thinking E`, `hermes` — `-m M` (уровень
-не передаётся); без модели агент запускается с флагами по умолчанию.
+не передаётся); без модели агент запускается с флагами по умолчанию. Codex с моделью
+запускают полным путём программы, `"$(command -v codex)" --no-daemon`: короткое имя
+`codex` занято шаблоном `hc`, и всё после него становится текстом задачи.
 
 В `mods/prodsovet/team/` лежат три программы:
 

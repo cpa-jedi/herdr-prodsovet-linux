@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Codex model suggestions now include `gpt-6.1-terra` and `gpt-6-luna`, and the team rules start Codex so that the chosen model is actually applied.
+
 - AFK Mode: the clock button on a project's row starts a lead that works through the backlog without waiting for you for 1 to 24 hours, and can separately allow pushing to the project's upstream for 30, 60 or 90 minutes.
 
 - `TASKS` panel: switching projects and changing task lists now show up immediately without pressing Refresh.
