@@ -196,7 +196,11 @@ multiple roles, `Unassigned` clears all roles (`null`), `Default` applies to the
 agent entry, and each selected role expands a compact row with a model field, effort
 buttons (click again to clear) and up to 5 suggestion chips; the first local session
 launches with the primary role's flags (`launchSpec`) and previews the model and effort
-in the caption under the folder. In the `SESSIONS` sidebar, multi-role agents show
+in the caption under the folder. Right below roles for local non-home projects (hidden
+on remote machines), the `CLAUDE SKILLS` block lists `~/.claude/skills/*/SKILL.md`
+and `<project>/.claude/skills/*/SKILL.md` with an `On` / `/name` (`user-invocable-only`)
+/ `Off` switch saved atomically to `<project>/.claude/settings.local.json`
+(`skillOverrides`) on `Open`, preserving other keys and leaving corrupt JSON untouched. In the `SESSIONS` sidebar, multi-role agents show
 `+<N>` beside the primary role (all roles and models in the tooltip), terminals launched
 by a parent show the sole non-orchestrator role when there is exactly one, and clicking
 a multi-role project badge makes no change (edit in `OPEN PROJECT`). When an agent has several roles, a user-opened session takes
