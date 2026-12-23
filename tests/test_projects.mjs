@@ -506,23 +506,39 @@ try {
    assert.equal(create.args.folder,fs.realpathSync(newFolder));assert.deepEqual(plain(create.args.argv),['codex']);
    assert.equal(create.args.tab,'Codex');pr={role:'projects'};
  });
- await test('terminal is the default, the home folder is prefilled, and Finder confirmation opens immediately',async()=>{
+ await test('terminal is the default, the home folder is prefilled, and Finder fills the path without opening',async()=>{
    const folder=path.join(temp,'finder-default');fs.mkdirSync(folder);
    pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);
    assert.equal(dialog.choice,'terminal');await flush();assert.equal(dialog.choice,'terminal');
    assert.equal(dialog.path,'/home/test');assert.equal(dialog.input.value(),'/home/test');
    const ui=dialog.render();assert.ok(byId(ui,'project-open'));
+   assert.ok(text(byId(ui,'project-open')).includes('Начать проект'));
+   dialog.busy=true;assert.ok(text(byId(dialog.render(),'project-open')).includes('Запускаю…'));dialog.busy=false;
+   state.set('ui.lang','en');
+   assert.ok(text(byId(dialog.render(),'project-open')).includes('Start project'));
+   dialog.busy=true;assert.ok(text(byId(dialog.render(),'project-open')).includes('Starting…'));dialog.busy=false;
+   state.set('ui.lang','ru');
    const ids=nodes(ui).map(n=>n.attrs.id);assert.ok(ids.indexOf('project-agent-terminal')<ids.indexOf('project-browse'));
    picker=async()=>folder;calls.length=0;dialog.chooseFolder(cx);await flush();
+   assert.equal(dialog.path,folder);assert.equal(dialog.input.value(),folder);
+   assert.ok(!dialog.closed);
+   assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
+   byId(dialog.render(),'project-open').events.on_click({},cx);await flush();
    const create=calls.find(c=>c.name==='space.new');assert.ok(create);assert.equal(create.args.argv,undefined);
-   assert.equal(create.args.folder,fs.realpathSync(folder));picker=async()=>null;pr={role:'projects'};
+   assert.equal(create.args.folder,fs.realpathSync(folder));assert.ok(calls.some(c=>'close' in c));
+   picker=async()=>null;pr={role:'projects'};
  });
- await test('Finder uses the chosen agent without a second open click',async()=>{
+ await test('Finder fills the folder and keeps the chosen agent until Start project is clicked',async()=>{
    const folder=path.join(temp,'finder-agent');fs.mkdirSync(folder);
    pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
    byId(dialog.render(),'project-agent-codex').events.on_click({},cx);
    picker=async()=>folder;calls.length=0;byId(dialog.render(),'project-browse').events.on_click({},cx);await flush();
-   assert.deepEqual(plain(calls.find(c=>c.name==='space.new').args.argv),['codex']);picker=async()=>null;pr={role:'projects'};
+   assert.equal(dialog.path,folder);assert.equal(dialog.input.value(),folder);
+   assert.ok(!dialog.closed);
+   assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'||'close' in c),false);
+   byId(dialog.render(),'project-open').events.on_click({},cx);await flush();
+   assert.deepEqual(plain(calls.find(c=>c.name==='space.new').args.argv),['codex']);
+   assert.ok(calls.some(c=>'close' in c));picker=async()=>null;pr={role:'projects'};
  });
  await test('canceling Finder neither opens nor closes the project chooser',async()=>{
    pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
@@ -539,7 +555,9 @@ try {
    const folder=path.join(temp,'finder-before-discovery');fs.mkdirSync(folder);
    pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
    dialog.loading=true;picker=async()=>folder;calls.length=0;dialog.chooseFolder(cx);await flush();
-   assert.ok(calls.find(c=>c.name==='space.new'));picker=async()=>null;pr={role:'projects'};
+   assert.equal(dialog.path,folder);assert.equal(calls.some(c=>c.name==='space.new'||'close' in c),false);
+   dialog.input.events.submit({},cx);await flush();
+   assert.ok(calls.find(c=>c.name==='space.new'));assert.ok(calls.some(c=>'close' in c));picker=async()=>null;pr={role:'projects'};
  });
  await test('terminal-only first session is explicit and never inherits agent argv',async()=>{
    const folder=path.join(temp,'terminal-project');fs.mkdirSync(folder);
