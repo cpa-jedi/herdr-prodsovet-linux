@@ -337,6 +337,12 @@ export class Tasks {
     this.releaseInput.on("submit", (_e, cx) => this.saveRelease(cx));
 
     this.refresh(cx);
+    // Herdr does not re-render the block on project or focus switches, so poll
+    // the location key and reload when the active project changes.
+    cx.timer.every(1000, (tcx) => {
+      if (this.closed || locationKey() === this.context?.key) return;
+      this.refresh(tcx);
+    });
   }
 
   current(context) {

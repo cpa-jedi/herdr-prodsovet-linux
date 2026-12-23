@@ -243,7 +243,11 @@ function makeCx() {
     notify() { if (rendering) notifyDuringRender++; },
     stop_propagation: noop,
     timer: {
-      every: () => { if (rendering) timerDuringRender++; return { cancel: noop }; },
+      every: (ms, fn) => {
+        if (rendering) timerDuringRender++;
+        timers.push({ ms, fn });
+        return { cancel: noop };
+      },
       after: (ms, fn) => {
         if (rendering) timerDuringRender++;
         timers.push({ ms, fn });
@@ -564,6 +568,34 @@ await test('folder watcher reloads BACKLOG.local.md changes without any render t
   await flush();
   assert.equal(view.parsed.openCount, 2);
   assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 2);
+  view.close();
+});
+
+await test('timer tick follows project switch without any render call', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] old task\n');
+  const view = new Tasks();
+  const { cx, timers } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.parsed.openCount, 1);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 1);
+
+  // Switch the active space and cwd; no render(), no watcher event.
+  disk.set('/other/BACKLOG.local.md', '## Новые\n-[ ] new task\n-[ ] second task\n');
+  activeSpace = { id: 's2', name: 'other', folder: '/other', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/other', space: 's2' };
+  gitResult = { code: 0, stdout: '/other\n', stderr: '' };
+
+  const tick = timers.find((t) => t.ms === 1000);
+  assert.ok(tick, 'init must register the 1s location poll');
+  tick.fn(cx);
+  await flush();
+  assert.ok(readCalls.some((c) => c.path === '/other/BACKLOG.local.md'));
+  assert.equal(view.parsed.openCount, 2);
+  const counts = sharedState.get('prodsovet.tasks.counts');
+  assert.equal(counts.s2, 2);
+  assert.equal(counts.s1, 1);
   view.close();
 });
 
