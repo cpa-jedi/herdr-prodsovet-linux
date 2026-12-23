@@ -5,6 +5,7 @@ import vm from 'node:vm';
 // afk.js alone, on a mock host: what the popup's buttons store and launch.
 const state = new Map(), disk = new Map(), runs = [], nodes = new Map();
 const FILE = '/app/data/prodsovet/afk.json';
+let folder = '/repo/sub';
 const element = () => {
   const el = new Proxy({ events: {} }, { get: (o, k) => k === 'events' ? o.events : k === 'then' ? undefined : (...a) => {
     if (k === 'id') nodes.set(a[0], el);
@@ -22,12 +23,13 @@ const mocks = {
     writeTextFile: async (f, text, was) => { assert.equal(disk.get(f) ?? null, was); disk.set(f, text); },
     shared: k => state.get(k), setShared: (k, v) => state.set(k, v), theme: () => ({}),
     props: () => ({ root: '/repo', name: 'repo', space: 's1', overlay: 'o' }),
+    spaces: () => [{ id: 's1', folder }],
     run: (name, args) => runs.push({ name, args }), openOverlay() {}, closeOverlay() {},
     knownAgents: async () => [{ key: 'claude', installed: true, run: ['claude'] }],
   },
   './appearance.js': { L: en => en, radius: n => n, fontSize: () => 12 },
   './filesystem.js': {
-    safeTheme: t => t, samePath: (a, b) => a === b,
+    safeTheme: t => t, samePath: (a, b) => a === b, within: (a, b) => a === b || a.startsWith(b + '/'), native: p => p, isWindowsPath: () => false,
     python: async () => ({ code: 0, stdout: JSON.stringify({ project: '/repo', root: '/repo', local: 'dev', remote: 'hub', branch: 'release', url: 'host:x', urlSha: 'abc' }) }),
   },
   './roles.js': { roles: { data: {}, refresh() {} } },
@@ -36,8 +38,10 @@ const mocks = {
   './storage.js': { isRecord: v => v !== null && typeof v === 'object' && !Array.isArray(v) },
 };
 const context = vm.createContext({});
+const projectModel = new vm.SourceTextModule(fs.readFileSync(new URL('../mods/prodsovet/project-model.js', import.meta.url), 'utf8'), { context });
+await projectModel.link(name => new vm.SyntheticModule(Object.keys(mocks[name]), function () { for (const [k, v] of Object.entries(mocks[name])) this.setExport(k, v); }, { context }));
 const mod = new vm.SourceTextModule(fs.readFileSync(new URL('../mods/prodsovet/afk.js', import.meta.url), 'utf8'), { context });
-await mod.link(name => new vm.SyntheticModule(Object.keys(mocks[name]), function () {
+await mod.link(name => name === './project-model.js' ? projectModel : new vm.SyntheticModule(Object.keys(mocks[name]), function () {
   for (const [k, v] of Object.entries(mocks[name])) this.setExport(k, v);
 }, { context }));
 await mod.evaluate();
@@ -74,7 +78,8 @@ assert.equal(hours(record().until), 9);
 assert.match(afkLabel('/repo').text, /^\d\d:\d\d$/);
 assert.match(afkLabel('/repo').tip, /^AFK until \d\d:\d\d$/);
 const tab = runs.find(r => r.name === 'tab.new').args;
-assert.deepEqual([tab.space, tab.folder], ['s1', '/repo']);
+assert.deepEqual([tab.space, tab.folder], ['s1', '/repo/sub']);
+folder = '/repo'; await view.start(); assert.equal(runs.filter(r => r.name === 'tab.new').at(-1).args.folder, '/repo');
 assert.deepEqual([...tab.argv.slice(0, -1)], ['claude', '--model', 'm', '--permission-mode', 'auto', '--settings', '{"permissions":{"denyInsteadOfPrompting":true}}']);
 assert.match(tab.argv.at(-1), /AFK Mode is on[\s\S]*afk\.py status/);
 console.log('ok 2 - start stores the chosen hours and opens a lead that never waits');

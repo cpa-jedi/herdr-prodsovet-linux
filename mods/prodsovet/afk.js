@@ -3,13 +3,14 @@
 // buttons turn the mode and the push window on; team/afk.py reads and checks.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, readTextFile, writeTextFile, shared, setShared, props, theme, run, openOverlay, closeOverlay, knownAgents } from "herdr";
+import { appHome, readTextFile, writeTextFile, shared, setShared, props, spaces, theme, run, openOverlay, closeOverlay, knownAgents } from "herdr";
 import { L, radius, fontSize } from "./appearance.js";
 import { safeTheme, samePath, python } from "./filesystem.js";
 import { roles } from "./roles.js";
 import { normalizeAgentType } from "./roles-model.js";
 import { launchSpec } from "./agent-launch.js";
 import { isRecord } from "./storage.js";
+import { tabFolder } from "./project-model.js";
 
 const KEY = "afk.projects.v1";
 const FILE = () => `${appHome()}/data/prodsovet/afk.json`;
@@ -95,7 +96,7 @@ export class AfkMenu extends View {
       "--permission-mode", "auto", "--settings", JSON.stringify({ permissions: { denyInsteadOfPrompting: true } }), firstTask(until)];
     await this.write(r => ({ ...r, until }));
     run("space.select", { id: space });
-    run("tab.new", { space, folder: this.target.root ?? props().root, name: "AFK", argv });
+    run("tab.new", { space, folder: tabFolder(spaces().find(s => s.id === space)?.folder, this.target.root ?? props().root), name: "AFK", argv });
     closeOverlay(props().overlay);
   }
 

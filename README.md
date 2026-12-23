@@ -249,7 +249,7 @@ Three helper programs ship in `mods/prodsovet/team/`:
 
 The clock button on a project's row in PROJECTS (projects on this computer) opens AFK Mode: pick
 2, 5, 10 or any number of hours from 1 to 24 and press Start. A new Claude Code lead opens in that
-project, takes the `-[ ]` tasks from «Новые» of its backlog list, never waits for you, merges and
+project (in your tab's folder, if that tab is in a subfolder of it), takes the `-[ ]` tasks from «Новые» of its backlog list, never waits for you, merges and
 installs finished work into the local main branch and ends with a summary; the row shows until
 when, and Turn off ends it early. Separately, a 30, 60 or 90 minute button lets agents push, with
 or without the mode: `team/afk.py push` sends the main copy's branch only to its Git upstream,
