@@ -442,7 +442,7 @@ export class ProjectTree {
         .when(members.length > 0, el => el.child(div().min_w(16).h(16).px(3).flex().items_center().justify_center().border_1().border_color(t.border)
           .font_family(monoFont).text_size(10).text_color(t.dim).tooltip(L(`Agents: ${members.length}`, `Агентов: ${members.length}`)).child(String(members.length))))
         .when(Boolean(afk), el => el.child(div().flex_none().font_family(monoFont).text_size(9).text_color(t.foreground).child(afk.text)))
-        .when(Boolean(afkRoot), el => el.child(button(`afk-${id}`, "coffee", afk?.tip || "AFK Mode", () => openAfk(afkRoot, name, adds.id), 14, afk ? t.working : t.dim)))
+        .when(Boolean(afkRoot), el => el.child(button(`afk-${id}`, "coffee", afk?.tip || "AFK Mode", () => openAfk(afkRoot, name, adds.id), 16, afk ? t.working : t.dim)))
         .when(Boolean(space), el => el.child(button(`${id}-add`, "plus", L("New session / worktree", "Новая сессия / worktree"), () => this.add(adds))));
     };
     // The rail is a line drawn first, so a card's selection bar can cover it.
