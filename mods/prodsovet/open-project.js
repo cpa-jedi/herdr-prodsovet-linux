@@ -58,10 +58,8 @@ export default class OpenProject extends View {
     this.skillResolving = false;
     this.input = InputState.new({ value: "", placeholder: L("Absolute project folder", "Полный путь к папке проекта") });
     this.input.on("change", (_e, cx) => {
-      this.path = this.input.value();
-      this.error = "";
-      this.syncProjectRoles(cx);
-      cx.notify();
+      if (this.syncingPath) return;
+      this.handlePathChange(cx);
     });
     this.input.on("submit", (_e, cx) => this.submit(cx));
     this.handle = cx.focus_handle(); this.handle.focus();
@@ -655,6 +653,13 @@ export default class OpenProject extends View {
 
   close() { this.closed = true; roles.detach(this.rolesCx); }
 
+  handlePathChange(cx) {
+    this.path = this.input.value();
+    this.error = "";
+    this.syncProjectRoles(cx);
+    cx.notify();
+  }
+
   chooseFolder(cx) {
     if (this.on || this.busy || this.picking || this.closed) return;
     this.picking = true; this.error = ""; cx.notify();
@@ -662,9 +667,11 @@ export default class OpenProject extends View {
       try {
         const path = await pickFolder({ prompt: L("Open project folder", "Открыть папку проекта") });
         if (path && !this.closed) {
-          this.path = path; this.input.set_value(path);
+          this.syncingPath = true;
+          try { this.input.set_value(path); }
+          finally { this.syncingPath = false; }
           this.picking = false;
-          this.submit(cx);
+          this.handlePathChange(cx);
         }
       } catch (e) { this.error = String(e.message ?? e); }
       finally { this.picking = false; cx.notify(); }
@@ -1046,7 +1053,7 @@ export default class OpenProject extends View {
           .bg(canOpen ? t.solid : t.raised).text_color(canOpen ? t.solid_foreground : t.dim)
           .text_size(fontSize("agents.secondary")).font_weight(appearance().weights.semibold)
           .when(canOpen, el => el.cursor_pointer().hover(s => s.opacity(0.88)).on_click((_e, cx) => this.submit(cx)))
-          .child(this.busy ? L("Opening…", "Открываю…") : L("Open", "Открыть"))
+          .child(this.busy ? L("Starting…", "Запускаю…") : L("Start project", "Начать проект"))
           .child(svg(px("go")).size(15).flex_none())))
       .when(local && Boolean(sessionPreview.model), el => el.child(h_flex().id("open-project-session-preview").min_w(0).w_full().items_center().text_size(11).text_color(t.dim)
         .tooltip(sessionPreview.label)

@@ -203,7 +203,7 @@ in the caption under the folder. Right below roles for local non-home projects (
 on remote machines), the `CLAUDE SKILLS` block lists `~/.claude/skills/*/SKILL.md`
 and `<project>/.claude/skills/*/SKILL.md` with an `On` / `/name` (`user-invocable-only`)
 / `Off` switch saved atomically to `<project>/.claude/settings.local.json`
-(`skillOverrides`) on `Open`, preserving other keys and leaving corrupt JSON untouched. In the `SESSIONS` sidebar, multi-role agents show
+(`skillOverrides`) on `Start project`, preserving other keys and leaving corrupt JSON untouched. In the `SESSIONS` sidebar, multi-role agents show
 `+<N>` beside the primary role (all roles and models in the tooltip), terminals launched
 by a parent show the sole non-orchestrator role when there is exactly one, and clicking
 a multi-role project badge makes no change (edit in `OPEN PROJECT`). When an agent has several roles, a user-opened session takes

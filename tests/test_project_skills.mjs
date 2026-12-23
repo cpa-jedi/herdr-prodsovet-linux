@@ -341,6 +341,7 @@ try {
   let rendering = false;
   let ioDuringRender = 0;
   let execHook = null;
+  let pickFolderHook = async () => null;
 
   function element(type = 'div') {
     const node = { type, _children: [], events: {}, attrs: {} };
@@ -396,7 +397,7 @@ try {
     openOverlay: x => calls.push({ overlay: x }),
     closeOverlay: id => calls.push({ close: id }),
     knownAgents: async () => [{ key: 'claude', name: 'Claude Code', run: ['claude'], installed: true }],
-    pickFolder: async () => null,
+    pickFolder: () => pickFolderHook(),
     keys: () => [],
     exec: async (cmd, args, opts) => {
       if (rendering) { ioDuringRender++; throw Error('exec during render'); }
@@ -873,6 +874,62 @@ try {
       skillOverrides: { 'herdr-team': 'off' },
     });
     dialog.close();
+  });
+
+  await test('HPS-A64: Choose fills path and loads project roles and skills without auto-opening until Start project is clicked', async () => {
+    const proj = path.join(temp, 'ui-choose-no-autoopen');
+    fs.mkdirSync(proj, { recursive: true });
+    const realProj = fs.realpathSync(proj);
+    writeSkill(path.join(proj, '.claude/skills'), 'choose-local', '---\nname: choose-local\n---\n');
+    const settingsPath = path.join(proj, '.claude/settings.local.json');
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      skillOverrides: { hallmark: 'off' },
+    }, null, 2) + '\n', 'utf8');
+    const rolesPath = path.join(fakeApp, 'data/prodsovet/roles.json');
+    rolesDisk.set(rolesPath, JSON.stringify({
+      version: 2,
+      defaults: {},
+      projects: { [realProj]: { claude: 'reviewer' } },
+    }) + '\n');
+
+    const dialog = new OpenProject();
+    try {
+      dialog.init({}, cx);
+      await flush();
+      pickFolderHook = async () => proj;
+      calls.length = 0;
+      ioDuringRender = 0;
+      byId(dialog.render(), 'project-browse').events.on_click({}, cx);
+      await flush();
+
+      assert.equal(dialog.path, proj);
+      assert.equal(dialog.input.value(), proj);
+      assert.equal(Boolean(dialog.closed), false);
+      assert.equal(calls.some(c => c.name === 'space.new' || c.name === 'space.select' || 'close' in c), false);
+
+      assert.equal(dialog.loadedProjectKey, realProj);
+      assert.deepEqual(JSON.parse(JSON.stringify(dialog.roleDraft.get('claude')?.roles ?? [])), ['reviewer']);
+      assert.equal(dialog.skillStatus, 'ready');
+      assert.equal(dialog.skillProjectRoot, realProj);
+      assert.equal(dialog.displayedSkillState('hallmark'), 'off');
+      assert.equal(dialog.displayedSkillState('choose-local'), 'on');
+
+      const ui = dialog.render();
+      assert.equal(ioDuringRender, 0);
+      assert.ok(byId(ui, 'open-project-skill-choose-local'));
+      assert.ok(text(byId(ui, 'project-open')).includes('Начать проект'));
+
+      byId(ui, 'project-open').events.on_click({}, cx);
+      await flush();
+      assert.ok(!dialog.error, dialog.error);
+      assert.equal(calls.find(c => c.name === 'space.new')?.args.folder, realProj);
+      assert.ok(calls.some(c => 'close' in c));
+    } finally {
+      pickFolderHook = async () => null;
+      rolesDisk.delete(rolesPath);
+      dialog.close();
+    }
   });
 
   console.log(`${n} project skills tests passed`);
