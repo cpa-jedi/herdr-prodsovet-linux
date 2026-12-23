@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- `TASKS` panel: a project switch shows at once instead of keeping the previous project on screen, and a project opened before loads without asking Git again.
+
 - `OPEN PROJECT`: a subfolder of a repository now opens in a tab of its own instead of only selecting the repository's tab; its sidebar cards name the folder, the repository group keeps its own name, and the group row and its `+` prefer the root tab.
 
 - `TASKS` panel: the open list's name is now a menu that switches backlog lists and creates a new one (selected for the tab, added to Git's `info/exclude`).

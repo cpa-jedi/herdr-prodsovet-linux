@@ -22,6 +22,7 @@ const flush = async () => {
 // Host mock with real in-memory CAS disk, render-safety traps, and element capture.
 let rendering = false;
 let inputCreates = 0;
+let refuseSetValue = false;
 let setSharedDuringRender = 0;
 let notifyDuringRender = 0;
 let timerDuringRender = 0;
@@ -90,7 +91,10 @@ function makeInput(opts = {}) {
     focused: false,
     events: {},
     value() { return this.text; },
-    set_value(v) { this.text = v; },
+    set_value(v) {
+      if (refuseSetValue) throw new Error('set_value refused outside an event handler');
+      this.text = v;
+    },
     on(k, fn) { this.events[k] = fn; },
     focus() { this.focused = true; },
   };
@@ -266,6 +270,7 @@ function resetHost() {
   ioDuringRender = 0;
   watchCancelDuringRender = 0;
   inputCreates = 0;
+  refuseSetValue = false;
   activeSpace = { id: 's1', name: 'demo', folder: '/repo', machine: null, active: true, tabs: [] };
   activePanes = [];
   activeFocus = { cwd: '/repo', space: 's1' };
@@ -1741,5 +1746,121 @@ await test('fix2-3: stale release editor save/cancel/submit handlers do not touc
   await flush();
   assert.equal(disk.get('/repo/BACKLOG.local.md'), doneText);
   assert.equal(disk.get('/repo/BACKLOG.site.local.md'), doneText);
+  view.close();
+});
+
+const tasksFile = (name) => `## Новые\n-[ ] ${name} task\n`;
+function switchProject(dir, space) {
+  activeSpace = { id: space, name: space, folder: dir, machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: dir, space };
+  gitResult = { code: 0, stdout: `${dir}\n`, stderr: '' };
+}
+async function openRepo() {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', tasksFile('repo'));
+  disk.set('/other/BACKLOG.local.md', tasksFile('other'));
+  const view = new Tasks();
+  const { cx, timers } = makeCx();
+  view.init({}, cx);
+  await flush();
+  return { view, cx, tick: () => timers.find((t) => t.ms === 1000).fn(cx) };
+}
+const gitCalls = () => execCalls.filter((c) => c.cmd === 'git').length;
+
+await test('switch: a throwing set_value outside an event does not stop it, and the old text is never written to the new project', async () => {
+  const { view, cx, tick } = await openRepo();
+  view.newInput.text = 'typed for repo';
+  refuseSetValue = true;
+  switchProject('/other', 's2');
+  tick();
+  await flush();
+  assert.equal(view.root, '/other');
+  assert.equal(view.parsed.tasks[0].text, 'other task');
+
+  refuseSetValue = false; // the next user event
+  view.newInput.events.submit({}, cx);
+  await flush();
+  assert.equal(disk.get('/other/BACKLOG.local.md'), tasksFile('other'));
+  assert.equal(view.newInput.text, '');
+  view.close();
+});
+
+await test('switch: a stale list button, list item and "New list" refresh instead of doing nothing', async () => {
+  const { view, cx } = await openRepo();
+  openMenu(view, cx);
+  const handlers = ['tasks-lists-button', 'tasks-list-item-local', 'tasks-lists-add'].map((id) => elements.get(id).events.on_click);
+  for (const [i, click] of handlers.entries()) {
+    const dir = i % 2 ? '/repo' : '/other';
+    switchProject(dir, `p${i}`);
+    click({}, cx);
+    await flush();
+    assert.equal(view.root, dir);
+  }
+  view.close();
+});
+
+await test('switch: a load dropped by a brief focus move is picked up by the poll; not-git is not retried', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', tasksFile('repo'));
+  onExec = (cmd) => { if (cmd === 'git') activeFocus = { cwd: '/elsewhere', space: 's1' }; };
+  const view = new Tasks();
+  const { cx, timers } = makeCx();
+  view.init({}, cx);
+  await flush();
+  onExec = null;
+  activeFocus = { cwd: '/repo', space: 's1' };
+  assert.equal(view.root, null);
+  const tick = timers.find((t) => t.ms === 1000);
+  tick.fn(cx);
+  await flush();
+  assert.equal(view.parsed.openCount, 1);
+
+  gitResult = { code: 128, stdout: '', stderr: 'fatal: broken' };
+  activeFocus = { cwd: '/broken', space: 's1' };
+  tick.fn(cx);
+  await flush();
+  assert.equal(view.state, 'not-git');
+  const before = gitCalls();
+  tick.fn(cx);
+  await flush();
+  assert.equal(gitCalls(), before);
+  view.close();
+});
+
+await test('switch: seen by render, the panel drops the old project before git answers', async () => {
+  const { view, cx } = await openRepo();
+  renderSafely(view, cx);
+  assert.ok(texts.includes('repo task'));
+  switchProject('/other', 's2');
+  let notified = 0;
+  cx.notify = () => { if (rendering) notifyDuringRender++; else notified++; };
+  onExec = (cmd) => (cmd === 'git' ? new Promise(noop) : undefined);
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(notified, 1);
+  assert.equal(notifyDuringRender, 0);
+  renderSafely(view, cx);
+  assert.ok(!texts.includes('repo task'));
+  view.close();
+});
+
+await test('switch: a project opened before reuses its root without git; Refresh resolves it again', async () => {
+  const { view, cx, tick } = await openRepo();
+  switchProject('/other', 's2');
+  tick();
+  await flush();
+  disk.set('/repo/BACKLOG.local.md', tasksFile('edited'));
+  switchProject('/repo', 's1');
+  const before = gitCalls();
+  tick();
+  await flush();
+  assert.equal(gitCalls(), before);
+  assert.equal(view.root, '/repo');
+  assert.equal(view.parsed.tasks[0].text, 'edited task');
+
+  renderSafely(view, cx);
+  elements.get('tasks-refresh').events.on_click({}, cx);
+  await flush();
+  assert.ok(gitCalls() > before);
   view.close();
 });
