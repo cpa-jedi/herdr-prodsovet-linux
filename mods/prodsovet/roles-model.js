@@ -406,6 +406,7 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
   const approveScript = `${teamDir}${teamSep}hc-approve.py`;
   const limitsScript = `${teamDir}${teamSep}agent-limits.py`;
   const backlogScript = `${teamDir}${teamSep}backlog.py`;
+  const afkScript = `${teamDir}${teamSep}afk.py`;
   return [
     "# Роли агентов в Herdr",
     "",
@@ -502,6 +503,10 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
     "- Формат: разделы `## Новые`, `## Потом`, `## Сделано`; задачи `-[ ]` новая, `-[~]` в работе, `-[x]` сделана.",
     "- Файлы `BACKLOG*.local.md` в git не добавлять.",
     "- В начале работы узнай свой список командой `backlog.py current` и работай только с ним; другие списки этой папки ведут другие вкладки. Это важнее более ранних записей, где назван только `BACKLOG.local.md`.",
+    "",
+    "## AFK Mode",
+    "",
+    `Оркестратор перед задачей, слиянием, установкой и push запускает \`python3 -I ${afkScript} status\`; если включён AFK или push-окно, действует по правилам из вывода (они важнее «спрашивает пользователя» о слиянии, установке и push выше). Сам их не включает и \`afk.json\` не правит.`,
     "",
     "## Уборка после задачи",
     "",

@@ -12,6 +12,7 @@ import { mono, projectTile } from "./project-ui.js";
 import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-context.js";
 import { pathKey, leaf, inspectCheckout, projectGroups, checkoutBranch } from "./project-model.js";
 import { archive, ArchiveView } from "./archive.js";
+import { loadAfk, afkLabel, openAfk } from "./afk.js";
 import { roles } from "./roles.js";
 import { normalizeAgentType, entryRoles } from "./roles-model.js";
 
@@ -70,7 +71,9 @@ export class ProjectTree {
     this.over = null;
     this.publishShared();
     this.sync(cx);
-    cx.timer.every(15000, cx => { if (window().active) { this.publishShared(); this.sync(cx); } });
+    const afk = cx => cx.spawn(async cx => { if (await loadAfk()) cx.notify(); });
+    afk(cx);
+    cx.timer.every(15000, cx => { if (window().active) { this.publishShared(); this.sync(cx); afk(cx); } });
   }
 
   entries(list = [], { persist = false, spaces: spaceList = spaces(), panes: allPanes = null, panesByTab = null, spaceInfo = null } = {}) {
@@ -415,10 +418,11 @@ export class ProjectTree {
     const branchMark = branch => h_flex().flex_none().max_w(96).gap(3).items_center().text_color(t.dim)
       .child(svg(px("branch")).size(12).flex_none())
       .child(div().min_w(0).truncate().font_family(monoFont).text_size(10).child(branch));
-    const head = (id, name, members, active, space, nested, hint, detail, adds = space) => {
+    const head = (id, name, members, active, space, nested, hint, detail, adds = space, afkRoot = null) => {
       // Expanded, the agent cards below already show each status; folded, the
       // header carries the loudest one. Idle never adds a mark.
       const folded = this.folded.has(id), loud = folded ? top(members) : null, status = loud && loud !== "idle" ? loud : null;
+      const afk = afkRoot && afkLabel(afkRoot);
       return h_flex().id(id).h(nested ? 28 : 34).flex_none().gap(6).pl(2).pr(3).items_center()
         // No fill for the active project: the current session card is the one
         // selection. The active project only reads brighter; others are muted.
@@ -435,8 +439,11 @@ export class ProjectTree {
           .font_family(monoFont).text_size(9).text_color(t.dim).tooltip(hint).child("WORKTREE")))
         .when(Boolean(detail) && !TRUNK.has(detail), el => el.child(branchMark(detail)))
         .when(Boolean(status), el => el.child(owner.status(t, { status }, true)))
+        .when(Boolean(afk), el => el.child(div().flex_none().h(15).px(4).flex().items_center().border_1().border_color(t.foreground)
+          .font_family(monoFont).text_size(9).text_color(t.foreground).child(afk)))
         .when(members.length > 0, el => el.child(div().min_w(16).h(16).px(3).flex().items_center().justify_center().border_1().border_color(t.border)
           .font_family(monoFont).text_size(10).text_color(t.dim).tooltip(L(`Agents: ${members.length}`, `Агентов: ${members.length}`)).child(String(members.length))))
+        .when(Boolean(afkRoot), el => el.child(button(`afk-${id}`, "clock", "AFK Mode", () => openAfk(afkRoot, name, adds.id))))
         .when(Boolean(space), el => el.child(button(`${id}-add`, "plus", L("New session / worktree", "Новая сессия / worktree"), () => this.add(adds))));
     };
     // The rail is a line drawn first, so a card's selection bar can cover it.
@@ -477,7 +484,8 @@ export class ProjectTree {
           continue;
         }
         const tip = [main?.root || project.main, main?.branch && L(`Branch: ${main.branch}`, `Ветка: ${main.branch}`)].filter(Boolean).join("\n");
-        rows.push(this.drag(head(id, project.name, members, active, target, false, tip, main?.branch, front.spaces.find(s => s.active) ?? target), t, "project", project.key, JSON.stringify(machine), peers,
+        const afkRoot = machine ? null : main?.root || project.main || front.root;
+        rows.push(this.drag(head(id, project.name, members, active, target, false, tip, main?.branch, front.spaces.find(s => s.active) ?? target, afkRoot), t, "project", project.key, JSON.stringify(machine), peers,
           (from, to) => setShared(PROJECT_ORDER, moved(allProjectKeys, from, to))));
         if (this.folded.has(id)) continue;
         // Everything a project owns hangs on one rail under its fold arrow: the

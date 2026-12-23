@@ -245,6 +245,17 @@ Three helper programs ship in `mods/prodsovet/team/`:
   through `hc get` (`cwd` and the `herdr.space` label) and stores the choice in
   `data/prodsovet/backlogs.json` atomically under a lock.
 
+### AFK Mode
+
+The clock button on a project's row in PROJECTS (projects on this computer) opens AFK Mode: pick
+2, 5, 10 or any number of hours from 1 to 24 and press Start. A new Claude Code lead opens in that
+project, takes the `-[ ]` tasks from «Новые» of its backlog list, never waits for you, merges and
+installs finished work into the local main branch and ends with a summary; the row shows until
+when, and Turn off ends it early. Separately, a 30, 60 or 90 minute button lets agents push, with
+or without the mode: `team/afk.py push` sends the main copy's branch only to its Git upstream,
+shown on the panel before you confirm, without force or tags (no upstream, no button). Installing
+outside the project may still be stopped by a personal prohibition in your Claude settings.
+
 ## PA-Light
 
 The package also installs PA-Light, with the original look: separate Spaces and Workshop

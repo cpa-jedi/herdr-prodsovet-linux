@@ -32,6 +32,7 @@ import { tabLeadPane, manualTabName } from "./session-names.js";
 import { Issues } from "./issues.js";
 import { Tasks } from "./tasks.js";
 import { LimitsView } from "./limits-ui.js";
+import { AfkMenu } from "./afk.js";
 
 
 function find(node, id) {
@@ -305,7 +306,7 @@ class Zoo {
   }
 }
 
-const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, tasks: Tasks, pane: PaneHead, status: Status, limits: LimitsView };
+const ROLES = { afk: AfkMenu, tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, tasks: Tasks, pane: PaneHead, status: Status, limits: LimitsView };
 
 let filesAgentsOwner = null;
 
