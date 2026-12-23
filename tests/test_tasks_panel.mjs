@@ -37,6 +37,8 @@ let activeLayout = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanc
 let gitResult = { code: 0, stdout: '/repo\n', stderr: '' };
 const disk = new Map();
 const dirs = new Set();
+const symlinks = new Set();
+const fifos = new Set();
 const sharedState = new Map([['ui.lang', activeLang], ['layout', activeProfile]]);
 const elements = new Map();
 const texts = [];
@@ -138,6 +140,17 @@ const host = {
       return gitResult;
     }
     if (cmd === 'mkdir') return { code: 0, stdout: '', stderr: '' };
+    if (cmd === 'find' && args[1] === '-maxdepth') {
+      const dir = args[0];
+      const names = [...disk.keys()]
+        .filter((p) => path.dirname(p) === dir && !dirs.has(p) && !symlinks.has(p) && !fifos.has(p) && /^BACKLOG.*\.local\.md$/.test(path.basename(p)))
+        .sort();
+      return { code: 0, stdout: names.map((p) => p + '\n').join(''), stderr: '' };
+    }
+    if (cmd === 'test') {
+      const target = args[args.length - 1];
+      return { code: disk.has(target) || dirs.has(target) ? 0 : 1, stdout: '', stderr: '' };
+    }
     if (cmd === 'ls' && (args[0] === '-1A' || args[0] === '-1Ap')) {
       const dir = args[1];
       const suffix = args[0].includes('p') ? '/' : '';
@@ -230,6 +243,8 @@ const Tabs = tabsMod.default;
 function resetHost() {
   disk.clear();
   dirs.clear();
+  symlinks.clear();
+  fifos.clear();
   sharedState.clear();
   sharedState.set('ui.lang', activeLang);
   sharedState.set('layout', activeProfile);
@@ -1278,6 +1293,7 @@ await test('multi-backlog: a worktree lists and edits the main checkout backlogs
   resetHost();
   disk.set('/main/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
   disk.set('/main/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  dirs.add('/main/.git');
   writeBacklogs({ s1: 'site' });
   activeSpace = { id: 's1', name: 'wt', folder: '/wt', machine: null, active: true, tabs: [] };
   activeFocus = { cwd: '/wt', space: 's1' };
@@ -1360,6 +1376,10 @@ await test('fix1: only regular files with exact names count; a lone custom list 
   resetHost();
   disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
   dirs.add('/repo/BACKLOG.dir.local.md');
+  disk.set('/repo/BACKLOG.link.local.md', '## Новые\n-[ ] link\n');
+  symlinks.add('/repo/BACKLOG.link.local.md');
+  disk.set('/repo/BACKLOG.pipe.local.md', '## Новые\n-[ ] pipe\n');
+  fifos.add('/repo/BACKLOG.pipe.local.md');
   disk.set('/repo/ BACKLOG.space.local.md', '## Новые\n-[ ] spaced\n');
   disk.set('/repo/BACKLOG.space2.local.md ', '## Новые\n-[ ] spaced2\n');
   const view = new Tasks();
@@ -1501,9 +1521,9 @@ await test('fix5: a list vanishing between enumeration and read falls back to ma
   writeBacklogs({ s1: 'site' });
   let hideSite = false;
   onExec = (cmd, args) => {
-    if (cmd === 'ls' && args[1] === '/repo') {
+    if (cmd === 'find' && args[0] === '/repo') {
       hideSite = true;
-      return { code: 0, stdout: 'BACKLOG.local.md\nBACKLOG.site.local.md\n', stderr: '' };
+      return { code: 0, stdout: '/repo/BACKLOG.local.md\n/repo/BACKLOG.site.local.md\n', stderr: '' };
     }
     return undefined;
   };
@@ -1553,32 +1573,34 @@ await test('fix5: a list deleted before an edit falls back to main without writi
   view.close();
 });
 
-await test('fix6: separate git dir linked worktree resolves to the main checkout', async () => {
+await test('fix6: separate git dir outside the checkout falls back to the current worktree, not metadata', async () => {
   resetHost();
-  disk.set('/main/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
-  disk.set('/main/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
-  dirs.add('/main');
-  dirs.add('/meta');
-  dirs.add('/wt');
+  disk.set('/gitdata/separate/BACKLOG.local.md', '## Новые\n-[ ] metadata task\n');
+  disk.set('/gitdata/separate/BACKLOG.site.local.md', '## Новые\n-[ ] metadata site\n');
+  disk.set('/projects/checkout/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/projects/checkout/BACKLOG.site.local.md', '## Новые\n-[ ] main site\n');
+  disk.set('/worktrees/linked/BACKLOG.local.md', '## Новые\n-[ ] wt main task\n');
+  disk.set('/worktrees/linked/BACKLOG.site.local.md', '## Новые\n-[ ] wt site task\n');
+  dirs.add('/gitdata/separate');
+  dirs.add('/projects/checkout');
+  dirs.add('/worktrees/linked');
   writeBacklogs({ s1: 'site' });
-  activeSpace = { id: 's1', name: 'wt', folder: '/wt', machine: null, active: true, tabs: [] };
-  activeFocus = { cwd: '/wt', space: 's1' };
+  activeSpace = { id: 's1', name: 'linked', folder: '/worktrees/linked', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/worktrees/linked', space: 's1' };
   onExec = (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'rev-parse' && args.includes('--git-common-dir')) return { code: 0, stdout: '/meta\n', stderr: '' };
-    if (cmd === 'git' && args[0] === 'worktree') return { code: 0, stdout: 'worktree /meta\nHEAD abc\nbranch refs/heads/main\n\nworktree /wt\nHEAD abc\nbranch refs/heads/feat\n', stderr: '' };
-    if (cmd === 'git' && args[0] === '-C' && args[1] === '/meta') return { code: 128, stdout: '', stderr: 'fatal: this operation must be run in a work tree' };
-    if (cmd === 'git' && args[0] === '-C' && args[1] === '/main' && args.includes('--path-format=absolute')) return { code: 0, stdout: '/meta\n', stderr: '' };
-    if (cmd === 'git' && args[0] === '-C' && args[1] === '/main' && args.includes('--show-toplevel')) return { code: 0, stdout: '/main\n', stderr: '' };
-    if (cmd === 'git' && args[0] === '-C' && args[1] === '/wt') return { code: 0, stdout: '/meta/worktrees/wt\n', stderr: '' };
+    if (cmd === 'git' && args[0] === 'rev-parse' && args.includes('--git-common-dir')) return { code: 0, stdout: '/gitdata/separate\n', stderr: '' };
+    if (cmd === 'git' && args[0] === 'worktree') return { code: 0, stdout: 'worktree /gitdata/separate\nHEAD abc\nbranch refs/heads/main\n\nworktree /worktrees/linked\nHEAD abc\nbranch refs/heads/feat\n', stderr: '' };
+    if (cmd === 'git' && args[0] === 'rev-parse' && args.includes('--show-toplevel')) return { code: 0, stdout: '/worktrees/linked\n', stderr: '' };
     return undefined;
   };
   const view = new Tasks();
   const { cx } = makeCx();
   view.init({}, cx);
   await flush();
-  assert.equal(view.root, '/main');
-  assert.equal(view.file, '/main/BACKLOG.site.local.md');
-  assert.equal(view.parsed.tasks[0].text, 'site task');
+  assert.equal(view.root, '/worktrees/linked');
+  assert.equal(view.file, '/worktrees/linked/BACKLOG.site.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'wt site task');
+  assert.ok(!readCalls.some((c) => c.path.startsWith('/gitdata/separate/')));
   view.close();
 });
 
@@ -1599,5 +1621,55 @@ await test('fix6: git worktree list failure does not fall back to show-toplevel'
   assert.equal(view.root, null);
   assert.ok(!execCalls.some((c) => c.cmd === 'git' && c.args.includes('--show-toplevel')));
   assert.ok(!readCalls.some((c) => c.path.endsWith('BACKLOG.local.md')));
+  view.close();
+});
+
+
+await test('fix2-3: stale release editor save/cancel/submit handlers do not touch another list', async () => {
+  resetHost();
+  const doneText = '## Сделано\n-[x] same\n';
+  disk.set('/repo/BACKLOG.local.md', doneText);
+  disk.set('/repo/BACKLOG.site.local.md', doneText);
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
+  elements.get('tasks-sec-done').events.on_click({}, cx);
+  renderSafely(view, cx);
+  elements.get('task-release-1').events.on_click({}, cx);
+  renderSafely(view, cx);
+  const mainSave = elements.get('task-release-save-1').events.on_click;
+  const mainCancel = elements.get('task-release-cancel-1').events.on_click;
+  const mainSubmit = view.releaseInput.events.submit;
+
+  elements.get('tasks-list-site').events.on_click({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  renderSafely(view, cx);
+  elements.get('task-release-1').events.on_click({}, cx);
+  assert.equal(view.editingTarget.file, '/repo/BACKLOG.site.local.md');
+  view.releaseInput.text = 'unsaved-site';
+
+  mainSave({}, cx);
+  await flush();
+  mainCancel({}, cx);
+  assert.equal(view.editingTarget?.file, '/repo/BACKLOG.site.local.md');
+  mainSubmit({}, cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), doneText);
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), doneText);
+
+  renderSafely(view, cx);
+  elements.get('tasks-list-local').events.on_click({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  renderSafely(view, cx);
+  elements.get('task-release-1').events.on_click({}, cx);
+  view.releaseInput.text = 'fresh-main';
+  mainSave({}, cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), doneText);
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), doneText);
   view.close();
 });

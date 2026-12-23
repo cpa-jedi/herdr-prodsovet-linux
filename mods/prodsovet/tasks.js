@@ -9,7 +9,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, shared, setShared, window, appHome } from "herdr";
-import { alpha, basename, join, native, openFile, parent, samePath, safeTheme } from "./filesystem.js";
+import { alpha, basename, join, native, openFile, samePath, safeTheme } from "./filesystem.js";
 
 const FILENAME = "BACKLOG.local.md";
 const COUNTS_KEY = "prodsovet.tasks.counts";
@@ -97,11 +97,11 @@ async function listRootFiles(root, on) {
   try {
     if (!on && window()?.platform === "windows") {
       const quoted = String(root).replace(/['‘’‚‛]/g, "$&$&");
-      const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force | Where-Object { -not $_.PSIsContainer } | ForEach-Object { $_.Name }) } '" + quoted + "'"], { on, timeout: 15000 });
+      const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -File | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { $_.Name }) } '" + quoted + "'"], { on, timeout: 15000 });
       if (r.code === 0) names = r.stdout.split(/\r?\n/);
     } else {
-      const r = await exec("ls", ["-1Ap", root], { on, timeout: 15000 });
-      if (r.code === 0) names = r.stdout.split(/\r?\n/);
+      const r = await exec("find", [root, "-maxdepth", "1", "-type", "f", "-name", "BACKLOG*.local.md"], { on, timeout: 15000 });
+      if (r.code === 0) names = r.stdout.split(/\r?\n/).filter(Boolean).map((p) => basename(p));
     }
   } catch { /* fall back to the main list */ }
   if (!names) return [MAIN_LIST];
@@ -420,12 +420,13 @@ export class Tasks {
     this.folded = new Set(["done"]);
     this.editingRelease = null;
     this.editingTarget = null;
+    this.releaseGen = 0;
+    this.editingGen = 0;
     this.winActive = window()?.active ?? true;
 
     this.newInput = InputState.new({ placeholder: L("New task…", "Новая задача…") });
     this.newInput.on("submit", (_e, cx) => this.addTask(cx));
     this.releaseInput = InputState.new({ placeholder: L("Release tag (empty clears)", "Тег выпуска (пусто — убрать)") });
-    this.releaseInput.on("submit", (_e, cx) => this.saveRelease(cx));
 
     this.refresh(cx);
     // Herdr does not re-render the block on project or focus switches, so poll
@@ -489,6 +490,7 @@ export class Tasks {
     this.parsed = emptyParsed();
     this.editingRelease = null;
     this.editingTarget = null;
+    this.editingGen = 0;
     this.publishCount(spaceId, null);
   }
 
@@ -497,6 +499,7 @@ export class Tasks {
     if (file !== this.file) {
       this.editingRelease = null;
       this.editingTarget = null;
+      this.editingGen = 0;
     }
     this.lists = lists;
     this.selected = selected;
@@ -604,6 +607,7 @@ export class Tasks {
     this.refreshPending = false;
     this.editingRelease = null;
     this.editingTarget = null;
+    this.editingGen = 0;
     this.newInput.set_value("");
     this.releaseInput.set_value("");
     this.state = place.cwd ? "loading" : "no-folder";
@@ -636,28 +640,18 @@ export class Tasks {
     return false;
   }
 
-  async findMainCheckout(commonDir, cwd, on) {
-    const seen = new Set();
-    for (const folder of [parent(commonDir), parent(cwd)]) {
-      if (!folder || seen.has(folder)) continue;
-      seen.add(folder);
-      let listed;
-      try { listed = await exec("ls", ["-1Ap", folder], { on, timeout: 15000 }); } catch { continue; }
-      if (listed.code !== 0) continue;
-      for (const entry of (listed.stdout ?? "").split(/\r?\n/)) {
-        if (!entry.endsWith("/")) continue;
-        const candidate = join(folder, entry.slice(0, -1));
-        if (seen.has(candidate) || samePath(candidate, commonDir)) continue;
-        seen.add(candidate);
-        let gitDir;
-        try { gitDir = await exec("git", ["-C", candidate, "rev-parse", "--path-format=absolute", "--git-dir"], { on, timeout: 15000 }); } catch { continue; }
-        if (gitDir.code !== 0 || !samePath(native((gitDir.stdout ?? "").trim()), commonDir)) continue;
-        let top;
-        try { top = await exec("git", ["-C", candidate, "rev-parse", "--show-toplevel"], { on, timeout: 15000 }); } catch { continue; }
-        if (top.code === 0 && samePath(native((top.stdout ?? "").trim()), candidate)) return candidate;
+  async hasGitEntry(dir, on) {
+    const target = join(dir, ".git");
+    try {
+      if (!on && window()?.platform === "windows") {
+        const r = await exec("powershell", ["-NoProfile", "-Command", "if (Test-Path -LiteralPath $args[0]) { exit 0 } else { exit 1 }", target], { timeout: 8000 });
+        return r.code === 0;
       }
+      const r = await exec("test", ["-e", target], { on, timeout: 8000 });
+      return r.code === 0;
+    } catch {
+      return false;
     }
-    return null;
   }
 
   async resolveRoot(place, context) {
@@ -674,12 +668,14 @@ export class Tasks {
     const line = (wt.stdout ?? "").split(/\r?\n/).find((row) => row.startsWith("worktree "));
     const first = line ? line.slice("worktree ".length).trim() : "";
     if (!first) return null;
-    const top = await exec("git", ["-C", first, "rev-parse", "--show-toplevel"], { on: place.on, timeout: 15000 });
+    if (await this.hasGitEntry(first, place.on)) {
+      if (!this.current(context)) return undefined;
+      return native(first);
+    }
+    const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: place.cwd, on: place.on, timeout: 15000 });
     if (!this.current(context)) return undefined;
     if (top.code === 0 && top.stdout.trim()) return native(top.stdout.trim());
-    const found = await this.findMainCheckout(native(commonOut), place.cwd, place.on);
-    if (!this.current(context)) return undefined;
-    return native(found || first);
+    return null;
   }
 
   syncBacklogs(cx) {
@@ -711,6 +707,7 @@ export class Tasks {
     this.note = null;
     this.editingRelease = null;
     this.editingTarget = null;
+    this.editingGen = 0;
     cx?.notify?.();
     cx.spawn(async (acx) => {
       try {
@@ -846,6 +843,7 @@ export class Tasks {
             this.setContent(fresh, spaceId);
             this.editingRelease = null;
             this.editingTarget = null;
+            this.editingGen = 0;
             this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
             return;
           }
@@ -862,6 +860,7 @@ export class Tasks {
             if (!this.current(context)) return;
             this.editingRelease = null;
             this.editingTarget = null;
+            this.editingGen = 0;
             if (latest !== null) {
               this.setContent(latest, spaceId);
               this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
@@ -912,6 +911,7 @@ export class Tasks {
         if (this.editingRelease === task.lineIndex) {
           this.editingRelease = null;
           this.editingTarget = null;
+          this.editingGen = 0;
         }
       },
     });
@@ -927,27 +927,46 @@ export class Tasks {
     if (this.editingRelease === task.lineIndex) {
       this.editingRelease = null;
       this.editingTarget = null;
+      this.editingGen = 0;
       cx?.notify?.();
       return;
     }
+    const gen = ++this.releaseGen;
     this.editingRelease = task.lineIndex;
     this.editingTarget = target;
+    this.editingGen = gen;
     this.releaseInput.set_value(task.release ?? "");
+    this.releaseInput.on("submit", (_e, ecx) => this.saveReleaseFor(target, gen, ecx));
     cx?.timer?.after?.(20, () => this.releaseInput.focus());
     cx?.notify?.();
   }
 
-  saveRelease(cx) {
-    if (!this.editingTarget || !this.current(this.editingTarget.context) || this.editingTarget.file !== this.file) return;
-    const target = this.editingTarget;
+  cancelRelease(target, gen, cx) {
+    if (gen !== this.editingGen || this.editingTarget !== target) return;
+    this.editingRelease = null;
+    this.editingTarget = null;
+    this.editingGen = 0;
+    cx?.notify?.();
+  }
+
+  saveReleaseFor(target, gen, cx) {
+    if (!target || gen !== this.editingGen || this.editingTarget !== target) return;
+    if (!this.current(target.context) || target.file !== this.file) return;
     const value = this.releaseInput.value();
     this.mutate(cx, (fresh) => setTaskReleaseInText(fresh, target, value), {
       context: target.context,
       onSuccess: () => {
-        this.editingRelease = null;
-        this.editingTarget = null;
+        if (this.editingGen === gen) {
+          this.editingRelease = null;
+          this.editingTarget = null;
+          this.editingGen = 0;
+        }
       },
     });
+  }
+
+  saveRelease(cx) {
+    this.saveReleaseFor(this.editingTarget, this.editingGen, cx);
   }
 
   // ── drawing ──
@@ -988,8 +1007,10 @@ export class Tasks {
   taskRow(t, task, ctxSnap, rawSnap) {
     const canEdit = !this.on;
     const isDone = task.status === "done";
-    const editing = this.editingRelease === task.lineIndex;
     const target = this.makeTarget(task, ctxSnap, rawSnap);
+    const editing = this.editingRelease === task.lineIndex && this.editingTarget?.file === target.file;
+    const editorTarget = this.editingTarget;
+    const editorGen = this.editingGen;
     const nextHint = task.status === "new"
       ? L("Mark in progress", "Отметить «в работе»")
       : task.status === "wip"
@@ -1021,8 +1042,7 @@ export class Tasks {
       h_flex().id(`task-release-editor-${task.lineIndex}`).flex_none().min_w(0).pl(26).pr(4).pb(4).gap(4).items_center()
         .on_key_down((e, cx) => {
           if (e.key === "escape" && this.current(ctxSnap)) {
-            this.editingRelease = null;
-            this.editingTarget = null;
+            this.cancelRelease(editorTarget, editorGen, cx);
             cx.stop_propagation();
             cx.notify();
           }
@@ -1030,11 +1050,11 @@ export class Tasks {
         .child(div().flex_1().min_w(0).child(this.field(t, Input.new(this.releaseInput).h(18).text_size(fontSize("files.meta")).text_color(t.foreground))))
         .child(div().id(`task-release-save-${task.lineIndex}`).h(24).px(6).flex_none().flex().items_center().rounded(radius(4))
           .border_1().border_color(t.border).text_size(fontSize("files.meta")).text_color(t.foreground)
-          .when(!this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { if (this.current(ctxSnap)) this.saveRelease(cx); }))
+          .when(!this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.saveReleaseFor(editorTarget, editorGen, cx)))
           .child("↵"))
         .child(div().id(`task-release-cancel-${task.lineIndex}`).h(24).px(6).flex_none().flex().items_center().rounded(radius(4))
           .text_size(fontSize("files.meta")).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { if (this.current(ctxSnap)) { this.editingRelease = null; this.editingTarget = null; cx.notify(); } })
+          .on_click((_e, cx) => this.cancelRelease(editorTarget, editorGen, cx))
           .child("×")),
     ];
   }

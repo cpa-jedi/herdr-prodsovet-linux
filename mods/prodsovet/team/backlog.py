@@ -13,14 +13,16 @@ is stored per project tab (space id from the terminal's herdr.space label) in
 $HERDR_APP_HOME/data/prodsovet/backlogs.json (default ~/.config/herdr-app),
 written atomically through a temporary file and rename under an exclusive
 flock on backlogs.json.lock. Requires HC_TERMINAL_ID; cwd and the space label
-come from `hc get <id> --json`. Worktrees use the main checkout's root from
-`git worktree list --porcelain`, like the TASKS panel.
+come from `hc get <id> --json`. The first `git worktree list --porcelain`
+entry is used as the main checkout only when it contains `.git`, otherwise
+the current worktree from `git rev-parse --show-toplevel`, like the TASKS panel.
 """
 import contextlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,6 +51,13 @@ class BacklogError(Exception):
 
 def is_custom_name(name):
     return isinstance(name, str) and name not in RESERVED_NAMES and bool(LIST_NAME_RE.fullmatch(name))
+
+
+def is_regular_file(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def list_name_from_file(name):
@@ -128,20 +137,20 @@ def _file_lock(path):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _atomic_replace(path, data):
+def _write_temp(path, data):
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+    return tmp
 
 
 def write_selection(space_id, name, env=None):
@@ -157,10 +166,22 @@ def write_selection(space_id, name, env=None):
             else:
                 spaces[space_id] = name
             data = serialize_backlogs(spaces).encode("utf-8")
-            if read_raw(path) != raw:
-                continue
-            _atomic_replace(path, data)
-            return
+            tmp = _write_temp(path, data)
+            try:
+                if read_raw(path) != raw:
+                    continue
+                try:
+                    os.replace(tmp, path)
+                except OSError:
+                    continue
+                tmp = None
+                return
+            finally:
+                if tmp is not None:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
     raise BacklogError("Не удалось сохранить выбор списка: backlogs.json часто меняется.")
 
 
@@ -194,58 +215,6 @@ def terminal_context(env=None, run=subprocess.run):
     if not isinstance(space_id, str) or not space_id.strip():
         raise BacklogError("У терминала нет метки herdr.space в hc get.")
     return os.path.normpath(cwd.strip()), space_id.strip()
-
-
-def _find_main_checkout(common_dir, cwd, run):
-    """Separate git dirs report the metadata dir as the first worktree entry.
-    Find the real main checkout by its git-dir equal to the common dir."""
-    parents = []
-    for folder in (os.path.dirname(common_dir), os.path.dirname(cwd)):
-        if folder and folder not in parents:
-            parents.append(folder)
-    seen = set()
-    common_norm = os.path.normcase(os.path.normpath(common_dir))
-    for folder in parents:
-        try:
-            entries = list(os.scandir(folder))
-        except OSError:
-            continue
-        for entry in entries:
-            try:
-                if not entry.is_dir(follow_symlinks=False):
-                    continue
-            except OSError:
-                continue
-            candidate = os.path.normpath(entry.path)
-            key = os.path.normcase(candidate)
-            if key == common_norm or key in seen:
-                continue
-            seen.add(key)
-            try:
-                git_dir = run(
-                    ["git", "-C", candidate, "rev-parse", "--path-format=absolute", "--git-dir"],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if git_dir.returncode != 0:
-                continue
-            if os.path.normcase(os.path.normpath((git_dir.stdout or "").strip())) != common_norm:
-                continue
-            try:
-                top = run(
-                    ["git", "-C", candidate, "rev-parse", "--show-toplevel"],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if top.returncode == 0 and os.path.normcase(os.path.normpath((top.stdout or "").strip())) == key:
-                return candidate
-    return None
 
 
 def project_root(cwd, run=subprocess.run):
@@ -283,28 +252,22 @@ def project_root(cwd, run=subprocess.run):
         if line.startswith("worktree "):
             first = line[len("worktree "):].strip()
             break
-    if not first:
-        raise BacklogError("Не удалось определить основной checkout: пустой git worktree list")
+    if first and os.path.exists(os.path.join(first, ".git")):
+        return os.path.normpath(first)
     try:
-        top = run(["git", "-C", first, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
-        top = None
-    if top is not None and top.returncode == 0 and (top.stdout or "").strip():
-        return os.path.normpath(top.stdout.strip())
-    found = _find_main_checkout(common_out, cwd, run)
-    return os.path.normpath(found or first)
+        top = run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BacklogError(f"Не удалось запустить git: {error}")
+    top_out = (top.stdout or "").strip()
+    if top.returncode == 0 and top_out:
+        return os.path.normpath(top_out)
+    raise BacklogError("Не удалось определить корень проекта: git rev-parse --show-toplevel")
 
 
 def list_lists(root):
     try:
         with os.scandir(root) as entries:
-            names = []
-            for entry in entries:
-                try:
-                    if entry.is_file(follow_symlinks=False):
-                        names.append(entry.name)
-                except OSError:
-                    continue
+            names = [entry.name for entry in entries if is_regular_file(os.path.join(root, entry.name))]
     except OSError as error:
         raise BacklogError(f"Не удалось прочитать папку проекта {root}: {error}")
     has_main = False
@@ -335,11 +298,11 @@ def cmd_current(root, space_id, env):
     spaces = read_spaces(env)
     selected = selected_name(spaces, space_id)
     path = os.path.join(root, file_name_for(selected))
-    if selected != MAIN and not os.path.isfile(path):
+    if selected != MAIN and not is_regular_file(path):
         print(f"Список {selected} не найден, показан основной.", file=sys.stderr)
         print(os.path.join(root, MAIN_FILE))
         return 0
-    if selected == MAIN and not os.path.isfile(path):
+    if selected == MAIN and not is_regular_file(path):
         print(f"Файл {MAIN_FILE} не найден.", file=sys.stderr)
     print(path)
     return 0
@@ -352,7 +315,7 @@ def cmd_use(root, space_id, name, env):
         target = name
     else:
         raise BacklogError(f"Неверное имя списка: {name}")
-    if not os.path.isfile(os.path.join(root, file_name_for(target))):
+    if not is_regular_file(os.path.join(root, file_name_for(target))):
         raise BacklogError(f"Файл не найден: {file_name_for(target)}")
     write_selection(space_id, target, env)
     label = "основной" if target == MAIN else target

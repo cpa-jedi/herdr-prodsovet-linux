@@ -286,11 +286,26 @@ class BacklogToolTests(unittest.TestCase):
 
 
     def test_lists_only_regular_files_with_exact_names_and_reserved_main(self):
-        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
-        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        main_file = self.project / "BACKLOG.local.md"
+        site_file = self.project / "BACKLOG.site.local.md"
+        main_file.write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        site_file.write_text("## Новые\n-[ ] site\n", encoding="utf-8")
         (self.project / "BACKLOG.main.local.md").write_text("## Новые\n-[ ] reserved main\n", encoding="utf-8")
         (self.project / "BACKLOG.local.local.md").write_text("## Новые\n-[ ] reserved local\n", encoding="utf-8")
         (self.project / "BACKLOG.dir.local.md").mkdir()
+        link_file = self.project / "BACKLOG.link.local.md"
+        has_link = False
+        try:
+            link_file.symlink_to(site_file)
+            has_link = True
+        except (OSError, NotImplementedError):
+            pass
+        fifo_file = self.project / "BACKLOG.pipe.local.md"
+        if hasattr(os, "mkfifo"):
+            try:
+                os.mkfifo(fifo_file)
+            except OSError:
+                pass
         if os.name != "nt":
             (self.project / " BACKLOG.space.local.md").write_text("## Новые\n-[ ] spaced\n", encoding="utf-8")
         payload = hc_payload(self.project)
@@ -303,14 +318,21 @@ class BacklogToolTests(unittest.TestCase):
             ["* local  BACKLOG.local.md", "  site  BACKLOG.site.local.md"],
         )
 
-        rc, _out, err = run_main(["use", "dir"], self.env, payload)
-        self.assertEqual(rc, 1)
-        self.assertTrue(err.strip())
+        for name in ("dir", "link", "pipe"):
+            rc, _out, err = run_main(["use", name], self.env, payload)
+            self.assertEqual(rc, 1, name)
+            self.assertTrue(err.strip(), name)
+        if has_link:
+            write_backlogs_file(self.app_home, {"space-a": "link"})
+            rc, out, err = run_main(["current"], self.env, payload)
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.strip(), str(main_file))
+            self.assertIn("Список link не найден, показан основной", err)
 
         rc, _out, _err = run_main(["use", "main"], self.env, payload)
         self.assertEqual(rc, 0)
         rc, out, _err = run_main(["current"], self.env, payload)
-        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertEqual(out.strip(), str(main_file))
         self.assertEqual(json.loads(self.backlogs_path().read_text(encoding="utf-8"))["spaces"], {})
 
     def test_single_custom_list_without_main_is_listed_and_usable(self):
@@ -393,25 +415,59 @@ class BacklogToolTests(unittest.TestCase):
         self.assertEqual(data["spaces"], {"other": "site", "ext": "site", "a": "site"})
         self.assertGreaterEqual(calls["n"], 4)
 
-    def test_separate_git_dir_worktree_uses_main_checkout(self):
+    def test_write_rechecks_after_temp_fsync(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        write_backlogs_file(self.app_home, {"other": "site"})
+        original_write_temp = backlog._write_temp
+        calls = {"n": 0}
+
+        def hooked(path, data):
+            tmp = original_write_temp(path, data)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                write_backlogs_file(self.app_home, {"other": "site", "ext": "site"})
+            return tmp
+
+        with patch.object(backlog, "_write_temp", side_effect=hooked):
+            backlog.write_selection("a", "site", env=self.env)
+        data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
+        self.assertEqual(data["spaces"], {"other": "site", "ext": "site", "a": "site"})
+        self.assertGreaterEqual(calls["n"], 2)
+        self.assertEqual(
+            sorted(path.name for path in self.backlogs_path().parent.iterdir()),
+            ["backlogs.json", "backlogs.json.lock"],
+        )
+
+    def test_separate_git_dir_outside_checkout_uses_current_worktree(self):
         def git(cwd, *args):
             res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 0, res.stderr)
             return res.stdout.strip()
 
         base = Path(self.tmp.name)
-        main = base / "main"
-        metadata = base / "metadata"
-        worktree = base / "wt"
-        subprocess.run(["git", "init", "-b", "main", "--separate-git-dir", str(metadata), str(main)], capture_output=True, text=True, check=True)
+        main = base / "projects" / "checkout"
+        metadata = base / "gitdata" / "separate"
+        worktree = base / "worktrees" / "linked"
+        for folder in (main.parent, metadata.parent, worktree.parent):
+            folder.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "init", "-b", "main", "--separate-git-dir", str(metadata), str(main)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         git(main, "config", "user.email", "dev@example.com")
         git(main, "config", "user.name", "Dev")
         (main / "a.txt").write_text("hi\n", encoding="utf-8")
         git(main, "add", "a.txt")
         git(main, "commit", "-m", "init")
-        git(main, "worktree", "add", "-b", "feat", str(worktree))
-        (main / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
-        (main / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        git(main, "worktree", "add", "-b", "feature", str(worktree))
+
+        (main / "BACKLOG.local.md").write_text("## Новые\n-[ ] main task\n", encoding="utf-8")
+        (metadata / "BACKLOG.local.md").write_text("## Новые\n-[ ] metadata task\n", encoding="utf-8")
+        (worktree / "BACKLOG.local.md").write_text("## Новые\n-[ ] wt main task\n", encoding="utf-8")
+        (worktree / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] wt site task\n", encoding="utf-8")
 
         payload = hc_payload(worktree, "space-wt")
         rc, out, err = run_main(["list"], self.env, payload)
@@ -421,11 +477,11 @@ class BacklogToolTests(unittest.TestCase):
             ["* local  BACKLOG.local.md", "  site  BACKLOG.site.local.md"],
         )
         rc, out, _err = run_main(["current"], self.env, payload)
-        self.assertEqual(out.strip(), str(main / "BACKLOG.local.md"))
+        self.assertEqual(out.strip(), str(worktree / "BACKLOG.local.md"))
         rc, _out, _err = run_main(["use", "site"], self.env, payload)
         self.assertEqual(rc, 0)
         rc, out, _err = run_main(["current"], self.env, payload)
-        self.assertEqual(out.strip(), str(main / "BACKLOG.site.local.md"))
+        self.assertEqual(out.strip(), str(worktree / "BACKLOG.site.local.md"))
 
     def test_worktree_list_error_does_not_guess_root(self):
         calls = []
