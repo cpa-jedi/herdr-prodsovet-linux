@@ -118,10 +118,10 @@ workflows, read, create and edit issues through your `gh`, and track project tas
 `BACKLOG.local.md` (or another `BACKLOG.<name>.local.md` in the same folder) at the project
 root (Git or a plain folder; worktrees use the main checkout) right beside the terminal (quick
 capture into `## Новые`, status cycling, move to `## Сделано`, and release tags, keeping
-untouched lines byte-for-byte intact). The chosen list is remembered per project tab, with a
-switcher in the panel header when there is more than one, and `team/backlog.py list|current|use`
-lets an agent pick the list for its tab; on the local machine
-the `+` button in that header creates a new list and selects it. While Changes is on screen
+untouched lines byte-for-byte intact). The chosen list is remembered per project tab; the open list's
+name under the panel header opens a menu of lists with, on the local machine, an item that
+creates a new one, and `team/backlog.py list|current|use` lets an agent pick the list for its
+tab. While Changes is on screen
 it suggests a commit subject by itself: this runs your own Codex CLI, if it is
 installed, and sends excerpts of the diff through your Codex account. Without Codex it
 runs your Claude Code once (`claude -p` with Haiku, no tools) and sends them through your

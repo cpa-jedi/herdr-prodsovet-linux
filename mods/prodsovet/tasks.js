@@ -427,6 +427,7 @@ export class Tasks {
     this.newInput = InputState.new({ placeholder: L("New task…", "Новая задача…") });
     this.newInput.on("submit", (_e, cx) => this.addTask(cx));
     this.releaseInput = InputState.new({ placeholder: L("Release tag (empty clears)", "Тег выпуска (пусто — убрать)") });
+    this.listMenu = false;
     this.addingList = false;
     this.listInput = InputState.new({ placeholder: L("New list name", "Имя нового списка") });
     this.listInput.on("submit", (_e, cx) => this.createList(cx));
@@ -613,6 +614,7 @@ export class Tasks {
     this.editingGen = 0;
     this.newInput.set_value("");
     this.releaseInput.set_value("");
+    this.listMenu = false;
     this.addingList = false;
     this.listInput.set_value("");
     this.state = place.cwd ? "loading" : "no-folder";
@@ -1056,6 +1058,13 @@ export class Tasks {
     return div().size(12).flex_none().rounded(radius(2)).border_1().border_color(t.dim);
   }
 
+  menuItem(t, id, label, checked, fn) {
+    return h_flex().id(id).flex_none().h(22).px(6).gap(6).items_center().min_w(0).rounded(radius(4)).cursor_pointer()
+      .text_size(fontSize("files.meta")).text_color(checked ? t.accent : t.foreground).hover((s) => s.bg(t.hover)).on_click(fn)
+      .child(div().w(12).flex_none().child(checked ? "✓" : ""))
+      .child(div().min_w(0).truncate().child(label));
+  }
+
   sectionTitle(sec) {
     if (sec.kind === "new") return labelFont() ? L("NEW", "НОВЫЕ") : L("New", "Новые");
     if (sec.kind === "later") return labelFont() ? L("LATER", "ПОТОМ") : L("Later", "Потом");
@@ -1154,11 +1163,11 @@ export class Tasks {
     const fileSnap = this.file;
     const onSnap = this.on;
     const listsSnap = listChoices(this.lists);
-    const selectedSnap = this.selected;
     const openNameSnap = this.openName;
     const missingSnap = this.missingList;
     const fileLabel = fileSnap ? basename(fileSnap) : FILENAME;
-    const showLists = Boolean(fileSnap) && (!onSnap || listsSnap.length > 1 || selectedSnap !== MAIN_LIST || openNameSnap !== MAIN_LIST);
+    const showLists = Boolean(fileSnap) && (!onSnap || listsSnap.length > 1);
+    const listLabel = (name) => (name === MAIN_LIST ? L("main", "основной") : name);
     const t = safeTheme(theme());
     const head = (text) => div().font_weight(appearance().weights.semibold).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(text);
     const message = this.state === "no-folder"
@@ -1187,31 +1196,34 @@ export class Tasks {
           if (this.current(ctxSnap)) openFile(fileSnap, onSnap, ctxSnap.space);
         })))
         .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.refresh(cx))))
-      .when(showLists, (el) => el.child(h_flex().id("tasks-lists").flex_none().min_w(0).px(10).py(4).gap(4).items_center().border_b(1).border_color(t.border)
-        .child(div().id("tasks-open-name").min_w(0).truncate().text_size(fontSize("files.meta")).text_color(t.dim).child(fileLabel))
-        .child(div().flex_1().min_w(0))
-        .when(listsSnap.length > 1, (row) => row.children(listsSnap.map((name) => {
-          const active = name === openNameSnap;
-          return div().id(`tasks-list-${name}`).flex_none().h(20).px(6).flex().items_center().rounded(radius(4))
-            .border_1().border_color(active ? t.accent : t.border)
-            .bg(active ? alpha(t.accent, "18") : t.background)
-            .text_size(fontSize("files.badge")).text_color(active ? t.accent : t.dim)
-            .cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { if (this.current(ctxSnap) && !active) this.selectList(name, cx); })
-            .child(name === MAIN_LIST ? L("main", "основной") : name);
-        }))))
-        .when(!onSnap, (row) => row.child(div().id("tasks-list-add").flex_none().h(20).px(6).flex().items_center().rounded(radius(4))
-          .border_1().border_color(t.border).text_size(fontSize("files.badge")).text_color(t.dim)
-          .tooltip(L("New list", "Новый список")).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .when(showLists, (el) => el.child(h_flex().id("tasks-lists").flex_none().min_w(0).px(10).py(4).items_center().border_b(1).border_color(t.border)
+        .child(h_flex().id("tasks-lists-button").min_w(0).h(20).px(6).gap(4).items_center().rounded(radius(4)).border_1().border_color(t.border)
+          .text_size(fontSize("files.badge")).text_color(t.foreground).tooltip(fileLabel).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => {
             if (!this.current(ctxSnap)) return;
-            this.addingList = !this.addingList;
+            this.listMenu = !this.listMenu && !this.addingList;
+            this.addingList = false;
             this.note = null;
-            this.listInput.set_value("");
-            if (this.addingList) cx.timer?.after?.(20, () => this.listInput.focus());
             cx.notify();
           })
-          .child("+"))))
+          .child(div().min_w(0).truncate().child(listLabel(openNameSnap)))
+          .child(div().flex_none().text_color(t.dim).child("▾")))))
+      .when(showLists && this.listMenu, (el) => el.child(v_flex().id("tasks-lists-menu").flex_none().min_w(0).px(10).py(4).gap(1).border_b(1).border_color(t.border)
+        .children(listsSnap.map((name) => this.menuItem(t, `tasks-list-item-${name}`, listLabel(name), name === openNameSnap, (_e, cx) => {
+          if (!this.current(ctxSnap)) return;
+          this.listMenu = false;
+          if (name !== openNameSnap) this.selectList(name, cx);
+          cx.notify();
+        })))
+        .when(!onSnap, (menu) => menu.child(this.menuItem(t, "tasks-lists-add", L("New list…", "Новый список…"), false, (_e, cx) => {
+          if (!this.current(ctxSnap)) return;
+          this.listMenu = false;
+          this.addingList = true;
+          this.note = null;
+          this.listInput.set_value("");
+          cx.timer?.after?.(20, () => this.listInput.focus());
+          cx.notify();
+        })))))
       .when(this.addingList && !onSnap && Boolean(fileSnap), (el) => el.child(div().id("tasks-list-new").flex_none().p(6).border_b(1).border_color(t.border)
         .child(this.field(t, Input.new(this.listInput).h(20).text_size(12).text_color(t.foreground)))))
       .when(ready && canEdit, (el) => el.child(div().flex_none().p(6).border_b(1).border_color(t.border)
