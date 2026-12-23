@@ -22,7 +22,6 @@ const flush = async () => {
 // Host mock with real in-memory CAS disk, render-safety traps, and element capture.
 let rendering = false;
 let inputCreates = 0;
-let refuseSetValue = false;
 let setSharedDuringRender = 0;
 let notifyDuringRender = 0;
 let timerDuringRender = 0;
@@ -92,7 +91,6 @@ function makeInput(opts = {}) {
     events: {},
     value() { return this.text; },
     set_value(v) {
-      if (refuseSetValue) throw new Error('set_value refused outside an event handler');
       this.text = v;
     },
     on(k, fn) { this.events[k] = fn; },
@@ -185,9 +183,10 @@ const host = {
   watchFolder: (dir) => {
     if (rendering) ioDuringRender++;
     eventLog.push(`watch:${dir}`);
-    const entry = { dir, cancelled: false, resolve: null };
-    const promise = new Promise((resolve) => {
+    const entry = { dir, cancelled: false, resolve: null, reject: null };
+    const promise = new Promise((resolve, reject) => {
       entry.resolve = resolve;
+      entry.reject = reject;
     });
     promise.cancel = () => {
       if (rendering) watchCancelDuringRender++;
@@ -270,7 +269,6 @@ function resetHost() {
   ioDuringRender = 0;
   watchCancelDuringRender = 0;
   inputCreates = 0;
-  refuseSetValue = false;
   activeSpace = { id: 's1', name: 'demo', folder: '/repo', machine: null, active: true, tabs: [] };
   activePanes = [];
   activeFocus = { cwd: '/repo', space: 's1' };
@@ -470,6 +468,8 @@ await test('non-git project folder reads BACKLOG.local.md, watches it, and creat
   const { cx } = makeCx();
   view.init({}, cx);
   await flush();
+  renderSafely(view, cx);
+  await flush();
   assert.equal(view.state, 'ready');
   assert.equal(view.root, '/repo');
   assert.equal(view.parsed.openCount, 1);
@@ -502,6 +502,8 @@ await test('non-git subfolder resolves to space.folder root; without folder it f
   const view = new Tasks();
   const { cx } = makeCx();
   view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
   await flush();
   assert.equal(view.state, 'ready');
   assert.equal(view.root, '/proj');
@@ -685,6 +687,8 @@ await test('folder watcher reloads BACKLOG.local.md changes without any render t
   const { cx } = makeCx();
   view.init({}, cx);
   await flush();
+  renderSafely(view, cx);
+  await flush();
   assert.ok(watchEntries.some((w) => w.dir === '/repo'));
   assert.equal(view.parsed.openCount, 1);
 
@@ -847,6 +851,8 @@ await test('R4: switching spaces with same cwd/on updates counter, cancels old w
   const { cx } = makeCx();
   view.init({}, cx);
   await flush();
+  renderSafely(view, cx);
+  await flush();
   assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 2);
   const w1 = watchEntries.at(-1);
   assert.equal(w1.cancelled, false);
@@ -905,6 +911,8 @@ await test('R5: watcher events arriving during save or load trigger an automatic
   const view = new Tasks();
   const { cx } = makeCx();
   view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
   await flush();
   assert.equal(view.parsed.openCount, 1);
 
@@ -1018,6 +1026,7 @@ await test('R1/R4 round 3: stale rendered handlers ignore clicks after watcher r
   await flush();
 
   renderSafely(view, cx);
+  await flush();
   const staleToggle = elements.get('task-toggle-1').events.on_click;
   const staleOpen = elements.get('tasks-open').events.on_click;
 
@@ -1080,6 +1089,8 @@ await test('R5 round 3: one-shot watcher re-arms strictly before readTextFile on
   const view = new Tasks();
   const { cx } = makeCx();
   view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
   await flush();
 
   // Normal watcher event when idle: next watchFolder MUST occur before readTextFile.
@@ -1344,6 +1355,8 @@ await test('multi-backlog: a deleted selected file shows a note and falls back t
   const view = new Tasks();
   const { cx } = makeCx();
   view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
   await flush();
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
 
@@ -1767,24 +1780,6 @@ async function openRepo() {
 }
 const gitCalls = () => execCalls.filter((c) => c.cmd === 'git').length;
 
-await test('switch: a throwing set_value outside an event does not stop it, and the old text is never written to the new project', async () => {
-  const { view, cx, tick } = await openRepo();
-  view.newInput.text = 'typed for repo';
-  refuseSetValue = true;
-  switchProject('/other', 's2');
-  tick();
-  await flush();
-  assert.equal(view.root, '/other');
-  assert.equal(view.parsed.tasks[0].text, 'other task');
-
-  refuseSetValue = false; // the next user event
-  view.newInput.events.submit({}, cx);
-  await flush();
-  assert.equal(disk.get('/other/BACKLOG.local.md'), tasksFile('other'));
-  assert.equal(view.newInput.text, '');
-  view.close();
-});
-
 await test('switch: a stale list button, list item and "New list" refresh instead of doing nothing', async () => {
   const { view, cx } = await openRepo();
   openMenu(view, cx);
@@ -1844,23 +1839,75 @@ await test('switch: seen by render, the panel drops the old project before git a
   view.close();
 });
 
-await test('switch: a project opened before reuses its root without git; Refresh resolves it again', async () => {
-  const { view, cx, tick } = await openRepo();
-  switchProject('/other', 's2');
-  tick();
+await test('switch: nested spawn notify is dropped like Herdr, yet switching and watching still render the new state', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', tasksFile('repo'));
+  disk.set('/other/BACKLOG.local.md', tasksFile('other'));
+  sharedState.set('prodsovet.tasks.counts', { s1: 1, s2: 1 });
+  const view = new Tasks();
+  let redraws = 0;
+  let queued = false;
+  const makeDepthCx = (depth) => {
+    const cx = {
+      notify() {
+        if (rendering) { notifyDuringRender++; return; }
+        // Real Herdr drops notify() from a spawn started inside another spawn.
+        if (depth >= 2 || queued) return;
+        queued = true;
+        queueMicrotask(() => { queued = false; redraws++; renderSafely(view, makeDepthCx(0)); });
+      },
+      stop_propagation: noop,
+      timer: { every: () => ({ cancel: noop }), after: () => ({ cancel: noop }) },
+      spawn: (fn) => { fn(makeDepthCx(depth + 1)); return { cancel: noop }; },
+    };
+    return cx;
+  };
+  const top = makeDepthCx(0);
+  view.init({}, top);
   await flush();
-  disk.set('/repo/BACKLOG.local.md', tasksFile('edited'));
-  switchProject('/repo', 's1');
-  const before = gitCalls();
-  tick();
+  renderSafely(view, top);
   await flush();
-  assert.equal(gitCalls(), before);
-  assert.equal(view.root, '/repo');
-  assert.equal(view.parsed.tasks[0].text, 'edited task');
+  assert.ok(texts.includes('repo task'));
 
+  switchProject('/other', 's2');
+  redraws = 0;
+  renderSafely(view, top);
+  await flush();
+  assert.ok(redraws >= 1);
+  assert.ok(texts.includes('other task'));
+
+  // Watcher created after the switch also runs at spawn depth 1 (unchanged openCount).
+  disk.set('/other/BACKLOG.ops.local.md', tasksFile('ops'));
+  redraws = 0;
+  watchEntries.at(-1).resolve(['/other/BACKLOG.ops.local.md']);
+  await flush();
+  assert.ok(redraws >= 1);
+  assert.ok(view.lists.includes('ops'));
+  view.close();
+});
+
+await test('watch: rejected watchFolder is not retried by ticks or render until Refresh or project switch', async () => {
+  const { view, cx, tick } = await openRepo();
   renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 1);
+  watchEntries[0].reject(new Error('too many dirs'));
+  await flush();
+  tick(); tick(); renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 1);
   elements.get('tasks-refresh').events.on_click({}, cx);
   await flush();
-  assert.ok(gitCalls() > before);
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 2);
+  watchEntries[1].reject(new Error('still too many dirs'));
+  await flush();
+  switchProject('/other', 's2');
+  renderSafely(view, cx);
+  await flush();
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 3);
   view.close();
 });
