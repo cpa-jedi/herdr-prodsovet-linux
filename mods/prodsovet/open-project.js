@@ -2,8 +2,8 @@
 // Choose an explicit machine, folder and first session; reuse an open checkout.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { spaces, machines, knownAgents, pickFolder, exec, run, theme, props, closeOverlay, shared, setShared, home } from "herdr";
-import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha, safeTheme } from "./filesystem.js";
+import { spaces, machines, knownAgents, pickFolder, exec, run, theme, props, closeOverlay, shared, setShared, home, appHome, checking } from "herdr";
+import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha, safeTheme, python } from "./filesystem.js";
 import { inspectCheckout, pathKey, leaf } from "./project-model.js";
 import { preferredSpace } from "./project-context.js";
 import { L, radius, appearance, fontSize } from "./appearance.js";
@@ -11,6 +11,7 @@ import { px, glitchy } from "./agency.js";
 import { mono, tint, stepLabel, kbd, glyphTile } from "./project-ui.js";
 import { roles } from "./roles.js";
 import * as R from "./roles-model.js";
+import * as S from "./skills-model.js";
 import { EFFORTS, MODEL_SUGGESTIONS, launchSpec } from "./agent-launch.js";
 
 function roleLabel(role) {
@@ -46,6 +47,14 @@ export default class OpenProject extends View {
     this.pathRequest = 0;
     this.syncingRoles = false;
     this.rolesCx = cx;
+    this.skillProjectRoot = null;
+    this.skillStatus = "idle";
+    this.skillError = "";
+    this.skillItems = [];
+    this.skillSaved = {};
+    this.skillSavedByRoot = new Map();
+    this.skillDrafts = new Map();
+    this.skillRequest = 0;
     this.input = InputState.new({ value: "", placeholder: L("Absolute project folder", "Полный путь к папке проекта") });
     this.input.on("change", (_e, cx) => {
       this.path = this.input.value();
@@ -74,7 +83,11 @@ export default class OpenProject extends View {
     const on = this.on, request = this.homeRequest = (this.homeRequest ?? 0) + 1;
     const fill = path => {
       if (!path || this.homeRequest !== request || this.closed || this.path.trim()) return;
-      this.path = path; this.input.set_value(path); cx.notify();
+      this.path = path; this.input.set_value(path);
+      if (!on && this.skillProjectRoot === null && this.skillStatus === "idle") {
+        this.skillStatus = "home";
+      }
+      cx.notify();
     };
     if (!on) { fill(home()); return; }
     cx.spawn(async () => {
@@ -105,6 +118,12 @@ export default class OpenProject extends View {
     if (this.busy || this.picking || this.on === on) return;
     this.on = on; this.path = ""; this.input.set_value(""); this.error = "";
     this.pathRequest = (this.pathRequest ?? 0) + 1;
+    this.skillRequest = (this.skillRequest ?? 0) + 1;
+    this.skillProjectRoot = null;
+    this.skillStatus = "idle";
+    this.skillError = "";
+    this.skillItems = [];
+    this.skillSaved = {};
     this.loadAgents(cx);
     this.loadHome(cx);
     if (!on) this.syncProjectRoles(cx);
@@ -183,12 +202,153 @@ export default class OpenProject extends View {
     cx.notify();
   }
 
+  skillsDisabled() {
+    return typeof checking === "function" ? checking() : false;
+  }
+
+  setSkillState(status, { root = null, error = "", items = [], saved = {} } = {}, cx = null) {
+    this.skillProjectRoot = root;
+    this.skillStatus = status;
+    this.skillError = error;
+    this.skillItems = items;
+    this.skillSaved = saved;
+    if (cx) cx.notify();
+  }
+
+  loadProjectSkills(skillRoot, physHome, pathReq, cx) {
+    if (this.closed || this.on || this.skillsDisabled()) return;
+    if (
+      this.skillProjectRoot === skillRoot
+      && (this.skillStatus === "ready" || this.skillStatus === "corrupt" || this.skillStatus === "loading")
+    ) {
+      return;
+    }
+    const req = this.skillRequest = (this.skillRequest ?? 0) + 1;
+    this.skillProjectRoot = skillRoot;
+    this.skillStatus = "loading";
+    this.skillError = "";
+    this.skillItems = [];
+    this.skillSaved = {};
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const script = `${appHome()}/mods/prodsovet/project-skills.py`;
+        const payload = JSON.stringify({ action: "load", home: physHome, projectRoot: skillRoot });
+        const r = await python([script, payload], { timeout: 8000 });
+        if (this.closed || this.on || this.pathRequest !== pathReq || this.skillRequest !== req) return;
+        let res = null;
+        try { res = JSON.parse(r.stdout); } catch { res = null; }
+        if (!res || r.code || !res.ok) {
+          this.setSkillState("error", {
+            root: skillRoot,
+            error: res?.message || r?.stderr?.trim() || L("Failed to load Claude Code skills.", "Не удалось загрузить скиллы Claude Code."),
+          }, cx);
+          return;
+        }
+        const items = S.mergeSkillLists(res.userSkills, res.projectSkills);
+        if (res.settingsError) {
+          this.setSkillState("error", {
+            root: skillRoot,
+            error: res.settingsMessage || L("Could not read .claude/settings.local.json.", "Не удалось прочитать .claude/settings.local.json."),
+            items,
+          }, cx);
+          return;
+        }
+        const parsed = S.parseSkillOverrides(res.settingsText);
+        if (parsed.status === "corrupt") {
+          this.setSkillState("corrupt", {
+            root: skillRoot,
+            error: L(
+              "Invalid .claude/settings.local.json — skills are shown as On and the file will not be overwritten.",
+              "Файл .claude/settings.local.json повреждён — скиллы показаны как «Вкл», файл не перезаписывается.",
+            ),
+            items,
+          }, cx);
+          return;
+        }
+        this.skillSavedByRoot.set(skillRoot, parsed.overrides);
+        this.setSkillState("ready", { root: skillRoot, items, saved: parsed.overrides }, cx);
+      } catch (e) {
+        if (this.closed || this.on || this.pathRequest !== pathReq || this.skillRequest !== req) return;
+        this.setSkillState("error", {
+          root: skillRoot,
+          error: String(e?.message ?? e),
+        }, cx);
+      }
+    });
+  }
+
+  async saveProjectSkills(folder, changes) {
+    const script = `${appHome()}/mods/prodsovet/project-skills.py`;
+    const payload = JSON.stringify({ action: "write", projectRoot: folder, changes });
+    const r = await python([script, payload], { timeout: 8000 });
+    let res = null;
+    try { res = JSON.parse(r.stdout); } catch { res = null; }
+    if (!res) {
+      return { ok: false, error: "write", message: r?.stderr?.trim() || L("Failed to save Claude Code skills.", "Не удалось сохранить скиллы Claude Code.") };
+    }
+    if (r.code || !res.ok) {
+      return { ok: false, error: res.error || "write", message: res.message || r?.stderr?.trim() || L("Failed to save Claude Code skills.", "Не удалось сохранить скиллы Claude Code.") };
+    }
+    return res;
+  }
+
+  displayedSkillState(name) {
+    if (this.skillStatus === "corrupt") return "on";
+    const draftMap = this.skillProjectRoot ? this.skillDrafts.get(this.skillProjectRoot) : null;
+    if (draftMap?.has(name)) return draftMap.get(name);
+    return S.effectiveSkillState(this.skillSaved, name);
+  }
+
+  setSkillDraft(name, mode, cx) {
+    if (!this.skillProjectRoot || this.skillStatus !== "ready") return;
+    const action = S.normalizeSkillAction(mode);
+    if (!action) return;
+    const root = this.skillProjectRoot;
+    const saved = this.skillSaved;
+    const hasSaved = Object.hasOwn(saved, name);
+    const savedVal = hasSaved ? saved[name] : undefined;
+    const isSame = action === "on" ? !hasSaved : savedVal === action;
+    let map = this.skillDrafts.get(root);
+    if (isSame) {
+      if (map) {
+        map.delete(name);
+        if (map.size === 0) this.skillDrafts.delete(root);
+      }
+    } else {
+      if (!map) {
+        map = new Map();
+        this.skillDrafts.set(root, map);
+      }
+      map.set(name, action);
+    }
+    this.error = "";
+    cx.notify();
+  }
+
+  getSkillChanges(projectRoot) {
+    if (!projectRoot) return {};
+    if (this.skillProjectRoot === projectRoot && this.skillStatus === "corrupt") return {};
+    const draftMap = this.skillDrafts.get(projectRoot);
+    if (!draftMap || draftMap.size === 0) return {};
+    const saved = this.skillProjectRoot === projectRoot
+      ? this.skillSaved
+      : this.skillSavedByRoot.get(projectRoot);
+    return S.computeSkillChanges(saved, draftMap);
+  }
+
   syncProjectRoles(cx) {
     const request = this.pathRequest = (this.pathRequest ?? 0) + 1;
-    if (this.closed || this.on || !roles.loaded || roles.disabled) return;
+    const doRoles = roles.loaded && !roles.disabled;
+    const doSkills = !this.skillsDisabled();
+    if (this.closed || this.on || (!doRoles && !doSkills)) return;
     const raw = this.path.trim();
     if (!raw || !isAbsolute(raw)) {
-      this.applyLoadedProject(null, cx);
+      if (doRoles) this.applyLoadedProject(null, cx);
+      if (doSkills) {
+        this.skillRequest = (this.skillRequest ?? 0) + 1;
+        this.setSkillState("idle", {}, cx);
+      }
       return;
     }
     cx.spawn(async cx => {
@@ -202,19 +362,52 @@ export default class OpenProject extends View {
           cwd = resolved && !resolved.code ? resolved.stdout.trimEnd() : null;
         }
         if (this.closed || this.on || this.pathRequest !== request) return;
-        if (!cwd) { this.applyLoadedProject(null, cx); return; }
+        if (!cwd) {
+          if (doRoles) this.applyLoadedProject(null, cx);
+          if (doSkills) {
+            this.skillRequest = (this.skillRequest ?? 0) + 1;
+            this.setSkillState("idle", {}, cx);
+          }
+          return;
+        }
         const physHome = await roles.physicalHome();
         if (this.closed || this.on || this.pathRequest !== request) return;
         if (!physHome || R.isHomePath(cwd, physHome)) {
-          this.applyLoadedProject(null, cx);
+          if (doRoles) this.applyLoadedProject(null, cx);
+          if (doSkills) {
+            this.skillRequest = (this.skillRequest ?? 0) + 1;
+            this.setSkillState("home", {}, cx);
+          }
           return;
         }
         const meta = await inspectCheckout(exec, cwd, null).catch(() => null);
         if (this.closed || this.on || this.pathRequest !== request) return;
-        const key = R.projectKey({ cwd, home: physHome, on: null, meta });
-        this.applyLoadedProject(key, cx);
+        if (doRoles) {
+          const key = R.projectKey({ cwd, home: physHome, on: null, meta });
+          this.applyLoadedProject(key, cx);
+        }
+        if (doSkills) {
+          const skillRoot = meta && !meta.unavailable ? (meta.root || cwd) : null;
+          if (!skillRoot) {
+            this.skillRequest = (this.skillRequest ?? 0) + 1;
+            this.setSkillState("unavailable", {
+              error: L("Could not determine project root for Claude Code skills.", "Не удалось определить корень проекта для скиллов Claude Code."),
+            }, cx);
+          } else if (R.isHomePath(skillRoot, physHome)) {
+            this.skillRequest = (this.skillRequest ?? 0) + 1;
+            this.setSkillState("home", {}, cx);
+          } else {
+            this.loadProjectSkills(skillRoot, physHome, request, cx);
+          }
+        }
       } catch {
-        if (!this.closed && !this.on && this.pathRequest === request) this.applyLoadedProject(null, cx);
+        if (!this.closed && !this.on && this.pathRequest === request) {
+          if (doRoles) this.applyLoadedProject(null, cx);
+          if (doSkills) {
+            this.skillRequest = (this.skillRequest ?? 0) + 1;
+            this.setSkillState("idle", {}, cx);
+          }
+        }
       }
     });
   }
@@ -528,6 +721,36 @@ export default class OpenProject extends View {
             if (committed && typeof committed === "object") effectiveRoles = committed;
           }
         }
+        if (!on && !this.skillsDisabled()) {
+          const skillChanges = this.getSkillChanges(folder);
+          if (Object.keys(skillChanges).length > 0) {
+            if (!physHome) physHome = await roles.physicalHome().catch(() => null);
+            if (physHome && (R.isHomePath(cwd, physHome) || R.isHomePath(folder, physHome))) {
+              throw Error(L("Home folder cannot have project-specific Claude Code skills.", "Для домашней папки нельзя сохранять скиллы проекта."));
+            }
+            if (this.closed) return;
+            const writeRes = await this.saveProjectSkills(folder, skillChanges);
+            if (!writeRes.ok) {
+              if (writeRes.error === "corrupt" && this.skillProjectRoot === folder) {
+                this.skillStatus = "corrupt";
+                this.skillError = L(
+                  "Invalid .claude/settings.local.json — skills are shown as On and the file will not be overwritten.",
+                  "Файл .claude/settings.local.json повреждён — скиллы показаны как «Вкл», файл не перезаписывается.",
+                );
+                this.skillSaved = {};
+              }
+              throw Error(writeRes.message || L("Could not save Claude Code skills to .claude/settings.local.json.", "Не удалось сохранить скиллы Claude Code в .claude/settings.local.json."));
+            }
+            this.skillDrafts.delete(folder);
+            if (writeRes.settingsText !== undefined && this.skillProjectRoot === folder) {
+              const parsed = S.parseSkillOverrides(writeRes.settingsText);
+              if (parsed.status !== "corrupt") {
+                this.skillSaved = parsed.overrides;
+                this.skillSavedByRoot.set(folder, parsed.overrides);
+              }
+            }
+          }
+        }
         let launchArgv = agent?.run;
         if (!on && agent && !roles.disabled) {
           const agentType = R.normalizeAgentType(agent) ?? agent.key;
@@ -697,6 +920,75 @@ export default class OpenProject extends View {
       .when(selectedRoles.length > 0, el => el.children(selectedRoles.map(role => this.roleModelRow(t, type, role, draft?.models?.[role], color, canEdit))));
   }
 
+  skillRow(t, skill, domId, canEdit) {
+    const state = this.displayedSkillState(skill.name);
+    const hasDraft = Boolean(this.skillProjectRoot && this.skillDrafts.get(this.skillProjectRoot)?.has(skill.name));
+    const activeBorder = state === "off"
+      ? t.blocked
+      : state === "user-invocable-only"
+        ? (t.working ?? t.accent)
+        : t.foreground;
+    const scopeLabel = skill.scope === "project" ? L("proj", "проект") : L("user", "польз.");
+    const tip = `${skill.name} (${skill.scope === "project" ? L("project skill", "скилл проекта") : L("user skill", "пользовательский скилл")}${skill.dir && skill.dir !== skill.name ? ` · ${skill.dir}` : ""})`;
+    const segBtn = (val, label) => {
+      const on = state === val;
+      const color = val === "off" ? t.blocked : val === "user-invocable-only" ? (t.working ?? t.accent) : t.foreground;
+      return div().id(`open-project-skill-${domId}-${val}`).h(22).px(6).flex_none().flex().items_center().rounded(radius(4))
+        .border_1().border_color(on ? alpha(color, "90") : t.border)
+        .bg(on ? alpha(color, "1c") : t.background)
+        .text_size(10).text_color(on ? t.foreground : t.muted)
+        .when(on, el => el.font_weight(appearance().weights.semibold))
+        .when(canEdit, el => el.cursor_pointer().hover(s => s.bg(t.hover).border_color(t.input)).on_click((_e, cx) => this.setSkillDraft(skill.name, val, cx)))
+        .when(!canEdit, el => el.opacity(0.5))
+        .child(label);
+    };
+    return h_flex().id(`open-project-skill-${domId}`).min_w(0).min_h(28).px(8).py(3).gap(8).items_center().rounded(radius(5))
+      .border_1().border_color(hasDraft || state === "off" || state === "user-invocable-only" ? alpha(activeBorder, "60") : t.border)
+      .bg(t.surface)
+      .child(h_flex().flex_1().min_w(0).gap(6).items_center().tooltip(tip)
+        .child(div().min_w(0).truncate().text_size(fontSize("agents.secondary")).text_color(state === "off" ? t.dim : t.foreground).child(skill.name))
+        .child(div().flex_none().font_family(mono()).text_size(9).text_color(t.dim).child(scopeLabel))
+        .when(state === "name-only", el => el.child(div().flex_none().px(4).rounded(radius(3)).border_1().border_color(t.border).font_family(mono()).text_size(9).text_color(t.dim).child("name-only"))))
+      .child(h_flex().flex_none().gap(3).items_center()
+        .child(segBtn("on", L("On", "Вкл")))
+        .child(segBtn("user-invocable-only", L("/name", "По /имени")))
+        .child(segBtn("off", L("Off", "Выкл"))));
+  }
+
+  skillsSection(t, idle, working) {
+    const canEditSkills = idle && this.skillStatus === "ready" && Boolean(this.skillProjectRoot) && !this.skillsDisabled();
+    const skillItems = this.skillItems ?? [];
+    const seenIds = new Map();
+    const rowDomId = (name, idx) => {
+      const base = String(name).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || String(idx);
+      const count = seenIds.get(base) ?? 0;
+      seenIds.set(base, count + 1);
+      return count === 0 ? base : `${base}-${count}`;
+    };
+    const draftChanges = this.skillProjectRoot ? Object.keys(this.getSkillChanges(this.skillProjectRoot)).length : 0;
+    const right = this.skillStatus === "corrupt"
+      ? div().font_family(mono()).text_size(10).text_color(t.blocked).child(L("CORRUPT JSON", "БИТЫЙ JSON"))
+      : (this.skillStatus === "error" || this.skillStatus === "unavailable")
+        ? div().font_family(mono()).text_size(10).text_color(t.blocked).child(L("READ-ONLY", "ТОЛЬКО ЧТЕНИЕ"))
+        : this.skillStatus === "loading"
+          ? working(L("loading", "загружаю"))
+          : skillItems.length > 0
+            ? div().font_family(mono()).text_size(10).text_color(t.dim).child(draftChanges > 0 ? L(`${skillItems.length} · ${draftChanges} edited`, `${skillItems.length} · изм.: ${draftChanges}`) : String(skillItems.length))
+            : null;
+    const header = h_flex().h(18).flex_none().gap(8).items_center().font_family(mono()).text_size(fontSize("agents.meta"))
+      .child(div().font_weight(appearance().weights.semibold).text_color(t.foreground).child(L("CLAUDE SKILLS", "СКИЛЛЫ CLAUDE")))
+      .child(div().flex_1().h(1).bg(t.border))
+      .when(right != null, el => el.child(right));
+    const body = v_flex().id("open-project-skills").gap(4)
+      .when(Boolean(this.skillError), el => el.child(div().id("open-project-skills-error").px(8).py(5).rounded(radius(6)).border_1().border_color(alpha(t.blocked, "50")).bg(alpha(t.blocked, "14")).text_size(11).text_color(t.blocked).child(this.skillError)))
+      .when(this.skillStatus === "home", el => el.child(div().px(4).text_size(11).text_color(t.dim).child(L("Choose a project folder to configure Claude Code skills.", "Выбери папку проекта, чтобы настроить скиллы Claude Code."))))
+      .when(this.skillStatus === "loading" && skillItems.length === 0, el => el.child(div().px(4).text_size(11).text_color(t.dim).child(L("Loading skills…", "Загружаю скиллы…"))))
+      .when(skillItems.length > 0, el => el.child(v_flex().id("open-project-skills-list").max_h(190).min_h(0).gap(3).overflow_y_scrollbar()
+        .children(skillItems.map((skill, idx) => this.skillRow(t, skill, rowDomId(skill.name, idx), canEditSkills)))))
+      .when(this.skillStatus === "ready" && skillItems.length === 0, el => el.child(div().px(4).text_size(11).text_color(t.dim).child(L("No Claude Code skills found (~/.claude/skills, .claude/skills).", "Скиллы Claude Code не найдены (~/.claude/skills, .claude/skills)."))));
+    return { header, body };
+  }
+
   render() {
     const t = safeTheme(theme()), p = props();
     const idle = !this.busy && !this.picking;
@@ -758,9 +1050,15 @@ export default class OpenProject extends View {
         .child(h_flex().gap(6).flex_wrap()
           .child(this.sessionTile(t, "terminal", null, L("Terminal", "Терминал"), L("DEFAULT", "ПО УМОЛЧАНИЮ")))
           .children(this.agents.map(a => this.sessionTile(t, a.key, a, a.name, (a.run?.[0] ?? a.key).split("/").pop()))))
-        .when(local, el => el.child(div().h(6).flex_none())
-          .child(stepLabel(t, "03", L("ROLES", "РОЛИ"), roles.error ? div().font_family(mono()).text_size(10).text_color(t.blocked).child(L("READ-ONLY", "ТОЛЬКО ЧТЕНИЕ")) : null))
-          .child(rolesSection))
+        .when(local, el => {
+          const skills = this.skillsSection(t, idle, working);
+          return el.child(div().h(6).flex_none())
+            .child(stepLabel(t, "03", L("ROLES", "РОЛИ"), roles.error ? div().font_family(mono()).text_size(10).text_color(t.blocked).child(L("READ-ONLY", "ТОЛЬКО ЧТЕНИЕ")) : null))
+            .child(rolesSection)
+            .child(div().h(4).flex_none())
+            .child(skills.header)
+            .child(skills.body);
+        })
         .child(div().h(6).flex_none())
         .child(stepLabel(t, "04", this.on ? L("FOLDER ON THE SERVER", "ПАПКА НА СЕРВЕРЕ") : L("FOLDER", "ПАПКА")))
         .child(folder)
