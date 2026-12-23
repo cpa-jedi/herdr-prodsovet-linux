@@ -27,7 +27,7 @@ export const EFFORTS = dict({
 
 export const MODEL_SUGGESTIONS = dict({
   claude: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"],
-  codex: ["gpt-6.2-sol"],
+  codex: ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
   agy: ["Gemini Helium (High)", "Gemini Helium (XHigh)", "Gemini Hydrogen (High)", "Gemini Neon (High)"],
   pi: ["deepseek/deepseek-v4.1-flash-1214", "z-ai/glm-5.4", "z-ai/glm-5.3-flash", "moonshotai/kimi-k3.1-pro", "moonshotai/kimi-k3"],
 });

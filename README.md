@@ -218,7 +218,9 @@ task file (it must be in the list, otherwise `BLOCKED`; unnamed tasks fall back 
 the launched agent as flags before the agent command (`hc run` parameters): `claude`
 `--model M --effort E`, `codex` `-m M -c model_reasoning_effort="E"`, `agy` `--model
 M --effort E`, `pi` `--model M --thinking E`, `hermes` `-m M` (no effort); without a
-model the agent starts with its default flags.
+model the agent starts with its default flags. Codex with a model is started by the
+program's full path, `"$(command -v codex)" --no-daemon`: the bare name `codex` is
+taken by an `hc` template, which turns everything after it into task text.
 
 Three helper programs ship in `mods/prodsovet/team/`:
 
@@ -244,6 +246,17 @@ Three helper programs ship in `mods/prodsovet/team/`:
   is `main`/`local`) for the current terminal's project tab. It reads `$HC_TERMINAL_ID`
   through `hc get` (`cwd` and the `herdr.space` label) and stores the choice in
   `data/prodsovet/backlogs.json` atomically under a lock.
+
+### AFK Mode
+
+The clock button on a project's row in PROJECTS (projects on this computer) opens AFK Mode: pick
+2, 5, 10 or any number of hours from 1 to 24 and press Start. A new Claude Code lead opens in that
+project (in your tab's folder, if that tab is in a subfolder of it), takes the `-[ ]` tasks from «Новые» of its backlog list, never waits for you, merges and
+installs finished work into the local main branch and ends with a summary; the row shows until
+when, and Turn off ends it early. Separately, a 30, 60 or 90 minute button lets agents push, with
+or without the mode: `team/afk.py push` sends the main copy's branch only to its Git upstream,
+shown on the panel before you confirm, without force or tags (no upstream, no button). Installing
+outside the project may still be stopped by a personal prohibition in your Claude settings.
 
 ## PA-Light
 
