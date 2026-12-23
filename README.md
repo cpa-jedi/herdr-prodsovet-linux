@@ -112,9 +112,12 @@ unsaved edits.
 
 **Changes, GitHub, Issues and Tasks.** Review and commit, see the branch, its pull request and
 workflows, read, create and edit issues through your `gh`, and track project tasks in
-`BACKLOG.local.md` at the project root (Git or a plain folder) right beside the terminal (quick
+`BACKLOG.local.md` (or another `BACKLOG.<name>.local.md` in the same folder) at the project
+root (Git or a plain folder; worktrees use the main checkout) right beside the terminal (quick
 capture into `## Новые`, status cycling, move to `## Сделано`, and release tags, keeping
-untouched lines byte-for-byte intact). While Changes is on screen
+untouched lines byte-for-byte intact). The chosen list is remembered per project tab, with a
+switcher in the panel header when there is more than one, and `team/backlog.py list|current|use`
+lets an agent pick the list for its tab. While Changes is on screen
 it suggests a commit subject by itself: this runs your own Codex CLI, if it is
 installed, and sends excerpts of the diff through your Codex account. Without Codex it
 runs your Claude Code once (`claude -p` with Haiku, no tools) and sends them through your
@@ -209,7 +212,7 @@ the launched agent as flags before the agent command (`hc run` parameters): `cla
 M --effort E`, `pi` `--model M --thinking E`, `hermes` `-m M` (no effort); without a
 model the agent starts with its default flags.
 
-Two helper programs ship in `mods/prodsovet/team/` for whoever orchestrates:
+Three helper programs ship in `mods/prodsovet/team/`:
 
 - `agent-limits.py [agent]` shows Claude, Codex, Antigravity and Hermes limits (Claude
   only from `claude-statusline.py`'s local file — never macOS Keychain or an OAuth
@@ -227,6 +230,11 @@ Two helper programs ship in `mods/prodsovet/team/` for whoever orchestrates:
   `HOME`, `/` (and their symlinks) excluded from every source; relative write/delete
   paths are resolved against the terminal's `cwd` (and paths with `..` are rejected
   when `cwd` is unknown).
+- `backlog.py list|current|use <name>` shows the project backlog lists, prints the selected
+  file's absolute path (falling back to the main list with a warning on stderr), or selects
+  `BACKLOG.<name>.local.md` (or the main list with `main`/`local`) for the current terminal's
+  project tab. It reads `$HC_TERMINAL_ID` through `hc get` (`cwd` and the `herdr.space` label)
+  and stores the choice in `data/prodsovet/backlogs.json` atomically.
 
 ## PA-Light
 

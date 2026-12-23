@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
+const APP_HOME = '/app';
+const BACKLOGS = '/app/data/prodsovet/backlogs.json';
 const noop = () => {};
 
 let n = 0;
@@ -98,7 +100,7 @@ const host = {
   agents: () => [],
   focused: () => activeFocus,
   home: () => '/home/tester',
-  appHome: () => root,
+  appHome: () => APP_HOME,
   layout: () => activeLayout,
   window: () => activeWindow,
   settings: () => ({ dark: true, zoom: 1 }),
@@ -125,8 +127,17 @@ const host = {
   exec: async (cmd, args, opts) => {
     if (rendering) ioDuringRender++;
     execCalls.push({ cmd, args, opts });
-    if (onExec) return onExec(cmd, args, opts);
+    if (onExec) {
+      const r = onExec(cmd, args, opts);
+      if (r !== undefined) return r;
+    }
     if (cmd === 'git' && args[0] === 'rev-parse') return gitResult;
+    if (cmd === 'mkdir') return { code: 0, stdout: '', stderr: '' };
+    if (cmd === 'ls' && args[0] === '-1A') {
+      const dir = args[1];
+      const names = [...new Set([...disk.keys()].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p)))].sort();
+      return { code: 0, stdout: names.length ? names.join('\n') + '\n' : '', stderr: '' };
+    }
     return { code: 1, stdout: '', stderr: 'unexpected' };
   },
   readTextFile: async (p, opts) => {
@@ -1097,5 +1108,239 @@ await test('R5 round 3: one-shot watcher re-arms strictly before readTextFile on
   assert.equal(eventLog.filter((e) => e === 'read:/repo/BACKLOG.local.md').length, 1);
   assert.equal(view.parsed.openCount, 5);
   assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 5);
+  view.close();
+});
+
+function writeBacklogs(spaces) {
+  disk.set(BACKLOGS, JSON.stringify({ version: 1, spaces }, null, 2) + '\n');
+}
+
+await test('multi-backlog: a single BACKLOG.local.md keeps the old header without a switcher', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] only main\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.lists.join(','), 'local');
+  assert.equal(view.selected, 'local');
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'only main');
+  renderSafely(view, cx);
+  assert.ok(!elements.has('tasks-lists'));
+  assert.ok(!elements.has('tasks-open-name'));
+  view.close();
+});
+
+await test('multi-backlog: two files with no selection open BACKLOG.local.md and show the switcher', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.lists.join(','), 'local,site');
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'main task');
+  renderSafely(view, cx);
+  assert.ok(elements.has('tasks-lists'));
+  assert.ok(elements.has('tasks-open-name'));
+  assert.ok(elements.has('tasks-list-local'));
+  assert.ok(elements.has('tasks-list-site'));
+  assert.ok(texts.includes('main'));
+  assert.ok(texts.includes('site'));
+
+  // Clicking a list stores the choice for the active space and reloads the file.
+  elements.get('tasks-list-site').events.on_click({}, cx);
+  await flush();
+  assert.equal(JSON.parse(disk.get(BACKLOGS)).spaces.s1, 'site');
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'site task');
+
+  renderSafely(view, cx);
+  elements.get('tasks-list-local').events.on_click({}, cx);
+  await flush();
+  assert.equal(Object.hasOwn(JSON.parse(disk.get(BACKLOGS)).spaces, 's1'), false);
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'main task');
+  view.close();
+});
+
+await test('multi-backlog: selection is per space — space A opens site while space B in the same folder opens main', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site one\n-[ ] site two\n');
+  writeBacklogs({ s1: 'site' });
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  assert.equal(view.parsed.openCount, 2);
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 2);
+
+  activeSpace = { id: 's2', name: 'demo-2', folder: '/repo', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/repo', space: 's2' };
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(view.context.space, 's2');
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'main task');
+  const counts = sharedState.get('prodsovet.tasks.counts');
+  assert.equal(counts.s1, 2);
+  assert.equal(counts.s2, 1);
+  view.close();
+});
+
+await test('multi-backlog: a new task goes only into the selected file and leaves the other byte-identical', async () => {
+  resetHost();
+  const mainText = '## Новые\n-[ ] main task\n';
+  disk.set('/repo/BACKLOG.local.md', mainText);
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  writeBacklogs({ s1: 'site' });
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+
+  view.newInput.text = 'new site task';
+  view.newInput.events.submit({}, cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), mainText);
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), '## Новые\n-[ ] site task\n-[ ] new site task\n');
+  assert.equal(view.parsed.openCount, 2);
+  view.close();
+});
+
+await test('multi-backlog: the selection survives panel recreation from backlogs.json', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  writeBacklogs({ s1: 'site' });
+  const first = new Tasks();
+  const { cx } = makeCx();
+  first.init({}, cx);
+  await flush();
+  assert.equal(first.file, '/repo/BACKLOG.site.local.md');
+  first.close();
+
+  const second = new Tasks();
+  const { cx: cx2 } = makeCx();
+  second.init({}, cx2);
+  await flush();
+  assert.equal(second.file, '/repo/BACKLOG.site.local.md');
+  assert.equal(second.selected, 'site');
+  assert.equal(second.parsed.tasks[0].text, 'site task');
+  second.close();
+});
+
+await test('multi-backlog: a deleted selected file shows a note and falls back to BACKLOG.local.md without writing', async () => {
+  resetHost();
+  const mainText = '## Новые\n-[ ] main task\n';
+  disk.set('/repo/BACKLOG.local.md', mainText);
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  writeBacklogs({ s1: 'site' });
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+
+  disk.delete('/repo/BACKLOG.site.local.md');
+  watchEntries.at(-1).resolve(['/repo/BACKLOG.site.local.md']);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.missingList, 'site');
+  assert.equal(view.parsed.tasks[0].text, 'main task');
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), mainText);
+  assert.equal(disk.has('/repo/BACKLOG.site.local.md'), false);
+
+  sharedState.set('ui.lang', 'ru');
+  renderSafely(view, cx);
+  assert.ok(elements.has('tasks-list-note'));
+  assert.ok(texts.includes('Список site не найден, показан основной'));
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), mainText);
+  view.close();
+});
+
+await test('multi-backlog: a worktree lists and edits the main checkout backlogs', async () => {
+  resetHost();
+  disk.set('/main/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/main/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  writeBacklogs({ s1: 'site' });
+  activeSpace = { id: 's1', name: 'wt', folder: '/wt', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/wt', space: 's1' };
+  onExec = (cmd, args) => {
+    if (cmd === 'git' && args.includes('--git-common-dir')) return { code: 0, stdout: '/main/.git\n', stderr: '' };
+    if (cmd === 'git' && args.includes('--show-toplevel')) return { code: 0, stdout: '/wt\n', stderr: '' };
+    return undefined;
+  };
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.root, '/main');
+  assert.equal(view.file, '/main/BACKLOG.site.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'site task');
+  assert.ok(!execCalls.some((c) => c.cmd === 'git' && c.args.includes('--show-toplevel')));
+  renderSafely(view, cx);
+  assert.ok(elements.has('tasks-list-site'));
+  view.close();
+});
+
+await test('multi-backlog: invalid stored names and out-of-mask files are ignored (panel falls back to main)', async () => {
+  for (const bad of ['../x', 'a/b', 'Site', 'local']) {
+    resetHost();
+    disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+    disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+    disk.set('/repo/BACKLOG.local.local.md', '## Новые\n-[ ] bad local\n');
+    disk.set('/repo/BACKLOG.Site.local.md', '## Новые\n-[ ] bad upper\n');
+    writeBacklogs({ s1: bad });
+    const view = new Tasks();
+    const { cx } = makeCx();
+    view.init({}, cx);
+    await flush();
+    assert.equal(view.lists.join(','), 'local,site');
+    assert.equal(view.selected, 'local');
+    assert.equal(view.missingList, null);
+    assert.equal(view.file, '/repo/BACKLOG.local.md');
+    assert.equal(view.parsed.tasks[0].text, 'main task');
+    view.close();
+  }
+
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set(BACKLOGS, '{broken');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.selected, 'local');
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  view.close();
+});
+
+await test('multi-backlog: external backlogs.json change is picked up by the 1s timer without render', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  const view = new Tasks();
+  const { cx, timers } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+
+  // Simulates `backlog.py use site` writing the shared selection file.
+  writeBacklogs({ s1: 'site' });
+  const tick = timers.find((t) => t.ms === 1000);
+  assert.ok(tick);
+  tick.fn(cx);
+  await flush();
+  assert.equal(view.selected, 'site');
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'site task');
+  assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 1);
   view.close();
 });

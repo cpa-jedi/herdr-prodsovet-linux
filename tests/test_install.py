@@ -53,6 +53,7 @@ class InstallTests(unittest.TestCase):
         (self.home / 'shared.json').write_text('{"private":"keep"}')
         installer.install(self.home, apply=True)
         self.assertTrue((self.home / 'mods/prodsovet/main.js').exists())
+        self.assertTrue((self.home / 'mods/prodsovet/team/backlog.py').exists())
         layout = json.loads((self.home / 'layouts/PA-Light.json').read_text())
         self.assertTrue((self.home / layout['preview']).is_file())
         self.assertIn('layout:PA-Light', json.loads((self.home / 'keys.json').read_text()))

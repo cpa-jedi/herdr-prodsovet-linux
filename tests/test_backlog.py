@@ -1,0 +1,280 @@
+"""Tests for mods/prodsovet/team/backlog.py."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "mods/prodsovet/team/backlog.py"
+spec = importlib.util.spec_from_file_location("backlog_tool", SCRIPT)
+backlog = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backlog)
+
+
+def hc_payload(cwd, space="space-a"):
+    return {"cwd": str(cwd), "labels": {"herdr.space": space}}
+
+
+def run_main(args, env, hc_data):
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "hc":
+            if isinstance(hc_data, tuple):
+                code, stdout = hc_data
+                return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr="hc failed")
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(hc_data), stderr="")
+        return subprocess.run(cmd, **kwargs)
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = backlog.main(args, env=env, run=fake_run)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def write_backlogs_file(app_home, spaces):
+    path = Path(app_home) / "data" / "prodsovet" / "backlogs.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "spaces": spaces}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+class BacklogToolTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.project = base / "project"
+        self.project.mkdir()
+        self.app_home = base / "app-home"
+        self.env = {"HC_TERMINAL_ID": "t1", "HERDR_APP_HOME": str(self.app_home)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def backlogs_path(self):
+        return self.app_home / "data" / "prodsovet" / "backlogs.json"
+
+    def test_requires_terminal_id(self):
+        rc, _out, err = run_main(["list"], {"HERDR_APP_HOME": str(self.app_home)}, hc_payload(self.project))
+        self.assertEqual(rc, 1)
+        self.assertIn("HC_TERMINAL_ID", err)
+
+        env = os.environ.copy()
+        env.pop("HC_TERMINAL_ID", None)
+        env["HERDR_APP_HOME"] = str(self.app_home)
+        res = subprocess.run(
+            [sys.executable, "-I", "-B", str(SCRIPT), "list"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("HC_TERMINAL_ID", res.stderr)
+
+    def test_list_and_current_default_main(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        payload = hc_payload(self.project)
+
+        rc, out, err = run_main(["list"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(
+            out.splitlines(),
+            ["* local  BACKLOG.local.md", "  site  BACKLOG.site.local.md"],
+        )
+
+        rc, out, err = run_main(["current"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertEqual(err, "")
+        self.assertFalse(self.backlogs_path().exists())
+
+    def test_use_site_per_space_reset_and_atomic_write(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        payload_a = hc_payload(self.project, "space-a")
+        payload_b = hc_payload(self.project, "space-b")
+
+        rc, out, err = run_main(["use", "site"], self.env, payload_a)
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn("site", out)
+        data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
+        self.assertEqual(data, {"version": 1, "spaces": {"space-a": "site"}})
+        self.assertEqual(list(self.backlogs_path().parent.iterdir()), [self.backlogs_path()])
+
+        rc, out, _err = run_main(["current"], self.env, payload_a)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.site.local.md"))
+        rc, out, _err = run_main(["list"], self.env, payload_a)
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            out.splitlines(),
+            ["  local  BACKLOG.local.md", "* site  BACKLOG.site.local.md"],
+        )
+
+        # Another tab in the same folder keeps the main list.
+        rc, out, _err = run_main(["current"], self.env, payload_b)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+
+        rc, _out, _err = run_main(["use", "main"], self.env, payload_a)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(self.backlogs_path().read_text(encoding="utf-8"))["spaces"], {})
+
+        rc, _out, _err = run_main(["use", "site"], self.env, payload_a)
+        self.assertEqual(rc, 0)
+        rc, _out, _err = run_main(["use", "local"], self.env, payload_a)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(self.backlogs_path().read_text(encoding="utf-8"))["spaces"], {})
+
+        # Other spaces survive a write; invalid stored names are dropped.
+        write_backlogs_file(self.app_home, {"space-b": "site", "space-c": "../x"})
+        rc, _out, _err = run_main(["use", "site"], self.env, payload_a)
+        self.assertEqual(rc, 0)
+        data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
+        self.assertEqual(data, {"version": 1, "spaces": {"space-a": "site", "space-b": "site"}})
+        self.assertEqual(list(self.backlogs_path().parent.iterdir()), [self.backlogs_path()])
+
+    def test_rejects_invalid_names_and_missing_files(self):
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        (self.project / "BACKLOG.local.local.md").write_text("## Новые\n-[ ] bad local\n", encoding="utf-8")
+        (self.project / "BACKLOG.Site.local.md").write_text("## Новые\n-[ ] bad upper\n", encoding="utf-8")
+        payload = hc_payload(self.project)
+
+        rc, out, _err = run_main(["list"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines(), ["  site  BACKLOG.site.local.md"])
+
+        # ../x, a/b, Site, local (main is missing here) and missing files all fail with code 1.
+        for name in ("../x", "a/b", "Site", "local", "missing", "x" * 33, ""):
+            rc, _out, err = run_main(["use", name], self.env, payload)
+            self.assertEqual(rc, 1, name)
+            self.assertTrue(err.strip(), name)
+        self.assertFalse(self.backlogs_path().exists())
+
+        # With the main file present, main/local reset works; a valid custom name still needs its file.
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        rc, _out, _err = run_main(["use", "local"], self.env, payload)
+        self.assertEqual(rc, 0)
+        rc, _out, _err = run_main(["use", "main"], self.env, payload)
+        self.assertEqual(rc, 0)
+        rc, _out, err = run_main(["use", "other"], self.env, payload)
+        self.assertEqual(rc, 1)
+        self.assertIn("не найден", err)
+
+        # Invalid values already stored in backlogs.json are ignored (main).
+        write_backlogs_file(self.app_home, {"space-a": "../x"})
+        rc, out, err = run_main(["current"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertEqual(err, "")
+        write_backlogs_file(self.app_home, {"space-a": "local"})
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+
+    def test_current_missing_selected_warns_and_falls_back(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        site = self.project / "BACKLOG.site.local.md"
+        site.write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        payload = hc_payload(self.project)
+
+        rc, _out, _err = run_main(["use", "site"], self.env, payload)
+        self.assertEqual(rc, 0)
+        site.unlink()
+        rc, out, err = run_main(["current"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertIn("Список site не найден, показан основной", err)
+
+        self.backlogs_path().write_text("{broken", encoding="utf-8")
+        rc, out, err = run_main(["current"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertEqual(err, "")
+
+        # Selected custom missing and main missing too: still prints main path and warns.
+        write_backlogs_file(self.app_home, {"space-a": "site"})
+        (self.project / "BACKLOG.local.md").unlink()
+        rc, out, err = run_main(["current"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertIn("Список site не найден, показан основной", err)
+
+    def test_worktree_uses_main_checkout(self):
+        def git(cwd, *args):
+            res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stdout.strip()
+
+        git(self.project, "init", "-b", "main")
+        git(self.project, "config", "user.email", "dev@example.com")
+        git(self.project, "config", "user.name", "Dev")
+        (self.project / "a.txt").write_text("hi\n", encoding="utf-8")
+        git(self.project, "add", "a.txt")
+        git(self.project, "commit", "-m", "init")
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        worktree = Path(self.tmp.name) / "wt"
+        git(self.project, "worktree", "add", "-b", "feat", str(worktree))
+
+        payload = hc_payload(worktree, "space-wt")
+        rc, out, err = run_main(["list"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(
+            out.splitlines(),
+            ["* local  BACKLOG.local.md", "  site  BACKLOG.site.local.md"],
+        )
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+
+        rc, _out, _err = run_main(["use", "site"], self.env, payload)
+        self.assertEqual(rc, 0)
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.site.local.md"))
+        self.assertFalse((worktree / "BACKLOG.local.md").exists())
+        self.assertFalse((worktree / "BACKLOG.site.local.md").exists())
+        data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
+        self.assertEqual(data["spaces"], {"space-wt": "site"})
+
+    def test_non_git_folder_missing_labels_and_usage(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        payload = hc_payload(self.project)
+
+        rc, out, err = run_main(["list"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(out.splitlines(), ["* local  BACKLOG.local.md"])
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+
+        rc, _out, err = run_main(["list"], self.env, {"cwd": str(self.project), "labels": {}})
+        self.assertEqual(rc, 1)
+        self.assertIn("herdr.space", err)
+
+        rc, _out, err = run_main(["list"], self.env, {"labels": {"herdr.space": "space-a"}})
+        self.assertEqual(rc, 1)
+        self.assertIn("cwd", err)
+
+        rc, _out, err = run_main(["list"], self.env, (1, ""))
+        self.assertEqual(rc, 1)
+        self.assertIn("hc get", err)
+
+        rc, _out, err = run_main(["use"], self.env, payload)
+        self.assertEqual(rc, 1)
+        self.assertIn("Использование", err)
+        rc, _out, err = run_main(["wat"], self.env, payload)
+        self.assertEqual(rc, 1)
+        self.assertIn("Использование", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
