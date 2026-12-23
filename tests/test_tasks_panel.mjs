@@ -421,20 +421,104 @@ await test('missing file shows create button and creates BACKLOG.local.md templa
   view.close();
 });
 
-await test('non-git directory and missing cwd show clear messages', async () => {
+await test('non-git project folder reads BACKLOG.local.md, watches it, and creates it when missing', async () => {
   resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] folder task\n');
+  gitResult = { code: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git' };
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.state, 'ready');
+  assert.equal(view.root, '/repo');
+  assert.equal(view.parsed.openCount, 1);
+  assert.ok(readCalls.some((c) => c.path === '/repo/BACKLOG.local.md'));
+  assert.ok(watchEntries.some((w) => w.dir === '/repo'));
+  view.close();
+
+  resetHost();
+  gitResult = { code: 128, stdout: '', stderr: 'fatal: не является репозиторием git' };
+  const createView = new Tasks();
+  createView.init({}, cx);
+  await flush();
+  assert.equal(createView.state, 'missing');
+  renderSafely(createView, cx);
+  assert.ok(elements.has('tasks-create'));
+  elements.get('tasks-create').events.on_click({}, cx);
+  await flush();
+  assert.equal(createView.state, 'ready');
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), createTemplate('repo'));
+  createView.close();
+});
+
+await test('non-git subfolder resolves to space.folder root; without folder it falls back to cwd', async () => {
+  resetHost();
+  disk.set('/proj/BACKLOG.local.md', '## Новые\n-[ ] root task\n');
+  disk.set('/proj/sub/deep/BACKLOG.local.md', '## Новые\n-[ ] sub task\n');
+  activeSpace = { id: 's1', name: 'proj', folder: '/proj', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/proj/sub/deep', space: 's1' };
+  gitResult = { code: 128, stdout: '', stderr: 'fatal: не найден git репозиторий' };
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.state, 'ready');
+  assert.equal(view.root, '/proj');
+  assert.equal(view.file, '/proj/BACKLOG.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'root task');
+  assert.ok(watchEntries.some((w) => w.dir === '/proj'));
+  assert.ok(!readCalls.some((c) => c.path === '/proj/sub/deep/BACKLOG.local.md'));
+  view.close();
+
+  resetHost();
+  disk.set('/loose/BACKLOG.local.md', '## Новые\n-[ ] loose task\n');
+  activeSpace = { id: 's2', name: 'loose', folder: null, machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/loose', space: 's2' };
   gitResult = { code: 128, stdout: '', stderr: 'not a git repository' };
+  const fallbackView = new Tasks();
+  fallbackView.init({}, cx);
+  await flush();
+  assert.equal(fallbackView.state, 'ready');
+  assert.equal(fallbackView.root, '/loose');
+  assert.equal(fallbackView.parsed.openCount, 1);
+  fallbackView.close();
+});
+
+await test('other git errors keep the error state and never read BACKLOG.local.md', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] should not load\n');
+  gitResult = { code: 128, stdout: '', stderr: "fatal: cannot change to '/repo': No such file or directory" };
   const view = new Tasks();
   const { cx } = makeCx();
   view.init({}, cx);
   await flush();
   assert.equal(view.state, 'not-git');
+  assert.equal(view.root, null);
+  assert.equal(view.file, null);
+  assert.ok(!readCalls.some((c) => c.path.endsWith('BACKLOG.local.md')));
+  assert.equal(watchEntries.length, 0);
   renderSafely(view, cx);
   assert.ok(texts.some((t) => /Not a git repository/.test(t)));
+  view.close();
 
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] should not load\n');
+  gitResult = { code: 0, stdout: '', stderr: '' };
+  const emptyView = new Tasks();
+  emptyView.init({}, cx);
+  await flush();
+  assert.equal(emptyView.state, 'not-git');
+  assert.ok(!readCalls.some((c) => c.path.endsWith('BACKLOG.local.md')));
+  emptyView.close();
+});
+
+await test('missing cwd shows no-folder message', async () => {
+  resetHost();
   activeSpace = { id: 's2', name: 'empty', folder: null, machine: null, active: true, tabs: [] };
   activeFocus = { cwd: null, space: 's2' };
-  view.refresh(cx);
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
   await flush();
   assert.equal(view.state, 'no-folder');
   renderSafely(view, cx);

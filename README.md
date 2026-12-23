@@ -112,8 +112,9 @@ unsaved edits.
 
 **Changes, GitHub, Issues and Tasks.** Review and commit, see the branch, its pull request and
 workflows, read, create and edit issues through your `gh`, and track project tasks in
-`BACKLOG.local.md` right beside the terminal (quick capture into `## Новые`, status cycling,
-move to `## Сделано`, and release tags, keeping untouched lines byte-for-byte intact). While Changes is on screen
+`BACKLOG.local.md` at the project root (Git or a plain folder) right beside the terminal (quick
+capture into `## Новые`, status cycling, move to `## Сделано`, and release tags, keeping
+untouched lines byte-for-byte intact). While Changes is on screen
 it suggests a commit subject by itself: this runs your own Codex CLI, if it is
 installed, and sends excerpts of the diff through your Codex account. Without Codex it
 runs your Claude Code once (`claude -p` with Haiku, no tools) and sends them through your
