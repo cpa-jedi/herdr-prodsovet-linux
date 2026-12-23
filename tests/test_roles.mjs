@@ -476,13 +476,29 @@ try {
     assert.ok(md.includes('## Инструменты'));
     assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/hc-approve.py'));
     assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/agent-limits.py'));
+    assert.ok(md.includes('/tmp/custom-herdr/mods/prodsovet/team/backlog.py'));
+    // Project backlog section (HPS-A61).
+    assert.ok(md.includes('## Бэклог проекта'));
+    assert.ok(md.includes('BACKLOG.local.md'));
+    assert.ok(md.includes('BACKLOG.<имя>.local.md'));
+    assert.ok(md.includes('не `local` и не `main`'));
+    assert.ok(md.includes('на вкладку проекта (space id)'));
+    assert.ok(md.includes('data/prodsovet/backlogs.json'));
+    assert.ok(md.includes('`python3 -I /tmp/custom-herdr/mods/prodsovet/team/backlog.py list`'));
+    assert.ok(md.includes('`current`'));
+    assert.ok(md.includes('`use <имя>`'));
+    assert.ok(md.includes('`## Новые`, `## Потом`, `## Сделано`'));
+    assert.ok(md.includes('`-[ ]` новая, `-[~]` в работе, `-[x]` сделана'));
+    assert.ok(md.includes('в git не добавлять'));
     // Fallback and Windows tool paths.
     const fallbackMd = M.renderRulesMarkdown({ dataDir: '/tmp/custom-other' });
     assert.ok(fallbackMd.includes('~/.config/herdr-app/mods/prodsovet/team/hc-approve.py'));
     assert.ok(fallbackMd.includes('~/.config/herdr-app/mods/prodsovet/team/agent-limits.py'));
+    assert.ok(fallbackMd.includes('~/.config/herdr-app/mods/prodsovet/team/backlog.py'));
     const winMd = M.renderRulesMarkdown({ dataDir: 'C:\\Users\\dev\\.config\\herdr-app\\data\\prodsovet' });
     assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\hc-approve.py'));
     assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\agent-limits.py'));
+    assert.ok(winMd.includes('C:\\Users\\dev\\.config\\herdr-app\\mods\\prodsovet\\team\\backlog.py'));
     // Hard stop after 4 review rounds & separate round reports (HPS-A54).
     assert.ok(md.includes('Каждый раунд ревью — отдельный файл отчёта (`<ID>-review-r<N>.md`)'));
     assert.ok(md.includes('отчёты не дописываются в один файл'));

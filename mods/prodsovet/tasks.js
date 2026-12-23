@@ -8,11 +8,15 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, shared, setShared, window } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, shared, setShared, window, appHome } from "herdr";
 import { alpha, basename, join, native, openFile, samePath, safeTheme } from "./filesystem.js";
 
 const FILENAME = "BACKLOG.local.md";
 const COUNTS_KEY = "prodsovet.tasks.counts";
+const MAIN_LIST = "local";
+const LIST_FILE_RE = /^BACKLOG(?:\.([a-z0-9-]{1,32}))?\.local\.md$/;
+const LIST_NAME_RE = /^[a-z0-9-]{1,32}$/;
+const BACKLOGS_FILE = () => `${appHome()}/data/prodsovet/backlogs.json`;
 const px = (name) => `mods/prodsovet/art/px/${name}.svg`;
 
 const HEADING_RE = /^##[ \t]+(.+?)[ \t]*$/;
@@ -32,6 +36,87 @@ const sectionKind = (title) => KNOWN_SECTIONS.get(String(title ?? "").trim().toL
 const emptyParsed = () => ({ sections: [], tasks: [], openCount: 0 });
 const joinLines = (lines) => lines.map((l) => l.content + l.eol).join("");
 export const detectEol = (text) => (String(text ?? "").includes("\r\n") ? "\r\n" : "\n");
+
+const RESERVED_LIST_NAMES = new Set([MAIN_LIST, "main"]);
+const isCustomListName = (name) => typeof name === "string" && !RESERVED_LIST_NAMES.has(name) && LIST_NAME_RE.test(name);
+function listNameFromFile(file) {
+  const m = LIST_FILE_RE.exec(String(file ?? ""));
+  if (!m) return null;
+  if (m[1] === undefined) return MAIN_LIST;
+  return isCustomListName(m[1]) ? m[1] : null;
+}
+const fileNameForList = (name) => (name === MAIN_LIST ? FILENAME : `BACKLOG.${name}.local.md`);
+function parseBacklogs(text) {
+  const out = { version: 1, spaces: Object.create(null) };
+  if (typeof text !== "string" || !text.trim()) return out;
+  let raw;
+  try { raw = JSON.parse(text); } catch { return out; }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.version !== 1) return out;
+  if (!raw.spaces || typeof raw.spaces !== "object" || Array.isArray(raw.spaces)) return out;
+  for (const [spaceId, name] of Object.entries(raw.spaces)) {
+    if (spaceId && isCustomListName(name)) out.spaces[spaceId] = name;
+  }
+  return out;
+}
+function serializeBacklogs(data) {
+  const spaces = Object.create(null);
+  for (const id of Object.keys(data?.spaces ?? {}).sort()) {
+    const name = data.spaces[id];
+    if (isCustomListName(name)) spaces[id] = name;
+  }
+  return JSON.stringify({ version: 1, spaces }, null, 2) + "\n";
+}
+const selectedListFor = (data, spaceId) => (spaceId && isCustomListName(data?.spaces?.[spaceId]) ? data.spaces[spaceId] : MAIN_LIST);
+function setSelectedList(data, spaceId, name) {
+  const next = { version: 1, spaces: Object.assign(Object.create(null), data?.spaces ?? {}) };
+  if (name === MAIN_LIST) delete next.spaces[spaceId];
+  else next.spaces[spaceId] = name;
+  return next;
+}
+function resolveOpenList(lists, selected) {
+  if (selected !== MAIN_LIST && lists.includes(selected)) return { openName: selected, missing: null };
+  if (selected !== MAIN_LIST) return { openName: MAIN_LIST, missing: selected };
+  return { openName: MAIN_LIST, missing: null };
+}
+function listChoices(lists) {
+  if (lists.some((name) => name !== MAIN_LIST) && !lists.includes(MAIN_LIST)) return [MAIN_LIST, ...lists];
+  return lists;
+}
+async function ensureDataDir() {
+  const dir = `${appHome()}/data/prodsovet`;
+  try {
+    if (window()?.platform === "windows") {
+      await exec("powershell", ["-NoProfile", "-Command", "New-Item -ItemType Directory -Force -Path $args[0] | Out-Null", dir], { timeout: 8000 });
+    } else {
+      await exec("mkdir", ["-p", dir], { timeout: 8000 });
+    }
+  } catch { /* best effort */ }
+}
+async function listRootFiles(root, on) {
+  let names = null;
+  try {
+    if (!on && window()?.platform === "windows") {
+      const quoted = String(root).replace(/['‘’‚‛]/g, "$&$&");
+      const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -File | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { $_.Name }) } '" + quoted + "'"], { on, timeout: 15000 });
+      if (r.code === 0) names = r.stdout.split(/\r?\n/);
+    } else {
+      const r = await exec("find", [root, "-maxdepth", "1", "-type", "f", "-name", "BACKLOG*.local.md"], { on, timeout: 15000 });
+      if (r.code === 0) names = r.stdout.split(/\r?\n/).filter(Boolean).map((p) => basename(p));
+    }
+  } catch { /* fall back to the main list */ }
+  if (!names) return [MAIN_LIST];
+  let hasMain = false;
+  const custom = new Set();
+  for (const raw of names) {
+    const name = listNameFromFile(raw);
+    if (name === MAIN_LIST) hasMain = true;
+    else if (name) custom.add(name);
+  }
+  const lists = [];
+  if (hasMain) lists.push(MAIN_LIST);
+  lists.push(...[...custom].sort());
+  return lists;
+}
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -315,6 +400,11 @@ export class Tasks {
     this.file = null;
     this.on = null;
     this.space = null;
+    this.lists = [];
+    this.selected = MAIN_LIST;
+    this.openName = MAIN_LIST;
+    this.missingList = null;
+    this.backlogsSyncing = false;
     this.state = "loading"; // "loading" | "no-folder" | "not-git" | "missing" | "ready" | "error"
     this.rawText = null;
     this.parsed = emptyParsed();
@@ -330,19 +420,24 @@ export class Tasks {
     this.folded = new Set(["done"]);
     this.editingRelease = null;
     this.editingTarget = null;
+    this.releaseGen = 0;
+    this.editingGen = 0;
     this.winActive = window()?.active ?? true;
 
     this.newInput = InputState.new({ placeholder: L("New task…", "Новая задача…") });
     this.newInput.on("submit", (_e, cx) => this.addTask(cx));
     this.releaseInput = InputState.new({ placeholder: L("Release tag (empty clears)", "Тег выпуска (пусто — убрать)") });
-    this.releaseInput.on("submit", (_e, cx) => this.saveRelease(cx));
 
     this.refresh(cx);
     // Herdr does not re-render the block on project or focus switches, so poll
-    // the location key and reload when the active project changes.
+    // the location key and the per-space backlog selection.
     cx.timer.every(1000, (tcx) => {
-      if (this.closed || locationKey() === this.context?.key) return;
-      this.refresh(tcx);
+      if (this.closed) return;
+      if (locationKey() !== this.context?.key) {
+        this.refresh(tcx);
+        return;
+      }
+      this.syncBacklogs(tcx);
     });
   }
 
@@ -363,6 +458,7 @@ export class Tasks {
       sectionKind: task.sectionKind,
       sectionTitle: task.sectionTitle,
       snapshot,
+      file: this.file,
       context,
     };
   }
@@ -394,7 +490,61 @@ export class Tasks {
     this.parsed = emptyParsed();
     this.editingRelease = null;
     this.editingTarget = null;
+    this.editingGen = 0;
     this.publishCount(spaceId, null);
+  }
+
+  setOpenState(context, { lists, selected, openName, missing, file, text = null, error = null }) {
+    if (this.context !== context) return;
+    if (file !== this.file) {
+      this.editingRelease = null;
+      this.editingTarget = null;
+      this.editingGen = 0;
+    }
+    this.lists = lists;
+    this.selected = selected;
+    this.openName = openName;
+    this.missingList = missing;
+    this.file = file;
+    if (error !== null) this.clearContent("error", context.space, { error });
+    else if (text === null) this.clearContent("missing", context.space);
+    else this.setContent(text, context.space);
+  }
+
+  async loadListState(context, lists, selected) {
+    const resolved = resolveOpenList(lists, selected);
+    const file = join(this.root, fileNameForList(resolved.openName));
+    let text;
+    try {
+      text = await readTextFile(file, { on: this.on });
+    } catch (e) {
+      if (this.context === context) this.setOpenState(context, { lists, selected, openName: resolved.openName, missing: resolved.missing, file, error: String(e?.message ?? e) });
+      return;
+    }
+    if (this.context !== context) return;
+    if (text === null && resolved.openName !== MAIN_LIST) {
+      // The selected list vanished between listing and reading: fall back to main with a note.
+      const fallbackLists = lists.filter((name) => name !== resolved.openName);
+      const fallbackResolved = resolveOpenList(fallbackLists, selected);
+      const fallbackFile = join(this.root, fileNameForList(fallbackResolved.openName));
+      let fallbackText;
+      try {
+        fallbackText = await readTextFile(fallbackFile, { on: this.on });
+      } catch (e) {
+        if (this.context === context) this.setOpenState(context, { lists: fallbackLists, selected, openName: fallbackResolved.openName, missing: fallbackResolved.missing, file: fallbackFile, error: String(e?.message ?? e) });
+        return;
+      }
+      if (this.context !== context) return;
+      this.setOpenState(context, { lists: fallbackLists, selected, openName: fallbackResolved.openName, missing: fallbackResolved.missing, file: fallbackFile, text: fallbackText });
+      return;
+    }
+    this.setOpenState(context, { lists, selected, openName: resolved.openName, missing: resolved.missing, file, text });
+  }
+
+  async fallbackToMain(context, missingName) {
+    const lists = (await listRootFiles(this.root, this.on)).filter((name) => name !== missingName);
+    if (this.context !== context) return;
+    await this.loadListState(context, lists, this.selected);
   }
 
   drainPending(context, cx) {
@@ -412,11 +562,11 @@ export class Tasks {
       await Promise.resolve();
       this.refreshQueued = false;
       if (this.closed) return;
-      this.refresh(acx, true);
+      this.refresh(acx, true, { skipBacklogs: true });
     });
   }
 
-  watch(root, file, context, cx) {
+  watch(root, context, cx) {
     if (this.on || this.watched === root || !cx?.spawn) return;
     this.watcher?.cancel();
     this.watched = root;
@@ -426,7 +576,7 @@ export class Tasks {
           this.watcher = watchFolder(root);
           const paths = await this.watcher;
           if (!this.current(context)) return;
-          if (!paths?.some((p) => samePath(p, file) || samePath(p, root))) continue;
+          if (!paths?.some((p) => samePath(p, root) || samePath(p, this.file) || listNameFromFile(basename(p)) !== null)) continue;
           if (this.busy || this.loading) this.refreshPending = true;
           else this.scheduleRefresh(acx);
         }
@@ -444,6 +594,10 @@ export class Tasks {
     this.file = null;
     this.on = place.on;
     this.space = place.space;
+    this.lists = [];
+    this.selected = MAIN_LIST;
+    this.openName = MAIN_LIST;
+    this.missingList = null;
     this.rawText = null;
     this.parsed = emptyParsed();
     this.error = null;
@@ -453,15 +607,134 @@ export class Tasks {
     this.refreshPending = false;
     this.editingRelease = null;
     this.editingTarget = null;
+    this.editingGen = 0;
     this.newInput.set_value("");
     this.releaseInput.set_value("");
     this.state = place.cwd ? "loading" : "no-folder";
   }
 
-  refresh(cx, quiet = false) {
+  async readBacklogs() {
+    try {
+      return parseBacklogs(await readTextFile(BACKLOGS_FILE()));
+    } catch {
+      return parseBacklogs(null);
+    }
+  }
+
+  async writeSelection(spaceId, name) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let raw = null;
+      try { raw = await readTextFile(BACKLOGS_FILE()); } catch { raw = null; }
+      const data = parseBacklogs(raw);
+      if (selectedListFor(data, spaceId) === name) return true;
+      const next = serializeBacklogs(setSelectedList(data, spaceId, name));
+      let check = null;
+      try { check = await readTextFile(BACKLOGS_FILE()); } catch { check = null; }
+      if (check !== raw) continue;
+      if (raw === null) await ensureDataDir();
+      try {
+        await writeTextFile(BACKLOGS_FILE(), next, raw);
+        return true;
+      } catch { /* CAS conflict or unwritable */ }
+    }
+    return false;
+  }
+
+  async hasGitEntry(dir, on) {
+    const target = join(dir, ".git");
+    try {
+      if (!on && window()?.platform === "windows") {
+        const r = await exec("powershell", ["-NoProfile", "-Command", "if (Test-Path -LiteralPath $args[0]) { exit 0 } else { exit 1 }", target], { timeout: 8000 });
+        return r.code === 0;
+      }
+      const r = await exec("test", ["-e", target], { on, timeout: 8000 });
+      return r.code === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async resolveRoot(place, context) {
+    const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: place.cwd, on: place.on, timeout: 15000 });
+    if (!this.current(context)) return undefined;
+    const commonOut = (common.stdout ?? "").trim();
+    if (!(common.code === 0 && commonOut)) {
+      if (!NOT_GIT_RE.test(common.stderr ?? "")) return null;
+      return native(context.folder || place.cwd);
+    }
+    const wt = await exec("git", ["worktree", "list", "--porcelain"], { cwd: place.cwd, on: place.on, timeout: 15000 });
+    if (!this.current(context)) return undefined;
+    if (wt.code !== 0) return null;
+    const line = (wt.stdout ?? "").split(/\r?\n/).find((row) => row.startsWith("worktree "));
+    const first = line ? line.slice("worktree ".length).trim() : "";
+    if (!first) return null;
+    if (await this.hasGitEntry(first, place.on)) {
+      if (!this.current(context)) return undefined;
+      return native(first);
+    }
+    const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: place.cwd, on: place.on, timeout: 15000 });
+    if (!this.current(context)) return undefined;
+    if (top.code === 0 && top.stdout.trim()) return native(top.stdout.trim());
+    return null;
+  }
+
+  syncBacklogs(cx) {
+    if (this.closed || this.backlogsSyncing || !this.context || !this.root) return;
+    const context = this.context;
+    this.backlogsSyncing = true;
+    cx.spawn(async (acx) => {
+      try {
+        const data = await this.readBacklogs();
+        if (this.closed || !this.current(context)) return;
+        const selected = selectedListFor(data, context.space);
+        if (selected === this.selected) return;
+        this.selected = selected;
+        if (this.loading || this.busy) { this.refreshPending = true; return; }
+        this.refresh(acx, true, { skipBacklogs: true });
+      } finally {
+        this.backlogsSyncing = false;
+      }
+    });
+  }
+
+  selectList(name, cx) {
+    if (!this.root || this.busy || this.loading || !this.current(this.context)) return;
+    if (name !== MAIN_LIST && !isCustomListName(name)) return;
+    if (name !== MAIN_LIST && !this.lists.includes(name)) return;
+    const context = this.context;
+    if (!context.space) return;
+    this.busy = true;
+    this.note = null;
+    this.editingRelease = null;
+    this.editingTarget = null;
+    this.editingGen = 0;
+    cx?.notify?.();
+    cx.spawn(async (acx) => {
+      try {
+        const ok = await this.writeSelection(context.space, name);
+        if (!this.current(context)) return;
+        if (!ok) {
+          this.note = L("Could not save the backlog selection.", "Не удалось сохранить выбор списка.");
+          return;
+        }
+        const lists = await listRootFiles(this.root, this.on);
+        if (!this.current(context)) return;
+        await this.loadListState(context, lists, name);
+      } catch (e) {
+        if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
+      } finally {
+        if (this.context === context) this.busy = false;
+        acx?.notify?.();
+        this.drainPending(context, acx);
+      }
+    });
+  }
+
+  refresh(cx, quiet = false, { skipBacklogs = false } = {}) {
     if (this.closed) return;
     const place = location(), nextKey = locationKey(place);
-    if (nextKey !== this.context?.key) this.resetContext(place, nextKey);
+    const reset = nextKey !== this.context?.key;
+    if (reset) this.resetContext(place, nextKey);
     const context = this.context;
     if (!place.cwd) {
       this.clearContent("no-folder", place.space);
@@ -475,27 +748,31 @@ export class Tasks {
     this.loading = true;
     this.refreshPending = false;
     if (!quiet) cx?.notify?.();
+    const readSelection = !skipBacklogs || reset || !this.root;
     cx.spawn(async (acx) => {
       try {
         if (!this.root) {
-          const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: place.cwd, on: place.on, timeout: 15000 });
+          const root = await this.resolveRoot(place, context);
           if (!this.current(context)) return;
-          const failed = top.code !== 0 || !top.stdout.trim();
-          if (failed && !NOT_GIT_RE.test(top.stderr ?? "")) {
+          if (root === undefined) return;
+          if (root === null) {
             this.clearContent("not-git", context.space);
             return;
           }
-          this.root = native(failed ? context.folder || place.cwd : top.stdout.trim());
-          this.file = join(this.root, FILENAME);
+          this.root = root;
           this.on = place.on;
           this.space = context.space;
         }
-        // Arm the watcher before reading so edits during the read are queued.
-        this.watch(this.root, this.file, context, acx);
-        const text = await readTextFile(this.file, { on: this.on });
+        if (readSelection) {
+          const data = await this.readBacklogs();
+          if (!this.current(context)) return;
+          this.selected = selectedListFor(data, context.space);
+        }
+        const lists = await listRootFiles(this.root, place.on);
         if (!this.current(context)) return;
-        if (text === null) this.clearContent("missing", context.space);
-        else this.setContent(text, context.space);
+        // Arm the watcher before reading so edits during the read are queued.
+        this.watch(this.root, context, acx);
+        await this.loadListState(context, lists, this.selected);
       } catch (e) {
         if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
       } finally {
@@ -507,7 +784,7 @@ export class Tasks {
   }
 
   createFile(cx, context = this.context) {
-    if (!this.file || this.on || this.busy || this.state !== "missing" || !this.current(context)) return;
+    if (!this.file || this.on || this.loading || this.busy || this.state !== "missing" || !this.current(context)) return;
     const file = this.file, spaceId = context.space;
     const content = createTemplate(basename(this.root));
     this.busy = true;
@@ -518,6 +795,7 @@ export class Tasks {
         await writeTextFile(file, content, null);
         if (!this.current(context)) return;
         this.setContent(content, spaceId);
+        if (!this.lists.includes(MAIN_LIST)) this.lists = [MAIN_LIST, ...this.lists];
       } catch (e) {
         if (this.current(context)) {
           this.note = String(e?.message ?? e);
@@ -532,7 +810,7 @@ export class Tasks {
   }
 
   mutate(cx, applyFn, { onSuccess = null, retryOnCas = false, context = this.context } = {}) {
-    if (!this.file || this.on || this.busy || this.state !== "ready" || !this.current(context)) return;
+    if (!this.file || this.on || this.loading || this.busy || this.state !== "ready" || !this.current(context)) return;
     const file = this.file, spaceId = context.space;
     this.busy = true;
     this.note = null;
@@ -544,21 +822,28 @@ export class Tasks {
           const fresh = await readTextFile(file, { on: null });
           if (!this.current(context)) return;
           if (fresh === null) {
+            if (this.openName !== MAIN_LIST) {
+              await this.fallbackToMain(context, this.openName);
+              return;
+            }
+            const label = basename(file);
             this.clearContent("missing", spaceId, {
-              note: L(`${FILENAME} was removed or exceeds 1 MB.`, `Файл ${FILENAME} удалён или больше 1 МБ.`),
+              note: L(`${label} was removed or exceeds 1 MB.`, `Файл ${label} удалён или больше 1 МБ.`),
             });
             return;
           }
           const res = applyFn(fresh);
           if (res.blocked) {
+            const label = basename(file);
             this.setContent(fresh, spaceId);
-            this.note = L(`Cannot insert: unclosed code block in ${FILENAME}.`, `Нельзя вставить: незакрытый блок кода в ${FILENAME}.`);
+            this.note = L(`Cannot insert: unclosed code block in ${label}.`, `Нельзя вставить: незакрытый блок кода в ${label}.`);
             return;
           }
           if (res.conflict) {
             this.setContent(fresh, spaceId);
             this.editingRelease = null;
             this.editingTarget = null;
+            this.editingGen = 0;
             this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
             return;
           }
@@ -573,11 +858,18 @@ export class Tasks {
             if (retryOnCas && attempt + 1 < attempts) continue;
             const latest = await readTextFile(file, { on: null }).catch(() => null);
             if (!this.current(context)) return;
-            if (latest !== null) this.setContent(latest, spaceId);
-            else this.clearContent("missing", spaceId);
             this.editingRelease = null;
             this.editingTarget = null;
-            this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
+            this.editingGen = 0;
+            if (latest !== null) {
+              this.setContent(latest, spaceId);
+              this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
+            } else if (this.openName !== MAIN_LIST) {
+              await this.fallbackToMain(context, this.openName);
+            } else {
+              this.clearContent("missing", spaceId);
+              this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
+            }
             return;
           }
           if (!this.current(context)) return;
@@ -606,11 +898,12 @@ export class Tasks {
 
   cycleTask(task, cx, target = this.makeTarget(task)) {
     if (!this.current(target.context)) return;
-    if (typeof target.snapshot === "string" && target.snapshot !== this.rawText) {
+    if (target.file !== this.file || (typeof target.snapshot === "string" && target.snapshot !== this.rawText)) {
       this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
       cx?.notify?.();
       return;
     }
+    if (this.loading || this.busy) return;
     const next = nextStatus(task.status);
     this.mutate(cx, (fresh) => setTaskStatusInText(fresh, target, next), {
       context: target.context,
@@ -618,14 +911,15 @@ export class Tasks {
         if (this.editingRelease === task.lineIndex) {
           this.editingRelease = null;
           this.editingTarget = null;
+          this.editingGen = 0;
         }
       },
     });
   }
 
   openReleaseEditor(task, cx, target = this.makeTarget(task)) {
-    if (this.on || this.busy || !this.current(target.context)) return;
-    if (typeof target.snapshot === "string" && target.snapshot !== this.rawText) {
+    if (this.on || this.busy || this.loading || !this.current(target.context)) return;
+    if (target.file !== this.file || (typeof target.snapshot === "string" && target.snapshot !== this.rawText)) {
       this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
       cx?.notify?.();
       return;
@@ -633,27 +927,46 @@ export class Tasks {
     if (this.editingRelease === task.lineIndex) {
       this.editingRelease = null;
       this.editingTarget = null;
+      this.editingGen = 0;
       cx?.notify?.();
       return;
     }
+    const gen = ++this.releaseGen;
     this.editingRelease = task.lineIndex;
     this.editingTarget = target;
+    this.editingGen = gen;
     this.releaseInput.set_value(task.release ?? "");
+    this.releaseInput.on("submit", (_e, ecx) => this.saveReleaseFor(target, gen, ecx));
     cx?.timer?.after?.(20, () => this.releaseInput.focus());
     cx?.notify?.();
   }
 
-  saveRelease(cx) {
-    if (!this.editingTarget || !this.current(this.editingTarget.context)) return;
-    const target = this.editingTarget;
+  cancelRelease(target, gen, cx) {
+    if (gen !== this.editingGen || this.editingTarget !== target) return;
+    this.editingRelease = null;
+    this.editingTarget = null;
+    this.editingGen = 0;
+    cx?.notify?.();
+  }
+
+  saveReleaseFor(target, gen, cx) {
+    if (!target || gen !== this.editingGen || this.editingTarget !== target) return;
+    if (!this.current(target.context) || target.file !== this.file) return;
     const value = this.releaseInput.value();
     this.mutate(cx, (fresh) => setTaskReleaseInText(fresh, target, value), {
       context: target.context,
       onSuccess: () => {
-        this.editingRelease = null;
-        this.editingTarget = null;
+        if (this.editingGen === gen) {
+          this.editingRelease = null;
+          this.editingTarget = null;
+          this.editingGen = 0;
+        }
       },
     });
+  }
+
+  saveRelease(cx) {
+    this.saveReleaseFor(this.editingTarget, this.editingGen, cx);
   }
 
   // ── drawing ──
@@ -694,8 +1007,10 @@ export class Tasks {
   taskRow(t, task, ctxSnap, rawSnap) {
     const canEdit = !this.on;
     const isDone = task.status === "done";
-    const editing = this.editingRelease === task.lineIndex;
     const target = this.makeTarget(task, ctxSnap, rawSnap);
+    const editing = this.editingRelease === task.lineIndex && this.editingTarget?.file === target.file;
+    const editorTarget = this.editingTarget;
+    const editorGen = this.editingGen;
     const nextHint = task.status === "new"
       ? L("Mark in progress", "Отметить «в работе»")
       : task.status === "wip"
@@ -727,8 +1042,7 @@ export class Tasks {
       h_flex().id(`task-release-editor-${task.lineIndex}`).flex_none().min_w(0).pl(26).pr(4).pb(4).gap(4).items_center()
         .on_key_down((e, cx) => {
           if (e.key === "escape" && this.current(ctxSnap)) {
-            this.editingRelease = null;
-            this.editingTarget = null;
+            this.cancelRelease(editorTarget, editorGen, cx);
             cx.stop_propagation();
             cx.notify();
           }
@@ -736,11 +1050,11 @@ export class Tasks {
         .child(div().flex_1().min_w(0).child(this.field(t, Input.new(this.releaseInput).h(18).text_size(fontSize("files.meta")).text_color(t.foreground))))
         .child(div().id(`task-release-save-${task.lineIndex}`).h(24).px(6).flex_none().flex().items_center().rounded(radius(4))
           .border_1().border_color(t.border).text_size(fontSize("files.meta")).text_color(t.foreground)
-          .when(!this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { if (this.current(ctxSnap)) this.saveRelease(cx); }))
+          .when(!this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.saveReleaseFor(editorTarget, editorGen, cx)))
           .child("↵"))
         .child(div().id(`task-release-cancel-${task.lineIndex}`).h(24).px(6).flex_none().flex().items_center().rounded(radius(4))
           .text_size(fontSize("files.meta")).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { if (this.current(ctxSnap)) { this.editingRelease = null; this.editingTarget = null; cx.notify(); } })
+          .on_click((_e, cx) => this.cancelRelease(editorTarget, editorGen, cx))
           .child("×")),
     ];
   }
@@ -780,6 +1094,12 @@ export class Tasks {
     const rawSnap = this.rawText;
     const fileSnap = this.file;
     const onSnap = this.on;
+    const listsSnap = listChoices(this.lists);
+    const selectedSnap = this.selected;
+    const openNameSnap = this.openName;
+    const missingSnap = this.missingList;
+    const fileLabel = fileSnap ? basename(fileSnap) : FILENAME;
+    const showLists = Boolean(fileSnap) && (listsSnap.length > 1 || selectedSnap !== MAIN_LIST || openNameSnap !== MAIN_LIST);
     const t = safeTheme(theme());
     const head = (text) => div().font_weight(appearance().weights.semibold).when(Boolean(labelFont()), (el) => el.font_family(labelFont())).child(text);
     const message = this.state === "no-folder"
@@ -804,23 +1124,38 @@ export class Tasks {
           .child(String(this.parsed.openCount))))
         .child(div().flex_1().min_w(0).truncate().px(4).text_size(fontSize("files.meta")).text_color(t.dim).child(this.root ? basename(this.root) : ""))
         .when(this.loading || this.busy, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
-        .when(ready && Boolean(fileSnap), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${FILENAME}`, `Открыть ${FILENAME}`), () => {
+        .when(ready && Boolean(fileSnap), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${fileLabel}`, `Открыть ${fileLabel}`), () => {
           if (this.current(ctxSnap)) openFile(fileSnap, onSnap, ctxSnap.space);
         })))
         .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.refresh(cx))))
+      .when(showLists, (el) => el.child(h_flex().id("tasks-lists").flex_none().min_w(0).px(10).py(4).gap(4).items_center().border_b(1).border_color(t.border)
+        .child(div().id("tasks-open-name").min_w(0).truncate().text_size(fontSize("files.meta")).text_color(t.dim).child(fileLabel))
+        .child(div().flex_1().min_w(0))
+        .when(listsSnap.length > 1, (row) => row.children(listsSnap.map((name) => {
+          const active = name === openNameSnap;
+          return div().id(`tasks-list-${name}`).flex_none().h(20).px(6).flex().items_center().rounded(radius(4))
+            .border_1().border_color(active ? t.accent : t.border)
+            .bg(active ? alpha(t.accent, "18") : t.background)
+            .text_size(fontSize("files.badge")).text_color(active ? t.accent : t.dim)
+            .cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => { if (this.current(ctxSnap) && !active) this.selectList(name, cx); })
+            .child(name === MAIN_LIST ? L("main", "основной") : name);
+        })))))
       .when(ready && canEdit, (el) => el.child(div().flex_none().p(6).border_b(1).border_color(t.border)
         .child(this.field(t, Input.new(this.newInput).h(20).text_size(12).text_color(t.foreground)))))
       .child(v_flex().id("tasks-list").flex_1().min_h(0).min_w(0).overflow_y_scrollbar().p(6).gap(1)
+        .when(Boolean(missingSnap), (el) => el.child(div().id("tasks-list-note").mx(4).mb(6).px(8).py(6).rounded(radius(6)).bg(alpha(t.blocked, "18")).text_size(fontSize("files.meta")).text_color(t.blocked)
+          .child(L(`List ${missingSnap} was not found, showing main`, `Список ${missingSnap} не найден, показан основной`))))
         .when(Boolean(this.note), (el) => el.child(div().id("tasks-note").mx(4).mb(6).px(8).py(6).rounded(radius(6)).bg(alpha(t.blocked, "18")).text_size(fontSize("files.meta")).text_color(t.blocked).child(this.note)))
         .when(ready && !canEdit, (el) => el.child(div().mx(4).mb(6).text_size(fontSize("files.meta")).text_color(t.dim).child(L("Read-only on remote machine.", "На удалённой машине доступно только чтение."))))
         .when(Boolean(message), (el) => el.child(div().p(8).text_size(fontSize("files.hint")).text_color(this.state === "error" ? t.blocked : t.dim).child(message)))
         .when(missing, (el) => el.child(v_flex().p(8).gap(8).items_start()
-          .child(div().text_size(fontSize("files.hint")).text_color(t.dim).child(L(`${FILENAME} was not found in this project.`, `В проекте нет файла ${FILENAME}.`)))
+          .child(div().text_size(fontSize("files.hint")).text_color(t.dim).child(L(`${fileLabel} was not found in this project.`, `В проекте нет файла ${fileLabel}.`)))
           .when(canEdit, (e) => e.child(div().id("tasks-create").h(28).px(10).flex().items_center().rounded(radius(6))
             .bg(this.busy ? t.raised : t.solid).text_color(this.busy ? t.dim : t.solid_foreground)
             .text_size(fontSize("files.meta")).font_weight(appearance().weights.semibold)
             .when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.createFile(cx, ctxSnap)))
-            .child(L(`Create ${FILENAME}`, `Создать ${FILENAME}`))))
+            .child(L(`Create ${fileLabel}`, `Создать ${fileLabel}`))))
           .when(!canEdit, (e) => e.child(div().text_size(fontSize("files.meta")).text_color(t.dim).child(L("Creating files on remote machines is unavailable.", "Создание файла на удалённой машине недоступно."))))))
         .when(ready, (el) => el.children(this.sectionsView(t, ctxSnap, rawSnap))));
   }

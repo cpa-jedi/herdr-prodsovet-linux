@@ -405,6 +405,7 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
   const teamSep = isWindowsPath(teamDir) ? "\\" : "/";
   const approveScript = `${teamDir}${teamSep}hc-approve.py`;
   const limitsScript = `${teamDir}${teamSep}agent-limits.py`;
+  const backlogScript = `${teamDir}${teamSep}backlog.py`;
   return [
     "# Роли агентов в Herdr",
     "",
@@ -483,6 +484,14 @@ export function renderRulesMarkdown({ dataDir = "~/.config/herdr-app/data/prodso
     "",
     "### Роль не назначена",
     "- Работай в обычном режиме без ограничений ролей.",
+    "",
+    "## Бэклог проекта",
+    "",
+    "- Списки задач лежат в корне проекта: `BACKLOG.local.md` (основной) и `BACKLOG.<имя>.local.md`, где `<имя>` — `[a-z0-9-]{1,32}`, не `local` и не `main`.",
+    "- Выбор списка хранится на вкладку проекта (space id) в `data/prodsovet/backlogs.json`; у каждой вкладки свой, по умолчанию основной.",
+    `- Команды: \`python3 -I ${backlogScript} list\` — списки и выбранный, \`current\` — путь выбранного файла, \`use <имя>\` — выбрать список вкладки (\`main\`/\`local\` — основной; файл должен существовать). Работают по \`$HC_TERMINAL_ID\` (cwd терминала и метка \`herdr.space\`).`,
+    "- Формат: разделы `## Новые`, `## Потом`, `## Сделано`; задачи `-[ ]` новая, `-[~]` в работе, `-[x]` сделана.",
+    "- Файлы `BACKLOG*.local.md` в git не добавлять.",
     "",
     "## Уборка после задачи",
     "",
