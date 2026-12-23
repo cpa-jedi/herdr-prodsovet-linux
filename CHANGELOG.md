@@ -10,7 +10,7 @@ committed; the release moves it under the new version.
 
 ### Highlights
 
-- AFK Mode: click the clock on a project's row and an agent works through your task list without waiting for you, for 1 to 24 hours. Pushing to the project's upstream stays off unless you allow it with a separate button, for 30, 60 or 90 minutes.
+- AFK Mode: click the coffee cup on a project's row and an agent works through your task list without waiting for you, for 1 to 24 hours. Pushing to the project's upstream stays off unless you allow it with a separate button, for 30, 60 or 90 minutes.
 - New `TASKS` panel in PA-Advanced: your project's to-do list next to the files, where you add tasks and change their status. It works in plain folders too and updates as soon as you switch projects.
 - Several task lists per project: click the list name to switch or create one, and each tab remembers its choice.
 - A subfolder of a repository now opens in a tab of its own.
@@ -22,7 +22,7 @@ committed; the release moves it under the new version.
 
 - Codex model suggestions now include `gpt-6.1-terra` and `gpt-6-luna`, and the team rules start Codex so that the chosen model is actually applied.
 
-- AFK Mode: the clock button on a project's row starts a lead that works through the backlog without waiting for you for 1 to 24 hours, and can separately allow pushing to the project's upstream for 30, 60 or 90 minutes.
+- AFK Mode: the coffee cup button on a project's row starts a lead that works through the backlog without waiting for you for 1 to 24 hours, and can separately allow pushing to the project's upstream for 30, 60 or 90 minutes.
 
 - `TASKS` panel: switching projects and changing task lists now show up immediately without pressing Refresh.
 
