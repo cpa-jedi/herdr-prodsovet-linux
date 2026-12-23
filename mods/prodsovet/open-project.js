@@ -331,7 +331,6 @@ export default class OpenProject extends View {
 
   getSkillChanges(projectRoot) {
     if (!projectRoot) return S.emptyDict();
-    if (this.skillProjectRoot === projectRoot && this.skillStatus === "corrupt") return S.emptyDict();
     const draftMap = this.skillDrafts.get(projectRoot);
     if (!draftMap || draftMap.size === 0) return S.emptyDict();
     const saved = this.skillSavedByRoot.has(projectRoot)
@@ -738,16 +737,26 @@ export default class OpenProject extends View {
               throw Error(L("Home folder cannot have project-specific Claude Code skills.", "Для домашней папки нельзя сохранять скиллы проекта."));
             }
             if (this.closed) return;
+            const corruptMsg = L(
+              "Skill settings are corrupt — changes not saved",
+              "Настройки скиллов повреждены — изменения не сохранены",
+            );
+            if (this.skillProjectRoot === folder && this.skillStatus === "corrupt") {
+              throw Error(corruptMsg);
+            }
             const writeRes = await this.saveProjectSkills(folder, skillChanges);
             if (!writeRes.ok) {
-              if (writeRes.error === "corrupt" && this.skillProjectRoot === folder) {
-                this.skillRequest = (this.skillRequest ?? 0) + 1;
-                this.skillStatus = "corrupt";
-                this.skillError = L(
-                  "Invalid .claude/settings.local.json — skills are shown as On and the file will not be overwritten.",
-                  "Файл .claude/settings.local.json повреждён — скиллы показаны как «Вкл», файл не перезаписывается.",
-                );
-                this.skillSaved = S.emptyDict();
+              if (writeRes.error === "corrupt") {
+                if (this.skillProjectRoot === folder) {
+                  this.skillRequest = (this.skillRequest ?? 0) + 1;
+                  this.skillStatus = "corrupt";
+                  this.skillError = L(
+                    "Invalid .claude/settings.local.json — skills are shown as On and the file will not be overwritten.",
+                    "Файл .claude/settings.local.json повреждён — скиллы показаны как «Вкл», файл не перезаписывается.",
+                  );
+                  this.skillSaved = S.emptyDict();
+                }
+                throw Error(corruptMsg);
               }
               throw Error(writeRes.message || L("Could not save Claude Code skills to .claude/settings.local.json.", "Не удалось сохранить скиллы Claude Code в .claude/settings.local.json."));
             }

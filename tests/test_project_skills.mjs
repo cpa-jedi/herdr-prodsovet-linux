@@ -693,12 +693,55 @@ try {
     dDual.submit(cx);
     await flush();
     assert.ok(dDual.error);
+    assert.equal(dDual.error, 'Настройки скиллов повреждены — изменения не сохранены');
+    assert.equal(dDual.skillStatus, 'corrupt');
+    assert.deepEqual(JSON.parse(JSON.stringify(dDual.roleDraft.get('claude').roles)), ['helper']);
+    assert.equal(dDual.skillDrafts.get(fs.realpathSync(projDual)).get('herdr-team'), 'off');
+    assert.equal(fs.readFileSync(settingsDual, 'utf8'), '{"keep": NaN}');
+    assert.equal(calls.some(c => c.name === 'space.new' || 'close' in c), false);
+
+    // Repeating Open after corrupt write failure still refuses to close and keeps both drafts.
+    calls.length = 0;
+    dDual.submit(cx);
+    await flush();
+    assert.equal(dDual.error, 'Настройки скиллов повреждены — изменения не сохранены');
     assert.equal(dDual.skillStatus, 'corrupt');
     assert.deepEqual(JSON.parse(JSON.stringify(dDual.roleDraft.get('claude').roles)), ['helper']);
     assert.equal(dDual.skillDrafts.get(fs.realpathSync(projDual)).get('herdr-team'), 'off');
     assert.equal(fs.readFileSync(settingsDual, 'utf8'), '{"keep": NaN}');
     assert.equal(calls.some(c => c.name === 'space.new' || 'close' in c), false);
     dDual.close();
+
+    // A(off->On) -> HOME -> A where reload returns corrupt, then Open: window stays open with error and drafts intact.
+    const projCorruptReload = path.join(temp, 'ui-corrupt-reload');
+    const settingsReload = path.join(projCorruptReload, '.claude/settings.local.json');
+    fs.mkdirSync(path.dirname(settingsReload), { recursive: true });
+    fs.writeFileSync(settingsReload, JSON.stringify({ keep: 'yes', skillOverrides: { hallmark: 'off' } }, null, 2) + '\n', 'utf8');
+    const dReload = new OpenProject();
+    dReload.init({}, cx);
+    await flush();
+    dReload.input.set_value(projCorruptReload);
+    dReload.input.events.change({}, cx);
+    await flush();
+    byId(dReload.render(), 'open-project-role-claude-helper').events.on_click({}, cx);
+    byId(dReload.render(), 'open-project-skill-hallmark-on').events.on_click({}, cx);
+    dReload.input.set_value(realHome);
+    dReload.input.events.change({}, cx);
+    await flush();
+    fs.writeFileSync(settingsReload, '{broken after return', 'utf8');
+    dReload.input.set_value(projCorruptReload);
+    dReload.input.events.change({}, cx);
+    await flush();
+    assert.equal(dReload.skillStatus, 'corrupt');
+    calls.length = 0;
+    dReload.submit(cx);
+    await flush();
+    assert.equal(dReload.error, 'Настройки скиллов повреждены — изменения не сохранены');
+    assert.deepEqual(JSON.parse(JSON.stringify(dReload.roleDraft.get('claude').roles)), ['helper']);
+    assert.equal(dReload.skillDrafts.get(fs.realpathSync(projCorruptReload)).get('hallmark'), 'on');
+    assert.equal(fs.readFileSync(settingsReload, 'utf8'), '{broken after return');
+    assert.equal(calls.some(c => c.name === 'space.new' || 'close' in c), false);
+    dReload.close();
   });
 
   await test('fix 6: OPEN PROJECT loads, toggles (/name and On), and saves __proto__ skill safely', async () => {
