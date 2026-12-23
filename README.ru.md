@@ -185,7 +185,7 @@ python3 install.py --uninstall --apply
 
 ## Темы
 
-`install.py` устанавливает в папку `themes/` Herdr 18 тем (доступны в **Settings → Look**, выбранная вами тема не меняется):
+`install.py` устанавливает в папку `themes/` Herdr 38 тем (доступны в **Settings → Look**, выбранная вами тема не меняется):
 
 - **Темы оформлений PA:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
 - **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (светлая), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (тёмные)
@@ -193,6 +193,18 @@ python3 install.py --uninstall --apply
 - **Everforest** (MIT, `licenses/Everforest-MIT.txt`): `Everforest Dark` (medium, тёмная), `Everforest Light` (medium, светлая)
 - **Rosé Pine** (MIT, `licenses/RosePine-MIT.txt`): `Rose Pine Moon` (тёмная), `Rose Pine Dawn` (светлая)
 - **Gruvbox Material** (MIT, `licenses/GruvboxMaterial-MIT.txt`): `Gruvbox Material Dark` (medium, тёмная), `Gruvbox Material Light` (medium, светлая)
+- **Nord** (MIT, `licenses/Nord-MIT.txt`): `Nord` (тёмная)
+- **Dracula** (MIT, `licenses/Dracula-MIT.txt`): `Dracula` (тёмная)
+- **Kanagawa** (MIT, `licenses/Kanagawa-MIT.txt`): `Kanagawa Wave` (тёмная), `Kanagawa Lotus` (светлая)
+- **Atom One** (MIT, `licenses/AtomOne-MIT.txt`): `One Dark` (тёмная), `One Light` (светлая)
+- **Solarized** (MIT, `licenses/Solarized-MIT.txt`): `Solarized Dark` (тёмная), `Solarized Light` (светлая)
+- **Ayu** (MIT, `licenses/Ayu-MIT.txt`): `Ayu Mirage` (тёмная), `Ayu Light` (светлая)
+- **Night Owl** (MIT, `licenses/NightOwl-MIT.txt`): `Night Owl` (тёмная), `Light Owl` (светлая)
+- **Nightfox** (MIT, `licenses/Nightfox-MIT.txt`): `Nightfox` (тёмная), `Dayfox` (светлая)
+- **GitHub** (MIT, `licenses/GitHubVSCodeTheme-MIT.txt`, `licenses/PrimerPrimitives-MIT.txt`): `GitHub Dark Dimmed` (тёмная), `GitHub Light` (светлая)
+- **Flexoki** (MIT, `licenses/Flexoki-MIT.txt`): `Flexoki Dark` (тёмная), `Flexoki Light` (светлая)
+- **Alabaster** (MIT, `licenses/Alabaster-MIT.txt`): `Alabaster` (светлая)
+- **PaperColor** (MIT, `licenses/PaperColor-MIT.txt`): `PaperColor Light` (светлая)
 
 Подсказку текста коммита пишет ваш Codex CLI, если он установлен, а без него —
 ваш Claude Code (`claude -p` с Haiku, без инструментов). Фрагменты диффа уходят

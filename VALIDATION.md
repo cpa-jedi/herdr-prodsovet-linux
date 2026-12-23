@@ -1,5 +1,14 @@
 # Validation record
 
+## Unreleased: Add 20 color themes (10 dark, 10 light) (2026-12-23)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `node --experimental-vm-modules tests/test_theme_matrix.mjs`: `65 theme matrix tests passed (65 themes across PA-Advanced and PA-Light)` — `7` built-in presets, all `38` repo `themes/*.json` (`18` existing + `10` new dark + `10` new light), and `20` user themes, validating `1784` color attributes per theme and WCAG >= 4.5:1 contrast across terminal `foreground`/`background`, UI `colors.foreground` on all 8 surface tokens (`canvas`, `chrome`, `background`, `surface`, `popover`, `raised`, `hover`, `selected`), `muted`/`background`, `accent_foreground`/`accent`, and `solid_foreground`/`solid`.
+- `python3 -I -B -m unittest discover -s tests -p test_install.py -v`: `Ran 29 tests ... OK` (installs all 38 themes without changing the user's selected theme).
+- `python3 -I -B verify.py`: `Appearance profiles are synchronized.`, `Package structure, JSON, module copies and privacy scan: PASS`, `Ran 160 tests ... OK (skipped=6)` (Windows/macOS-only), all 24 Node suites passed (`All package checks passed.`).
+- Not checked live in this worktree step: visual appearance of the 20 new themes inside a running Herdr GUI window.
+
 ## Release v0.7.0-linux.6 (2026-12-23)
 
 - AFK Mode and the `TASKS` panel project switch were checked in a separate

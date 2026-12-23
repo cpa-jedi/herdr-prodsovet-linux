@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Added 20 color themes (10 dark: `Nord`, `Dracula`, `Kanagawa-Wave`, `One-Dark`, `Solarized-Dark`, `Ayu-Mirage`, `Night-Owl`, `Nightfox`, `GitHub-Dark-Dimmed`, `Flexoki-Dark`; 10 light: `Kanagawa-Lotus`, `One-Light`, `Solarized-Light`, `Ayu-Light`, `Light-Owl`, `Dayfox`, `GitHub-Light`, `Flexoki-Light`, `Alabaster`, `PaperColor-Light`), bringing the package total to 38 themes. Added corresponding upstream MIT license files in `licenses/` and attribution in `NOTICE`, updated `manifest.json`, `README.md`, `README.ru.md`, `tests/test_theme_matrix.mjs`, and `tests/test_install.py`. All 38 repo themes pass WCAG >= 4.5:1 contrast checks.
+
 ## 0.7.0-linux.6 (2026-12-23)
 
 ### Highlights
