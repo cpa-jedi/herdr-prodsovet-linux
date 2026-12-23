@@ -417,6 +417,7 @@ export class Tasks {
     this.closed = false;
     this.watcher = null;
     this.watched = null;
+    this.watchBlocked = null;
     this.folded = new Set(["done"]);
     this.editingRelease = null;
     this.editingTarget = null;
@@ -574,7 +575,7 @@ export class Tasks {
   }
 
   watch(root, context, cx) {
-    if (this.on || this.watched === root || !cx?.spawn || !this.current(context)) return;
+    if (this.on || this.watched === root || this.watchBlocked === root || !cx?.spawn || !this.current(context)) return;
     this.watched = root;
     cx.spawn(async (acx) => {
       try {
@@ -588,7 +589,9 @@ export class Tasks {
           if (this.busy || this.loading) this.refreshPending = true;
           else this.runRefresh(acx, true, { skipBacklogs: true });
         }
-      } catch { /* Focus changes trigger the next refresh when folder watching is unavailable. */ } finally {
+      } catch {
+        if (this.current(context)) this.watchBlocked = root;
+      } finally {
         if (this.context === context && this.watched === root) this.watched = null;
       }
     });
@@ -597,6 +600,7 @@ export class Tasks {
   resetContext(place, nextKey) {
     this.watcher?.cancel();
     this.watched = null;
+    this.watchBlocked = null;
     this.context = { key: nextKey, space: place.space, cwd: place.cwd, folder: place.folder, on: place.on };
     this.root = null;
     this.file = null;
@@ -1214,7 +1218,7 @@ export class Tasks {
         .when(ready && Boolean(fileSnap), (el) => el.child(this.button(t, "tasks-open", "file", "↗", L(`Open ${fileLabel}`, `Открыть ${fileLabel}`), () => {
           if (this.current(ctxSnap)) openFile(fileSnap, onSnap, ctxSnap.space);
         })))
-        .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => this.refresh(cx))))
+        .child(this.button(t, "tasks-refresh", "refresh", "↻", L("Refresh", "Обновить"), (_e, cx) => { this.watchBlocked = null; this.refresh(cx); })))
       .when(showLists, (el) => el.child(h_flex().id("tasks-lists").flex_none().min_w(0).px(10).py(4).items_center().border_b(1).border_color(t.border)
         .child(h_flex().id("tasks-lists-button").min_w(0).h(20).px(6).gap(4).items_center().rounded(radius(4)).border_1().border_color(t.border)
           .text_size(fontSize("files.badge")).text_color(t.foreground).tooltip(fileLabel).cursor_pointer().hover((s) => s.bg(t.hover))

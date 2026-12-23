@@ -6,7 +6,7 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
-- `TASKS` panel: keeps every refresh and the folder watcher inside a single `cx.spawn` level so `notify()` is not dropped on project switches or folder changes (removes the unused `roots` cache and `clearInput` workaround); a project switch shows `Loading tasks…` immediately and then renders the new list.
+- `TASKS` panel: switching projects and changing task lists now show up immediately without pressing Refresh.
 
 - `OPEN PROJECT`: a subfolder of a repository now opens in a tab of its own instead of only selecting the repository's tab; its sidebar cards name the folder, the repository group keeps its own name, and the group row and its `+` prefer the root tab.
 

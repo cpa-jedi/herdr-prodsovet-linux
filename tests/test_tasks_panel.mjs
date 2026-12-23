@@ -183,9 +183,10 @@ const host = {
   watchFolder: (dir) => {
     if (rendering) ioDuringRender++;
     eventLog.push(`watch:${dir}`);
-    const entry = { dir, cancelled: false, resolve: null };
-    const promise = new Promise((resolve) => {
+    const entry = { dir, cancelled: false, resolve: null, reject: null };
+    const promise = new Promise((resolve, reject) => {
       entry.resolve = resolve;
+      entry.reject = reject;
     });
     promise.cancel = () => {
       if (rendering) watchCancelDuringRender++;
@@ -1882,5 +1883,31 @@ await test('switch: nested spawn notify is dropped like Herdr, yet switching and
   await flush();
   assert.ok(redraws >= 1);
   assert.ok(view.lists.includes('ops'));
+  view.close();
+});
+
+await test('watch: rejected watchFolder is not retried by ticks or render until Refresh or project switch', async () => {
+  const { view, cx, tick } = await openRepo();
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 1);
+  watchEntries[0].reject(new Error('too many dirs'));
+  await flush();
+  tick(); tick(); renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 1);
+  elements.get('tasks-refresh').events.on_click({}, cx);
+  await flush();
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 2);
+  watchEntries[1].reject(new Error('still too many dirs'));
+  await flush();
+  switchProject('/other', 's2');
+  renderSafely(view, cx);
+  await flush();
+  renderSafely(view, cx);
+  await flush();
+  assert.equal(watchEntries.length, 3);
   view.close();
 });
