@@ -765,6 +765,8 @@ export class Agents {
       const full = byPriority || (isPinned && !this.projects);
       const raw = more ?? label(a);
       const name = full ? a.space_name || label(a) : /^\d+$/.test(raw) ? (a.program?.name ? (more ? `${a.program.name} ${more}` : a.program.name) : raw) : raw;
+      const folder = this.projects && this.subfolderNames?.get(a.address);
+      const heading = folder ? `${folder} \u00b7 ${name}` : name;
       const canArt = !this.projects || artKind(a.program?.key) !== "other";
       const art = this.hasArt && canArt;
       const animate = !noAnim && (!manyCards || on || this.hovered === a.address || a.status === "working" || a.status === "blocked");
@@ -829,7 +831,7 @@ export class Agents {
               .left(-44 * artFrame(a.program?.key, a.status, frameTick)).w(44 * ART_FRAMES).h(44)))))
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(h_flex().min_w(0).gap(5).items_center()
-            .child(div().min_w(0).max_w(this.projects ? 1000 : full && more ? 100 : 180).truncate().text_size(ui.fBody).text_color(idle ? t.muted : t.foreground).when(Boolean(this.projects), el => el.tooltip(name)).child(name))
+            .child(div().min_w(0).max_w(this.projects ? 1000 : full && more ? 100 : 180).truncate().text_size(ui.fBody).text_color(idle ? t.muted : t.foreground).when(Boolean(this.projects), el => el.tooltip(heading)).child(heading))
             .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_size(ui.fSecondary).text_color(t.dim).child(`\u00b7 ${more}`))))
           .child(h_flex().min_w(0).gap(6).items_center().text_size(ui.fMeta).text_color(t.dim)
             .when(a.status === "blocked", el => {

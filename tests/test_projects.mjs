@@ -511,6 +511,35 @@ try {
      assert.equal(rootTab.name,'space.new');assert.equal(rootTab.args.folder,fs.realpathSync(repo));
    } finally {sp=savedSpaces;state.clear();for(const [k,v] of savedState)state.set(k,v);fs.rmdirSync(sub);pr={role:'projects'};calls.length=0;}
  });
+ const withSubTab=(run,{active=false,alone=false}={})=>{
+   const saved=[sp,ps,ts,ag],savedState=new Map(state),sub=path.join(repo,'notes'),program={agent:true,name:'Claude Code',key:'claude-code'};
+   const tab={id:'sub',name:'notes',named:true,folder:sub,machine:null,active,tabs:[{id:'sub-tab',name:'1'}]};
+   const pane={pane:'ps',tab:'sub-tab',terminal:'s1',cwd:sub,program};
+   sp=[tab,...(alone?[]:saved[0].map(s=>({...s,active:!active&&s.active})))];ps=[...saved[1],pane];
+   ts=[...saved[2],{address:'s1',state:'live',program}];ag=[...saved[3],{...pane,address:'s1',space:'sub',status:'idle'}];
+   state.set('files.workspace-roots',{...state.get('files.workspace-roots'),sub});owner.projects.cache[pathKey(null,sub)]={...main,cwd:sub};
+   try {run();} finally {delete owner.projects.cache[pathKey(null,sub)];[sp,ps,ts,ag]=saved;state.clear();for(const [k,v] of savedState)state.set(k,v);tree=owner.render(cx);calls.length=0;}
+ };
+ await test('only the cards of a subfolder tab name that folder, on PROJECTS and SESSIONS',()=>withSubTab(()=>{
+   let view=owner.render(cx);
+   assert.ok(text(byId(view,'ag-s1')).includes('notes · '));assert.ok(!text(byId(view,'ag-a1')).includes('notes'));
+   state.set('projects.view.v1','sessions');view=owner.render(cx);
+   assert.ok(text(byId(view,'ag-s1')).includes('notes'));assert.ok(!text(byId(view,'ag-a1')).includes('notes'));
+ }));
+ await test('a repository group never takes its name from a subfolder tab',()=>{
+   const named=entry('notes',path.join(repo,'notes'),main);Object.assign(named.space,{named:true,name:'notes'});
+   assert.equal(projectGroups([named,entry('main',repo,main)])[0].name,'project');assert.equal(projectGroups([named])[0].name,'project');
+ });
+ await test('the group row and its plus prefer the root tab; plus stays in an active subfolder tab',()=>{
+   const press=()=>{
+     const view=owner.render(cx);calls.length=0;
+     byId(view,pid).events.on_click();byId(view,`${pid}-add`).events.on_click({},cx);
+     return [calls.find(c=>c.name==='space.select').args.id,calls.find(c=>c.overlay).overlay.props.space];
+   };
+   withSubTab(()=>assert.deepEqual(press(),['main','main']));
+   withSubTab(()=>assert.deepEqual(press(),['main','sub']),{active:true});
+   withSubTab(()=>assert.deepEqual(press(),['sub','sub']),{alone:true});
+ });
  await test('new project starts the chosen agent directly with explicit folder and machine',async()=>{
    const newFolder=path.join(temp,'new project');fs.mkdirSync(newFolder);
    pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();

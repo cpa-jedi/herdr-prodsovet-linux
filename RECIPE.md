@@ -207,8 +207,9 @@ remain under that Space, while same-Space subagents appear beneath their parent.
 bar. Tabs carry their native owner ID; only the active owner's active tab is
 highlighted. Selection and keyboard navigation select that owner before its
 tab. Panel visibility is remembered per checkout in PA-Advanced.
-`open-project.js` resolves an explicitly chosen folder and machine, reuses an
-existing checkout or starts the selected first agent/terminal. No inherited
+`open-project.js` resolves an explicitly chosen folder and machine, reuses the tab
+already open for that folder (a repository subfolder has its own) or starts the
+selected first agent/terminal. No inherited
 focused cwd is used. The global open action and per-checkout session menu have
 distinct responsibilities; only agents appear as sidebar session cards.
 `project-ui.js` holds the shared drawing pieces (mono step labels, key chips,
@@ -247,7 +248,8 @@ The single **Open…** action (Cmd+N) asks for the computer, then the first
 session (Terminal by default), then the project folder. Confirming a local
 folder in Finder opens it immediately with the selected terminal or agent.
 Canceling Finder leaves the chooser open. Remote folders take an absolute path
-on the selected machine and use an explicit Open button. An already open checkout is selected instead of duplicated.
+on the selected machine and use an explicit Open button. An already open folder is selected
+instead of duplicated; a repository subfolder opens in a tab of its own.
 The + beside a project and the + in the tab bar only start sessions/worktrees
 for that checkout. Once a remote machine is known, projects are split under
 THIS MAC and one mono header per machine (with its offline state); headers

@@ -4,6 +4,9 @@ import { isWindowsPath, native, samePath, within } from "./filesystem.js";
 // Keep display paths intact; only identity keys fold Windows case/separators.
 export const pathKey = (on, path) => JSON.stringify([on ?? null, isWindowsPath(path) ? native(path).toLowerCase() : path]);
 export const leaf = path => path?.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || "/";
+// A tab opened below its checkout root keeps that folder; any other stands for the checkout.
+export const inSubfolder = (cwd, root) => Boolean(cwd && root && within(cwd, root) && !samePath(cwd, root));
+export const tabFolder = (cwd, root) => inSubfolder(cwd, root) ? cwd : root || cwd;
 // Git prints Windows folders as C:/x/y; Herdr reports them as C:\x\y. Use one form.
 const gitPath = path => native(path);
 
@@ -58,17 +61,18 @@ export function projectGroups(entries) {
     const root = m.root || e.cwd;
     let checkout = group.checkouts.find(c => samePath(c.root, root));
     if (!checkout) {
-      checkout = { key: pathKey(machine, root), root, meta: m, branch: null, spaces: [], members: [] };
+      checkout = { key: pathKey(machine, root), root, meta: m, branch: null, spaces: [], subfolders: new Map(), members: [] };
       group.checkouts.push(checkout);
     }
     checkout.branch ||= e.branch ?? null;
     checkout.spaces.push(e.space);
+    if (inSubfolder(e.cwd, m.root)) checkout.subfolders.set(e.space.id, e.label);
     checkout.members.push(...e.members);
   }
   for (const p of projects.values()) {
     p.checkouts.sort((a, b) => Number(Boolean(a.meta.linked)) - Number(Boolean(b.meta.linked)));
     const main = p.checkouts.find(c => c.meta.repo && !c.meta.linked);
-    const custom = main?.spaces.find(s => s.named && typeof s.name === "string" && s.name.trim())?.name;
+    const custom = main?.spaces.find(s => !main.subfolders.has(s.id) && s.named && typeof s.name === "string" && s.name.trim())?.name;
     if (custom) p.name = custom;
     for (const c of p.checkouts) c.members.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   }

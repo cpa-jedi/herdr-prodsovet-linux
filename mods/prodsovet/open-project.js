@@ -3,8 +3,8 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { spaces, machines, knownAgents, pickFolder, exec, run, theme, props, closeOverlay, shared, setShared, home, appHome, checking } from "herdr";
-import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha, safeTheme, python, within, samePath } from "./filesystem.js";
-import { inspectCheckout, pathKey, leaf } from "./project-model.js";
+import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha, safeTheme, python } from "./filesystem.js";
+import { inspectCheckout, pathKey, leaf, tabFolder } from "./project-model.js";
 import { preferredSpace } from "./project-context.js";
 import { L, radius, appearance, fontSize } from "./appearance.js";
 import { px, glitchy } from "./agency.js";
@@ -23,9 +23,6 @@ function roleLabel(role) {
         ? L("Reviewer", "Ревьюер")
         : "";
 }
-
-// A subfolder of a checkout has a tab of its own; the repository stays the project.
-const tabFolder = (cwd, root) => !root || (cwd && within(cwd, root) && !samePath(cwd, root)) ? cwd : root;
 
 function cloneModels(models) {
   const out = {};
