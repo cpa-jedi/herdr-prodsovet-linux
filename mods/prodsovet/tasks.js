@@ -9,7 +9,7 @@ import { appearance, fontSize, metric, radius, labelFont, style, L } from "./app
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, shared, setShared, window, appHome } from "herdr";
-import { alpha, basename, join, native, openFile, samePath, safeTheme } from "./filesystem.js";
+import { alpha, basename, join, native, openFile, parent, samePath, safeTheme } from "./filesystem.js";
 
 const FILENAME = "BACKLOG.local.md";
 const COUNTS_KEY = "prodsovet.tasks.counts";
@@ -37,7 +37,8 @@ const emptyParsed = () => ({ sections: [], tasks: [], openCount: 0 });
 const joinLines = (lines) => lines.map((l) => l.content + l.eol).join("");
 export const detectEol = (text) => (String(text ?? "").includes("\r\n") ? "\r\n" : "\n");
 
-const isCustomListName = (name) => typeof name === "string" && name !== MAIN_LIST && LIST_NAME_RE.test(name);
+const RESERVED_LIST_NAMES = new Set([MAIN_LIST, "main"]);
+const isCustomListName = (name) => typeof name === "string" && !RESERVED_LIST_NAMES.has(name) && LIST_NAME_RE.test(name);
 function listNameFromFile(file) {
   const m = LIST_FILE_RE.exec(String(file ?? ""));
   if (!m) return null;
@@ -77,12 +78,9 @@ function resolveOpenList(lists, selected) {
   if (selected !== MAIN_LIST) return { openName: MAIN_LIST, missing: selected };
   return { openName: MAIN_LIST, missing: null };
 }
-const endsDotGit = (p) => p.endsWith("/.git") || p.endsWith("\\.git");
-function stripDotGit(p) {
-  if (!endsDotGit(p)) return p;
-  const parent = p.slice(0, -5);
-  if (!parent) return "/";
-  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+function listChoices(lists) {
+  if (lists.some((name) => name !== MAIN_LIST) && !lists.includes(MAIN_LIST)) return [MAIN_LIST, ...lists];
+  return lists;
 }
 async function ensureDataDir() {
   const dir = `${appHome()}/data/prodsovet`;
@@ -99,10 +97,10 @@ async function listRootFiles(root, on) {
   try {
     if (!on && window()?.platform === "windows") {
       const quoted = String(root).replace(/['‘’‚‛]/g, "$&$&");
-      const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -Name) } '" + quoted + "'"], { on, timeout: 15000 });
+      const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force | Where-Object { -not $_.PSIsContainer } | ForEach-Object { $_.Name }) } '" + quoted + "'"], { on, timeout: 15000 });
       if (r.code === 0) names = r.stdout.split(/\r?\n/);
     } else {
-      const r = await exec("ls", ["-1A", root], { on, timeout: 15000 });
+      const r = await exec("ls", ["-1Ap", root], { on, timeout: 15000 });
       if (r.code === 0) names = r.stdout.split(/\r?\n/);
     }
   } catch { /* fall back to the main list */ }
@@ -110,7 +108,7 @@ async function listRootFiles(root, on) {
   let hasMain = false;
   const custom = new Set();
   for (const raw of names) {
-    const name = listNameFromFile(raw.trim());
+    const name = listNameFromFile(raw);
     if (name === MAIN_LIST) hasMain = true;
     else if (name) custom.add(name);
   }
@@ -459,6 +457,7 @@ export class Tasks {
       sectionKind: task.sectionKind,
       sectionTitle: task.sectionTitle,
       snapshot,
+      file: this.file,
       context,
     };
   }
@@ -491,6 +490,58 @@ export class Tasks {
     this.editingRelease = null;
     this.editingTarget = null;
     this.publishCount(spaceId, null);
+  }
+
+  setOpenState(context, { lists, selected, openName, missing, file, text = null, error = null }) {
+    if (this.context !== context) return;
+    if (file !== this.file) {
+      this.editingRelease = null;
+      this.editingTarget = null;
+    }
+    this.lists = lists;
+    this.selected = selected;
+    this.openName = openName;
+    this.missingList = missing;
+    this.file = file;
+    if (error !== null) this.clearContent("error", context.space, { error });
+    else if (text === null) this.clearContent("missing", context.space);
+    else this.setContent(text, context.space);
+  }
+
+  async loadListState(context, lists, selected) {
+    const resolved = resolveOpenList(lists, selected);
+    const file = join(this.root, fileNameForList(resolved.openName));
+    let text;
+    try {
+      text = await readTextFile(file, { on: this.on });
+    } catch (e) {
+      if (this.context === context) this.setOpenState(context, { lists, selected, openName: resolved.openName, missing: resolved.missing, file, error: String(e?.message ?? e) });
+      return;
+    }
+    if (this.context !== context) return;
+    if (text === null && resolved.openName !== MAIN_LIST) {
+      // The selected list vanished between listing and reading: fall back to main with a note.
+      const fallbackLists = lists.filter((name) => name !== resolved.openName);
+      const fallbackResolved = resolveOpenList(fallbackLists, selected);
+      const fallbackFile = join(this.root, fileNameForList(fallbackResolved.openName));
+      let fallbackText;
+      try {
+        fallbackText = await readTextFile(fallbackFile, { on: this.on });
+      } catch (e) {
+        if (this.context === context) this.setOpenState(context, { lists: fallbackLists, selected, openName: fallbackResolved.openName, missing: fallbackResolved.missing, file: fallbackFile, error: String(e?.message ?? e) });
+        return;
+      }
+      if (this.context !== context) return;
+      this.setOpenState(context, { lists: fallbackLists, selected, openName: fallbackResolved.openName, missing: fallbackResolved.missing, file: fallbackFile, text: fallbackText });
+      return;
+    }
+    this.setOpenState(context, { lists, selected, openName: resolved.openName, missing: resolved.missing, file, text });
+  }
+
+  async fallbackToMain(context, missingName) {
+    const lists = (await listRootFiles(this.root, this.on)).filter((name) => name !== missingName);
+    if (this.context !== context) return;
+    await this.loadListState(context, lists, this.selected);
   }
 
   drainPending(context, cx) {
@@ -567,12 +618,15 @@ export class Tasks {
   }
 
   async writeSelection(spaceId, name) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       let raw = null;
       try { raw = await readTextFile(BACKLOGS_FILE()); } catch { raw = null; }
       const data = parseBacklogs(raw);
       if (selectedListFor(data, spaceId) === name) return true;
       const next = serializeBacklogs(setSelectedList(data, spaceId, name));
+      let check = null;
+      try { check = await readTextFile(BACKLOGS_FILE()); } catch { check = null; }
+      if (check !== raw) continue;
       if (raw === null) await ensureDataDir();
       try {
         await writeTextFile(BACKLOGS_FILE(), next, raw);
@@ -582,31 +636,50 @@ export class Tasks {
     return false;
   }
 
-  applyLists(context, lists) {
-    if (this.context !== context) return;
-    this.lists = lists;
-    const resolved = resolveOpenList(lists, this.selected);
-    this.openName = resolved.openName;
-    this.missingList = resolved.missing;
-    this.file = this.root ? join(this.root, fileNameForList(this.openName)) : null;
+  async findMainCheckout(commonDir, cwd, on) {
+    const seen = new Set();
+    for (const folder of [parent(commonDir), parent(cwd)]) {
+      if (!folder || seen.has(folder)) continue;
+      seen.add(folder);
+      let listed;
+      try { listed = await exec("ls", ["-1Ap", folder], { on, timeout: 15000 }); } catch { continue; }
+      if (listed.code !== 0) continue;
+      for (const entry of (listed.stdout ?? "").split(/\r?\n/)) {
+        if (!entry.endsWith("/")) continue;
+        const candidate = join(folder, entry.slice(0, -1));
+        if (seen.has(candidate) || samePath(candidate, commonDir)) continue;
+        seen.add(candidate);
+        let gitDir;
+        try { gitDir = await exec("git", ["-C", candidate, "rev-parse", "--path-format=absolute", "--git-dir"], { on, timeout: 15000 }); } catch { continue; }
+        if (gitDir.code !== 0 || !samePath(native((gitDir.stdout ?? "").trim()), commonDir)) continue;
+        let top;
+        try { top = await exec("git", ["-C", candidate, "rev-parse", "--show-toplevel"], { on, timeout: 15000 }); } catch { continue; }
+        if (top.code === 0 && samePath(native((top.stdout ?? "").trim()), candidate)) return candidate;
+      }
+    }
+    return null;
   }
 
   async resolveRoot(place, context) {
     const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: place.cwd, on: place.on, timeout: 15000 });
     if (!this.current(context)) return undefined;
     const commonOut = (common.stdout ?? "").trim();
-    if (common.code === 0 && commonOut) {
-      const dir = native(commonOut);
-      if (endsDotGit(dir)) return stripDotGit(dir);
-      const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: place.cwd, on: place.on, timeout: 15000 });
-      if (!this.current(context)) return undefined;
-      if (top.code === 0 && top.stdout.trim()) return native(top.stdout.trim());
-      if (!NOT_GIT_RE.test(top.stderr ?? "")) return null;
+    if (!(common.code === 0 && commonOut)) {
+      if (!NOT_GIT_RE.test(common.stderr ?? "")) return null;
       return native(context.folder || place.cwd);
     }
-    const failed = common.code !== 0 || !commonOut;
-    if (failed && !NOT_GIT_RE.test(common.stderr ?? "")) return null;
-    return native(context.folder || place.cwd);
+    const wt = await exec("git", ["worktree", "list", "--porcelain"], { cwd: place.cwd, on: place.on, timeout: 15000 });
+    if (!this.current(context)) return undefined;
+    if (wt.code !== 0) return null;
+    const line = (wt.stdout ?? "").split(/\r?\n/).find((row) => row.startsWith("worktree "));
+    const first = line ? line.slice("worktree ".length).trim() : "";
+    if (!first) return null;
+    const top = await exec("git", ["-C", first, "rev-parse", "--show-toplevel"], { on: place.on, timeout: 15000 });
+    if (!this.current(context)) return undefined;
+    if (top.code === 0 && top.stdout.trim()) return native(top.stdout.trim());
+    const found = await this.findMainCheckout(native(commonOut), place.cwd, place.on);
+    if (!this.current(context)) return undefined;
+    return native(found || first);
   }
 
   syncBacklogs(cx) {
@@ -631,11 +704,13 @@ export class Tasks {
   selectList(name, cx) {
     if (!this.root || this.busy || this.loading || !this.current(this.context)) return;
     if (name !== MAIN_LIST && !isCustomListName(name)) return;
-    if (!this.lists.includes(name)) return;
+    if (name !== MAIN_LIST && !this.lists.includes(name)) return;
     const context = this.context;
     if (!context.space) return;
     this.busy = true;
     this.note = null;
+    this.editingRelease = null;
+    this.editingTarget = null;
     cx?.notify?.();
     cx.spawn(async (acx) => {
       try {
@@ -645,16 +720,11 @@ export class Tasks {
           this.note = L("Could not save the backlog selection.", "Не удалось сохранить выбор списка.");
           return;
         }
-        this.selected = name;
         const lists = await listRootFiles(this.root, this.on);
         if (!this.current(context)) return;
-        this.applyLists(context, lists);
-        const text = await readTextFile(this.file, { on: this.on });
-        if (!this.current(context)) return;
-        if (text === null) this.clearContent("missing", context.space);
-        else this.setContent(text, context.space);
+        await this.loadListState(context, lists, name);
       } catch (e) {
-        if (this.current(context)) this.note = String(e?.message ?? e);
+        if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
       } finally {
         if (this.context === context) this.busy = false;
         acx?.notify?.();
@@ -703,13 +773,9 @@ export class Tasks {
         }
         const lists = await listRootFiles(this.root, place.on);
         if (!this.current(context)) return;
-        this.applyLists(context, lists);
         // Arm the watcher before reading so edits during the read are queued.
         this.watch(this.root, context, acx);
-        const text = await readTextFile(this.file, { on: this.on });
-        if (!this.current(context)) return;
-        if (text === null) this.clearContent("missing", context.space);
-        else this.setContent(text, context.space);
+        await this.loadListState(context, lists, this.selected);
       } catch (e) {
         if (this.current(context)) this.clearContent("error", context.space, { error: String(e?.message ?? e) });
       } finally {
@@ -721,7 +787,7 @@ export class Tasks {
   }
 
   createFile(cx, context = this.context) {
-    if (!this.file || this.on || this.busy || this.state !== "missing" || !this.current(context)) return;
+    if (!this.file || this.on || this.loading || this.busy || this.state !== "missing" || !this.current(context)) return;
     const file = this.file, spaceId = context.space;
     const content = createTemplate(basename(this.root));
     this.busy = true;
@@ -732,7 +798,7 @@ export class Tasks {
         await writeTextFile(file, content, null);
         if (!this.current(context)) return;
         this.setContent(content, spaceId);
-        if (!this.lists.includes(MAIN_LIST)) this.applyLists(context, [MAIN_LIST, ...this.lists]);
+        if (!this.lists.includes(MAIN_LIST)) this.lists = [MAIN_LIST, ...this.lists];
       } catch (e) {
         if (this.current(context)) {
           this.note = String(e?.message ?? e);
@@ -747,7 +813,7 @@ export class Tasks {
   }
 
   mutate(cx, applyFn, { onSuccess = null, retryOnCas = false, context = this.context } = {}) {
-    if (!this.file || this.on || this.busy || this.state !== "ready" || !this.current(context)) return;
+    if (!this.file || this.on || this.loading || this.busy || this.state !== "ready" || !this.current(context)) return;
     const file = this.file, spaceId = context.space;
     this.busy = true;
     this.note = null;
@@ -759,6 +825,10 @@ export class Tasks {
           const fresh = await readTextFile(file, { on: null });
           if (!this.current(context)) return;
           if (fresh === null) {
+            if (this.openName !== MAIN_LIST) {
+              await this.fallbackToMain(context, this.openName);
+              return;
+            }
             const label = basename(file);
             this.clearContent("missing", spaceId, {
               note: L(`${label} was removed or exceeds 1 MB.`, `Файл ${label} удалён или больше 1 МБ.`),
@@ -790,11 +860,17 @@ export class Tasks {
             if (retryOnCas && attempt + 1 < attempts) continue;
             const latest = await readTextFile(file, { on: null }).catch(() => null);
             if (!this.current(context)) return;
-            if (latest !== null) this.setContent(latest, spaceId);
-            else this.clearContent("missing", spaceId);
             this.editingRelease = null;
             this.editingTarget = null;
-            this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
+            if (latest !== null) {
+              this.setContent(latest, spaceId);
+              this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
+            } else if (this.openName !== MAIN_LIST) {
+              await this.fallbackToMain(context, this.openName);
+            } else {
+              this.clearContent("missing", spaceId);
+              this.note = L("File changed concurrently — reloaded.", "Файл изменился параллельно — перечитан.");
+            }
             return;
           }
           if (!this.current(context)) return;
@@ -823,11 +899,12 @@ export class Tasks {
 
   cycleTask(task, cx, target = this.makeTarget(task)) {
     if (!this.current(target.context)) return;
-    if (typeof target.snapshot === "string" && target.snapshot !== this.rawText) {
+    if (target.file !== this.file || (typeof target.snapshot === "string" && target.snapshot !== this.rawText)) {
       this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
       cx?.notify?.();
       return;
     }
+    if (this.loading || this.busy) return;
     const next = nextStatus(task.status);
     this.mutate(cx, (fresh) => setTaskStatusInText(fresh, target, next), {
       context: target.context,
@@ -841,8 +918,8 @@ export class Tasks {
   }
 
   openReleaseEditor(task, cx, target = this.makeTarget(task)) {
-    if (this.on || this.busy || !this.current(target.context)) return;
-    if (typeof target.snapshot === "string" && target.snapshot !== this.rawText) {
+    if (this.on || this.busy || this.loading || !this.current(target.context)) return;
+    if (target.file !== this.file || (typeof target.snapshot === "string" && target.snapshot !== this.rawText)) {
       this.note = L("Task changed externally — reloaded.", "Строка изменилась извне — файл перечитан.");
       cx?.notify?.();
       return;
@@ -861,7 +938,7 @@ export class Tasks {
   }
 
   saveRelease(cx) {
-    if (!this.editingTarget || !this.current(this.editingTarget.context)) return;
+    if (!this.editingTarget || !this.current(this.editingTarget.context) || this.editingTarget.file !== this.file) return;
     const target = this.editingTarget;
     const value = this.releaseInput.value();
     this.mutate(cx, (fresh) => setTaskReleaseInText(fresh, target, value), {
@@ -997,7 +1074,7 @@ export class Tasks {
     const rawSnap = this.rawText;
     const fileSnap = this.file;
     const onSnap = this.on;
-    const listsSnap = this.lists;
+    const listsSnap = listChoices(this.lists);
     const selectedSnap = this.selected;
     const openNameSnap = this.openName;
     const missingSnap = this.missingList;

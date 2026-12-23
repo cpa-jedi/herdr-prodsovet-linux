@@ -232,9 +232,10 @@ Three helper programs ship in `mods/prodsovet/team/`:
   when `cwd` is unknown).
 - `backlog.py list|current|use <name>` shows the project backlog lists, prints the selected
   file's absolute path (falling back to the main list with a warning on stderr), or selects
-  `BACKLOG.<name>.local.md` (or the main list with `main`/`local`) for the current terminal's
-  project tab. It reads `$HC_TERMINAL_ID` through `hc get` (`cwd` and the `herdr.space` label)
-  and stores the choice in `data/prodsovet/backlogs.json` atomically.
+  `BACKLOG.<name>.local.md` (`<name>` is `[a-z0-9-]{1,32}`, not `local`/`main`; the main list
+  is `main`/`local`) for the current terminal's project tab. It reads `$HC_TERMINAL_ID`
+  through `hc get` (`cwd` and the `herdr.space` label) and stores the choice in
+  `data/prodsovet/backlogs.json` atomically under a lock.
 
 ## PA-Light
 

@@ -8,7 +8,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "mods/prodsovet/team/backlog.py"
@@ -107,7 +110,10 @@ class BacklogToolTests(unittest.TestCase):
         self.assertIn("site", out)
         data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
         self.assertEqual(data, {"version": 1, "spaces": {"space-a": "site"}})
-        self.assertEqual(list(self.backlogs_path().parent.iterdir()), [self.backlogs_path()])
+        self.assertEqual(
+            sorted(path.name for path in self.backlogs_path().parent.iterdir()),
+            ["backlogs.json", "backlogs.json.lock"],
+        )
 
         rc, out, _err = run_main(["current"], self.env, payload_a)
         self.assertEqual(rc, 0)
@@ -140,7 +146,10 @@ class BacklogToolTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
         self.assertEqual(data, {"version": 1, "spaces": {"space-a": "site", "space-b": "site"}})
-        self.assertEqual(list(self.backlogs_path().parent.iterdir()), [self.backlogs_path()])
+        self.assertEqual(
+            sorted(path.name for path in self.backlogs_path().parent.iterdir()),
+            ["backlogs.json", "backlogs.json.lock"],
+        )
 
     def test_rejects_invalid_names_and_missing_files(self):
         (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
@@ -274,6 +283,169 @@ class BacklogToolTests(unittest.TestCase):
         rc, _out, err = run_main(["wat"], self.env, payload)
         self.assertEqual(rc, 1)
         self.assertIn("Использование", err)
+
+
+    def test_lists_only_regular_files_with_exact_names_and_reserved_main(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        (self.project / "BACKLOG.main.local.md").write_text("## Новые\n-[ ] reserved main\n", encoding="utf-8")
+        (self.project / "BACKLOG.local.local.md").write_text("## Новые\n-[ ] reserved local\n", encoding="utf-8")
+        (self.project / "BACKLOG.dir.local.md").mkdir()
+        if os.name != "nt":
+            (self.project / " BACKLOG.space.local.md").write_text("## Новые\n-[ ] spaced\n", encoding="utf-8")
+        payload = hc_payload(self.project)
+
+        rc, out, err = run_main(["list"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(
+            out.splitlines(),
+            ["* local  BACKLOG.local.md", "  site  BACKLOG.site.local.md"],
+        )
+
+        rc, _out, err = run_main(["use", "dir"], self.env, payload)
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.strip())
+
+        rc, _out, _err = run_main(["use", "main"], self.env, payload)
+        self.assertEqual(rc, 0)
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertEqual(json.loads(self.backlogs_path().read_text(encoding="utf-8"))["spaces"], {})
+
+    def test_single_custom_list_without_main_is_listed_and_usable(self):
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        payload = hc_payload(self.project)
+        rc, out, err = run_main(["list"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(out.splitlines(), ["  site  BACKLOG.site.local.md"])
+        rc, _out, _err = run_main(["use", "site"], self.env, payload)
+        self.assertEqual(rc, 0)
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.site.local.md"))
+
+    def test_invalid_utf8_backlogs_is_corrupt_and_use_repairs_it(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        self.backlogs_path().parent.mkdir(parents=True, exist_ok=True)
+        self.backlogs_path().write_bytes(b"\xff")
+        payload = hc_payload(self.project)
+
+        rc, out, err = run_main(["current"], self.env, payload)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.local.md"))
+        self.assertEqual(err, "")
+
+        rc, _out, _err = run_main(["use", "site"], self.env, payload)
+        self.assertEqual(rc, 0)
+        data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
+        self.assertEqual(data, {"version": 1, "spaces": {"space-a": "site"}})
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(self.project / "BACKLOG.site.local.md"))
+
+    @unittest.skipIf(getattr(backlog, "fcntl", None) is None, "fcntl unavailable")
+    def test_two_concurrent_writers_preserve_all_spaces(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        write_backlogs_file(self.app_home, {"other": "site"})
+
+        barrier = threading.Barrier(2)
+
+        def worker(space):
+            env = {"HC_TERMINAL_ID": "t-" + space, "HERDR_APP_HOME": str(self.app_home)}
+            barrier.wait()
+            backlog.write_selection(space, "site", env=env)
+
+        original_replace = backlog.os.replace
+
+        def slow_replace(src, dst):
+            time.sleep(0.1)
+            return original_replace(src, dst)
+
+        with patch.object(backlog.os, "replace", side_effect=slow_replace):
+            threads = [threading.Thread(target=worker, args=(space,)) for space in ("a", "b")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
+        self.assertEqual(data["spaces"], {"other": "site", "a": "site", "b": "site"})
+
+    def test_write_retries_after_change_between_reads(self):
+        (self.project / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (self.project / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+        write_backlogs_file(self.app_home, {"other": "site"})
+        original_read_raw = backlog.read_raw
+        calls = {"n": 0}
+
+        def hooked(path):
+            if path == self.backlogs_path():
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    write_backlogs_file(self.app_home, {"other": "site", "ext": "site"})
+            return original_read_raw(path)
+
+        with patch.object(backlog, "read_raw", side_effect=hooked):
+            backlog.write_selection("a", "site", env=self.env)
+        data = json.loads(self.backlogs_path().read_text(encoding="utf-8"))
+        self.assertEqual(data["spaces"], {"other": "site", "ext": "site", "a": "site"})
+        self.assertGreaterEqual(calls["n"], 4)
+
+    def test_separate_git_dir_worktree_uses_main_checkout(self):
+        def git(cwd, *args):
+            res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stdout.strip()
+
+        base = Path(self.tmp.name)
+        main = base / "main"
+        metadata = base / "metadata"
+        worktree = base / "wt"
+        subprocess.run(["git", "init", "-b", "main", "--separate-git-dir", str(metadata), str(main)], capture_output=True, text=True, check=True)
+        git(main, "config", "user.email", "dev@example.com")
+        git(main, "config", "user.name", "Dev")
+        (main / "a.txt").write_text("hi\n", encoding="utf-8")
+        git(main, "add", "a.txt")
+        git(main, "commit", "-m", "init")
+        git(main, "worktree", "add", "-b", "feat", str(worktree))
+        (main / "BACKLOG.local.md").write_text("## Новые\n-[ ] main\n", encoding="utf-8")
+        (main / "BACKLOG.site.local.md").write_text("## Новые\n-[ ] site\n", encoding="utf-8")
+
+        payload = hc_payload(worktree, "space-wt")
+        rc, out, err = run_main(["list"], self.env, payload)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            ["* local  BACKLOG.local.md", "  site  BACKLOG.site.local.md"],
+        )
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(main / "BACKLOG.local.md"))
+        rc, _out, _err = run_main(["use", "site"], self.env, payload)
+        self.assertEqual(rc, 0)
+        rc, out, _err = run_main(["current"], self.env, payload)
+        self.assertEqual(out.strip(), str(main / "BACKLOG.site.local.md"))
+
+    def test_worktree_list_error_does_not_guess_root(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "hc":
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(hc_payload(self.project)), stderr="")
+            if "rev-parse" in cmd and "--git-common-dir" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/meta\n", stderr="")
+            if "worktree" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="fatal: worktree list failed")
+            raise AssertionError("must not guess with another git command: %r" % (cmd,))
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = backlog.main(["list"], env=self.env, run=fake_run)
+        self.assertEqual(rc, 1)
+        self.assertIn("worktree", err.getvalue())
+        self.assertFalse(any("--show-toplevel" in cmd for cmd in calls))
 
 
 if __name__ == "__main__":

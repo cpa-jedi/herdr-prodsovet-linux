@@ -36,6 +36,7 @@ let activeProfile = 'PA-Advanced';
 let activeLayout = JSON.parse(fs.readFileSync(path.join(root, 'layouts/PA-Advanced.json'), 'utf8'));
 let gitResult = { code: 0, stdout: '/repo\n', stderr: '' };
 const disk = new Map();
+const dirs = new Set();
 const sharedState = new Map([['ui.lang', activeLang], ['layout', activeProfile]]);
 const elements = new Map();
 const texts = [];
@@ -132,10 +133,17 @@ const host = {
       if (r !== undefined) return r;
     }
     if (cmd === 'git' && args[0] === 'rev-parse') return gitResult;
+    if (cmd === 'git' && args[0] === 'worktree' && args[1] === 'list') {
+      if (gitResult.code === 0 && gitResult.stdout.trim()) return { code: 0, stdout: `worktree ${gitResult.stdout.trim()}\n`, stderr: '' };
+      return gitResult;
+    }
     if (cmd === 'mkdir') return { code: 0, stdout: '', stderr: '' };
-    if (cmd === 'ls' && args[0] === '-1A') {
+    if (cmd === 'ls' && (args[0] === '-1A' || args[0] === '-1Ap')) {
       const dir = args[1];
-      const names = [...new Set([...disk.keys()].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p)))].sort();
+      const suffix = args[0].includes('p') ? '/' : '';
+      const files = [...disk.keys()].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p));
+      const folders = [...dirs].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p) + suffix);
+      const names = [...new Set([...files, ...folders])].sort();
       return { code: 0, stdout: names.length ? names.join('\n') + '\n' : '', stderr: '' };
     }
     return { code: 1, stdout: '', stderr: 'unexpected' };
@@ -221,6 +229,7 @@ const Tabs = tabsMod.default;
 
 function resetHost() {
   disk.clear();
+  dirs.clear();
   sharedState.clear();
   sharedState.set('ui.lang', activeLang);
   sharedState.set('layout', activeProfile);
@@ -1274,7 +1283,7 @@ await test('multi-backlog: a worktree lists and edits the main checkout backlogs
   activeFocus = { cwd: '/wt', space: 's1' };
   onExec = (cmd, args) => {
     if (cmd === 'git' && args.includes('--git-common-dir')) return { code: 0, stdout: '/main/.git\n', stderr: '' };
-    if (cmd === 'git' && args.includes('--show-toplevel')) return { code: 0, stdout: '/wt\n', stderr: '' };
+    if (cmd === 'git' && args[0] === 'worktree') return { code: 0, stdout: 'worktree /main\nHEAD abc\nbranch refs/heads/main\n\nworktree /wt\nHEAD abc\nbranch refs/heads/feat\n', stderr: '' };
     return undefined;
   };
   const view = new Tasks();
@@ -1284,18 +1293,19 @@ await test('multi-backlog: a worktree lists and edits the main checkout backlogs
   assert.equal(view.root, '/main');
   assert.equal(view.file, '/main/BACKLOG.site.local.md');
   assert.equal(view.parsed.tasks[0].text, 'site task');
-  assert.ok(!execCalls.some((c) => c.cmd === 'git' && c.args.includes('--show-toplevel')));
+  assert.ok(!execCalls.some((c) => c.cmd === 'git' && c.args[0] === 'rev-parse' && c.args.includes('--show-toplevel')));
   renderSafely(view, cx);
   assert.ok(elements.has('tasks-list-site'));
   view.close();
 });
 
 await test('multi-backlog: invalid stored names and out-of-mask files are ignored (panel falls back to main)', async () => {
-  for (const bad of ['../x', 'a/b', 'Site', 'local']) {
+  for (const bad of ['../x', 'a/b', 'Site', 'local', 'main']) {
     resetHost();
     disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
     disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
     disk.set('/repo/BACKLOG.local.local.md', '## Новые\n-[ ] bad local\n');
+    disk.set('/repo/BACKLOG.main.local.md', '## Новые\n-[ ] bad main\n');
     disk.set('/repo/BACKLOG.Site.local.md', '## Новые\n-[ ] bad upper\n');
     writeBacklogs({ s1: bad });
     const view = new Tasks();
@@ -1342,5 +1352,252 @@ await test('multi-backlog: external backlogs.json change is picked up by the 1s 
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
   assert.equal(view.parsed.tasks[0].text, 'site task');
   assert.equal(sharedState.get('prodsovet.tasks.counts').s1, 1);
+  view.close();
+});
+
+
+await test('fix1: only regular files with exact names count; a lone custom list is selectable without main', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  dirs.add('/repo/BACKLOG.dir.local.md');
+  disk.set('/repo/ BACKLOG.space.local.md', '## Новые\n-[ ] spaced\n');
+  disk.set('/repo/BACKLOG.space2.local.md ', '## Новые\n-[ ] spaced2\n');
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.lists.join(','), 'site');
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.state, 'missing');
+  renderSafely(view, cx);
+  assert.ok(elements.has('tasks-lists'));
+  assert.ok(elements.has('tasks-list-local'));
+  assert.ok(elements.has('tasks-list-site'));
+
+  elements.get('tasks-list-site').events.on_click({}, cx);
+  await flush();
+  assert.equal(JSON.parse(disk.get(BACKLOGS)).spaces.s1, 'site');
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  assert.equal(view.state, 'ready');
+  assert.equal(view.parsed.tasks[0].text, 'site task');
+  view.close();
+});
+
+await test('fix2: panel selection retries conflicts and preserves other spaces', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  writeBacklogs({ other: 'site' });
+  let conflicts = 0;
+  onBeforeWrite = async (p) => {
+    if (p === BACKLOGS && conflicts < 2) {
+      conflicts++;
+      const cur = JSON.parse(disk.get(BACKLOGS));
+      cur.spaces['ext' + conflicts] = 'site';
+      disk.set(BACKLOGS, JSON.stringify(cur, null, 2) + '\n');
+    }
+  };
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
+  elements.get('tasks-list-site').events.on_click({}, cx);
+  await flush();
+  assert.equal(conflicts, 2);
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  const spaces = JSON.parse(disk.get(BACKLOGS)).spaces;
+  assert.equal(spaces.other, 'site');
+  assert.equal(spaces.ext1, 'site');
+  assert.equal(spaces.ext2, 'site');
+  assert.equal(spaces.s1, 'site');
+  view.close();
+});
+
+await test('fix4: stale task callback and release editor cannot edit another list with identical bytes', async () => {
+  resetHost();
+  const newText = '## Новые\n-[ ] same\n';
+  disk.set('/repo/BACKLOG.local.md', newText);
+  disk.set('/repo/BACKLOG.site.local.md', newText);
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
+  const staleToggle = elements.get('task-toggle-1').events.on_click;
+  elements.get('tasks-list-site').events.on_click({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  staleToggle({}, cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), newText);
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), newText);
+  view.close();
+
+  resetHost();
+  const doneText = '## Сделано\n-[x] same\n';
+  disk.set('/repo/BACKLOG.local.md', doneText);
+  disk.set('/repo/BACKLOG.site.local.md', doneText);
+  const doneView = new Tasks();
+  const { cx: cx2 } = makeCx();
+  doneView.init({}, cx2);
+  await flush();
+  renderSafely(doneView, cx2);
+  elements.get('tasks-sec-done').events.on_click({}, cx2);
+  renderSafely(doneView, cx2);
+  const staleReleaseOpen = elements.get('task-release-1').events.on_click;
+  staleReleaseOpen({}, cx2);
+  assert.equal(doneView.editingRelease, 1);
+  doneView.releaseInput.text = 'v1';
+  elements.get('tasks-list-site').events.on_click({}, cx2);
+  await flush();
+  assert.equal(doneView.file, '/repo/BACKLOG.site.local.md');
+  assert.equal(doneView.editingRelease, null);
+  doneView.releaseInput.events.submit({}, cx2);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), doneText);
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), doneText);
+  staleReleaseOpen({}, cx2);
+  doneView.releaseInput.text = 'v2';
+  doneView.releaseInput.events.submit({}, cx2);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), doneText);
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), doneText);
+  doneView.close();
+});
+
+await test('fix4: read failure while switching lists blocks writes and leaves both files unchanged', async () => {
+  resetHost();
+  const mainText = '## Новые\n-[ ] same\n';
+  const siteText = '## Новые\n-[ ] same\n';
+  disk.set('/repo/BACKLOG.local.md', mainText);
+  disk.set('/repo/BACKLOG.site.local.md', siteText);
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
+  onRead = async (p) => {
+    if (p === '/repo/BACKLOG.site.local.md') throw new Error('read failed');
+    return disk.has(p) ? disk.get(p) : null;
+  };
+  elements.get('tasks-list-site').events.on_click({}, cx);
+  await flush();
+  assert.notEqual(view.state, 'ready');
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  view.newInput.text = 'old UI submission';
+  view.newInput.events.submit({}, cx);
+  await flush();
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), mainText);
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), siteText);
+  view.close();
+});
+
+await test('fix5: a list vanishing between enumeration and read falls back to main with a note', async () => {
+  resetHost();
+  const mainText = '## Новые\n-[ ] main task\n';
+  disk.set('/repo/BACKLOG.local.md', mainText);
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  writeBacklogs({ s1: 'site' });
+  let hideSite = false;
+  onExec = (cmd, args) => {
+    if (cmd === 'ls' && args[1] === '/repo') {
+      hideSite = true;
+      return { code: 0, stdout: 'BACKLOG.local.md\nBACKLOG.site.local.md\n', stderr: '' };
+    }
+    return undefined;
+  };
+  onRead = async (p) => {
+    if (hideSite && p === '/repo/BACKLOG.site.local.md') {
+      disk.delete('/repo/BACKLOG.site.local.md');
+      return null;
+    }
+    return disk.has(p) ? disk.get(p) : null;
+  };
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.missingList, 'site');
+  assert.equal(view.parsed.tasks[0].text, 'main task');
+  assert.equal(disk.has('/repo/BACKLOG.site.local.md'), false);
+  sharedState.set('ui.lang', 'ru');
+  renderSafely(view, cx);
+  assert.ok(texts.includes('Список site не найден, показан основной'));
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), mainText);
+  assert.equal(disk.has('/repo/BACKLOG.site.local.md'), false);
+  view.close();
+});
+
+await test('fix5: a list deleted before an edit falls back to main without writing', async () => {
+  resetHost();
+  const mainText = '## Новые\n-[ ] main task\n';
+  disk.set('/repo/BACKLOG.local.md', mainText);
+  disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  writeBacklogs({ s1: 'site' });
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  disk.delete('/repo/BACKLOG.site.local.md');
+  view.newInput.text = 'should not write';
+  view.newInput.events.submit({}, cx);
+  await flush();
+  assert.equal(view.file, '/repo/BACKLOG.local.md');
+  assert.equal(view.missingList, 'site');
+  assert.equal(view.parsed.tasks[0].text, 'main task');
+  assert.equal(disk.get('/repo/BACKLOG.local.md'), mainText);
+  assert.equal(disk.has('/repo/BACKLOG.site.local.md'), false);
+  view.close();
+});
+
+await test('fix6: separate git dir linked worktree resolves to the main checkout', async () => {
+  resetHost();
+  disk.set('/main/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  disk.set('/main/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
+  dirs.add('/main');
+  dirs.add('/meta');
+  dirs.add('/wt');
+  writeBacklogs({ s1: 'site' });
+  activeSpace = { id: 's1', name: 'wt', folder: '/wt', machine: null, active: true, tabs: [] };
+  activeFocus = { cwd: '/wt', space: 's1' };
+  onExec = (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'rev-parse' && args.includes('--git-common-dir')) return { code: 0, stdout: '/meta\n', stderr: '' };
+    if (cmd === 'git' && args[0] === 'worktree') return { code: 0, stdout: 'worktree /meta\nHEAD abc\nbranch refs/heads/main\n\nworktree /wt\nHEAD abc\nbranch refs/heads/feat\n', stderr: '' };
+    if (cmd === 'git' && args[0] === '-C' && args[1] === '/meta') return { code: 128, stdout: '', stderr: 'fatal: this operation must be run in a work tree' };
+    if (cmd === 'git' && args[0] === '-C' && args[1] === '/main' && args.includes('--path-format=absolute')) return { code: 0, stdout: '/meta\n', stderr: '' };
+    if (cmd === 'git' && args[0] === '-C' && args[1] === '/main' && args.includes('--show-toplevel')) return { code: 0, stdout: '/main\n', stderr: '' };
+    if (cmd === 'git' && args[0] === '-C' && args[1] === '/wt') return { code: 0, stdout: '/meta/worktrees/wt\n', stderr: '' };
+    return undefined;
+  };
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.root, '/main');
+  assert.equal(view.file, '/main/BACKLOG.site.local.md');
+  assert.equal(view.parsed.tasks[0].text, 'site task');
+  view.close();
+});
+
+await test('fix6: git worktree list failure does not fall back to show-toplevel', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
+  onExec = (cmd, args) => {
+    if (cmd === 'git' && args.includes('--git-common-dir')) return { code: 0, stdout: '/meta\n', stderr: '' };
+    if (cmd === 'git' && args[0] === 'worktree') return { code: 1, stdout: '', stderr: 'fatal: boom' };
+    if (cmd === 'git' && args.includes('--show-toplevel')) return { code: 0, stdout: '/wt\n', stderr: '' };
+    return undefined;
+  };
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  assert.equal(view.state, 'not-git');
+  assert.equal(view.root, null);
+  assert.ok(!execCalls.some((c) => c.cmd === 'git' && c.args.includes('--show-toplevel')));
+  assert.ok(!readCalls.some((c) => c.path.endsWith('BACKLOG.local.md')));
   view.close();
 });

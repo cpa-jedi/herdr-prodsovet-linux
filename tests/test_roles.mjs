@@ -481,6 +481,7 @@ try {
     assert.ok(md.includes('## Бэклог проекта'));
     assert.ok(md.includes('BACKLOG.local.md'));
     assert.ok(md.includes('BACKLOG.<имя>.local.md'));
+    assert.ok(md.includes('не `local` и не `main`'));
     assert.ok(md.includes('на вкладку проекта (space id)'));
     assert.ok(md.includes('data/prodsovet/backlogs.json'));
     assert.ok(md.includes('`python3 -I /tmp/custom-herdr/mods/prodsovet/team/backlog.py list`'));

@@ -305,9 +305,10 @@ Markdown), **find** (поиск через ripgrep), **session_fork** (форк 
   считаются вне корней).
 - `backlog.py list|current|use <имя>` показывает списки бэклога проекта, печатает абсолютный
   путь выбранного файла (при отсутствии — путь основного и предупреждение в stderr) или
-  выбирает `BACKLOG.<имя>.local.md` (основной — `main`/`local`) для вкладки проекта
-  текущего терминала. Берёт `$HC_TERMINAL_ID` через `hc get` (`cwd` и метка `herdr.space`)
-  и атомарно сохраняет выбор в `data/prodsovet/backlogs.json`.
+  выбирает `BACKLOG.<имя>.local.md` (`<имя>` — `[a-z0-9-]{1,32}`, не `local`/`main`;
+  основной — `main`/`local`) для вкладки проекта текущего терминала. Берёт `$HC_TERMINAL_ID`
+  через `hc get` (`cwd` и метка `herdr.space`) и атомарно сохраняет выбор в
+  `data/prodsovet/backlogs.json` под блокировкой.
 
 ## Подробнее
 
