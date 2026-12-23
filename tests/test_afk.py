@@ -98,6 +98,18 @@ class AfkTests(unittest.TestCase):
         self.assertEqual(self.afk("push", cwd=wt).returncode, 0)
         self.assertEqual(self.remote_refs(), f"refs/heads/release {git(self.repo, 'rev-parse', 'trunk')}")
 
+    def test_a_worktrees_own_push_url_is_not_used(self):
+        wt, other = self.repo.parent / "wt", self.repo.parent / "other.git"
+        git(self.repo, "init", "-q", "--bare", str(other))
+        git(self.repo, "config", "extensions.worktreeConfig", "true")
+        git(self.repo, "worktree", "add", "-q", "-b", "feature", str(wt))
+        git(wt, "config", "--worktree", "remote.hub.pushurl", str(other))
+        self.press(minutes=30)
+        self.assertEqual(json.loads(self.afk("target", cwd=wt).stdout)["url"], str(self.remote))
+        self.assertEqual(self.afk("push", cwd=wt).returncode, 0)
+        self.assertEqual(self.remote_refs(), f"refs/heads/release {git(self.repo, 'rev-parse', 'trunk')}")
+        self.assertEqual(git(other, "for-each-ref"), "")
+
     def test_the_mode_lasts_as_long_as_the_user_chose(self):
         for hours, on in ((0.01, True), (24, True), (-0.01, False), (25, False)):
             self.press(hours=hours)

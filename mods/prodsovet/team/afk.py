@@ -71,13 +71,14 @@ def target():
         return {"project": os.path.realpath(os.getcwd()), "error": "not-git"}
     first = out("worktree", "list", "--porcelain").split("\n\n")[0].splitlines()
     info = dict(line.partition(" ")[::2] for line in first)
-    result = {"project": key, "root": info.get("worktree")}
+    root = info.get("worktree")  # read the settings where push runs, not in the caller's folder
+    result = {"project": key, "root": root}
     local = info.get("branch", "").removeprefix("refs/heads/")
     if not local:
         return {**result, "error": "no-branch"}
-    remote = out("config", "--get", f"branch.{local}.remote")
-    branch = out("config", "--get", f"branch.{local}.merge").removeprefix("refs/heads/")
-    urls = out("remote", "get-url", "--push", "--all", remote) if remote not in ("", ".") else ""
+    remote = out("config", "--get", f"branch.{local}.remote", cwd=root)
+    branch = out("config", "--get", f"branch.{local}.merge", cwd=root).removeprefix("refs/heads/")
+    urls = out("remote", "get-url", "--push", "--all", remote, cwd=root) if remote not in ("", ".") else ""
     if not branch or not urls:
         return {**result, "error": "no-upstream", "local": local}
     return {**result, "local": local, "remote": remote, "branch": branch,
