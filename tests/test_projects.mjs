@@ -498,6 +498,19 @@ try {
    assert.equal(calls.filter(c=>c.name==='space.new').length,0);assert.equal(calls.find(c=>c.name==='space.select').args.id,'main');
    dialog.render();pr={role:'projects'};
  });
+ await test('a subfolder of an open repository gets its own tab, which never stands in for the root',async()=>{
+   const savedSpaces=sp,savedState=new Map(state),sub=path.join(repo,'notes');fs.mkdirSync(sub);
+   try {
+     pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
+     const open=async folder=>{dialog.path=folder;calls.length=0;dialog.submit(cx);await flush();assert.ok(!dialog.error,dialog.error);return plain(calls.find(c=>c.name==='space.new'||c.name==='space.select'));};
+     const created=await open(sub);
+     assert.equal(created.name,'space.new');assert.equal(created.args.name,'notes');assert.equal(created.args.folder,fs.realpathSync(sub));
+     const tab={id:'sub',name:'notes',named:true,folder:fs.realpathSync(sub),machine:null,tabs:[]};
+     sp=[...savedSpaces,tab];assert.deepEqual(await open(sub),{name:'space.select',args:{id:'sub'}});
+     sp=[tab];const rootTab=await open(repo);
+     assert.equal(rootTab.name,'space.new');assert.equal(rootTab.args.folder,fs.realpathSync(repo));
+   } finally {sp=savedSpaces;state.clear();for(const [k,v] of savedState)state.set(k,v);fs.rmdirSync(sub);pr={role:'projects'};calls.length=0;}
+ });
  await test('new project starts the chosen agent directly with explicit folder and machine',async()=>{
    const newFolder=path.join(temp,'new project');fs.mkdirSync(newFolder);
    pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
