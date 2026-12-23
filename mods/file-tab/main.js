@@ -14,7 +14,34 @@ import { MdPreview } from "./md-preview.js";
 const LANG = { ts: "js", tsx: "js", mjs: "js", cjs: "js", jsx: "js", js: "js", json: "json", jsonc: "json", md: "markdown", markdown: "markdown", py: "python", sh: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", toml: "yaml", html: "html", css: "css", rs: "rust", go: "go", vue: "html", svelte: "html" };
 export const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico"]);
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_IMAGE_CACHE_LINKS = 50;
+const MAX_IMAGE_CACHE_AGE_SEC = 24 * 60 * 60;
 const IMAGE_CACHE_DIR = "data/md-preview";
+const IMAGE_LINK_RE = /^ft-[0-9a-f]{16}\.(?:png|jpe?g|gif|webp|svg|ico)$/;
+const PRUNE_CACHE_SCRIPT = [
+  "import os, re, sys, time",
+  "cache, limit, max_age = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])",
+  "keep = set(sys.argv[4:])",
+  "pat = re.compile(r'^ft-[0-9a-f]{16}\\.(?:png|jpe?g|gif|webp|svg|ico)$')",
+  "if not os.path.isdir(cache): sys.exit(0)",
+  "now = time.time()",
+  "unused = []",
+  "for name in os.listdir(cache):",
+  "    if not pat.match(name) or name in keep: continue",
+  "    p = os.path.join(cache, name)",
+  "    if not os.path.islink(p): continue",
+  "    mt = os.lstat(p).st_mtime_ns",
+  "    if now - mt / 1e9 > max_age: os.unlink(p)",
+  "    else: unused.append((mt, p))",
+  "unused.sort(reverse=True)",
+  "for _, p in unused[limit:]: os.unlink(p)",
+].join("\n");
+const IMAGE_PAD_X = 32;
+const IMAGE_FRAME_BORDER = 2;
+const IMAGE_PAD_Y = 32;
+const IMAGE_GAP_Y = 12;
+const IMAGE_CAPTION_H = 50;
+const extOfPath = (p) => (p?.includes(".") ? p.split(".").pop() : "txt").toLowerCase();
 export const isImageExt = (ext) => IMAGE_EXTS.has(String(ext ?? "").toLowerCase());
 export function formatBytes(bytes) {
   const n = Number(bytes);
@@ -24,10 +51,10 @@ export function formatBytes(bytes) {
   return L(`${(n / (1024 * 1024)).toFixed(1)} MB`, `${(n / (1024 * 1024)).toFixed(1)} МБ`);
 }
 export function fitImageSize(natW, natH, maxW, maxH) {
-  if (!(natW > 0) || !(natH > 0)) return null;
-  const availW = Math.max(1, maxW), availH = Math.max(1, maxH);
-  const scale = Math.min(1, availW / natW, availH / natH);
-  return { w: Math.max(1, Math.round(natW * scale)), h: Math.max(1, Math.round(natH * scale)) };
+  if (!(natW > 0) || !(natH > 0) || !(maxW > 0) || !(maxH > 0)) return null;
+  const scale = Math.min(1, maxW / natW, maxH / natH);
+  const w = Math.floor(natW * scale), h = Math.floor(natH * scale);
+  return w >= 1 && h >= 1 ? { w, h } : null;
 }
 function imageHash(s) {
   let h1 = 2166136261, h2 = 0x9e3779b9;
@@ -37,6 +64,30 @@ function imageHash(s) {
     h2 = Math.imul(h2 ^ (c + i), 2246822519);
   }
   return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+}
+function imageLinkName(file, ext = extOfPath(file)) {
+  const e = String(ext ?? "").toLowerCase();
+  return file && isImageExt(e) ? `ft-${imageHash(file)}.${e}` : null;
+}
+function activeImageLinkNames(extra = []) {
+  const names = new Set();
+  for (const d of Object.values(activeDocuments())) {
+    if (!d || d.on || d.removed || !d.file) continue;
+    const name = imageLinkName(d.file);
+    if (name) names.add(name);
+  }
+  for (const name of extra) {
+    if (name && IMAGE_LINK_RE.test(name)) names.add(name);
+  }
+  return names;
+}
+async function removeUnusedImageLink(name, keep) {
+  if (!name || !IMAGE_LINK_RE.test(name) || keep.has(name)) return;
+  await exec("rm", ["-f", "--", `${appHome()}/${IMAGE_CACHE_DIR}/${name}`]).catch(() => null);
+}
+async function pruneImageCache(keep, limit = MAX_IMAGE_CACHE_LINKS, maxAgeSec = MAX_IMAGE_CACHE_AGE_SEC) {
+  const cache = `${appHome()}/${IMAGE_CACHE_DIR}`;
+  await python(["-I", "-B", "-c", PRUNE_CACHE_SCRIPT, cache, String(limit), String(maxAgeSec), ...keep], { timeout: 10000 }).catch(() => null);
 }
 function parseStatOutput(stdout) {
   const parts = String(stdout ?? "").trim().split(/\s+/);
@@ -116,8 +167,8 @@ export default class FileTab extends View {
     localStorage.setItem("tab", this.tab ?? "");
     workspace(this.space);
     this.h = cx.focus_handle();
-    this.code = null; this.original = null; this.image = null; this.previewSize = null; this.preview = Boolean(pr.preview); this.renaming = null; this.openMenu = Boolean(pr.menu);
-    this.ext = (this.file?.includes(".") ? this.file.split(".").pop() : "txt").toLowerCase();
+    this.code = null; this.original = null; this.image = null; this.previewSize = null; this.loadGen = 0; this.reloadPending = false; this.preview = Boolean(pr.preview); this.renaming = null; this.openMenu = Boolean(pr.menu);
+    this.ext = extOfPath(this.file);
     this.register();
     if (!this.tab) this.retryTab(cx);
     if (!this.file) { this.error = L("No file path", "Нет пути к файлу"); return; }
@@ -191,12 +242,28 @@ export default class FileTab extends View {
   syncDocument() {
     const document = (shared("files.documents") ?? {})[this.tab];
     if (!document || document.on !== this.on) return;
-    if (document.file !== this.file) {
-      this.file = document.file;
-      this.ext = (this.file.includes(".") ? this.file.split(".").pop() : "txt").toLowerCase();
-      localStorage.setItem("file", this.file);
-    }
     this.removed = Boolean(document.removed);
+    if (document.file !== this.file) {
+      const prevIsImage = this.canPreviewImage();
+      this.file = document.file;
+      this.ext = extOfPath(this.file);
+      localStorage.setItem("file", this.file);
+      const nextIsImage = this.canPreviewImage();
+      if (!this.removed && (!this.code || (prevIsImage !== nextIsImage && !this.dirty() && !this.saving))) {
+        this.reloadPending = true;
+      }
+    }
+  }
+
+  scheduleReload(cx) {
+    if (!this.reloadPending || this.closed || this.removed) return;
+    this.reloadPending = false;
+    const gen = this.loadGen = (this.loadGen ?? 0) + 1;
+    cx.spawn(async (cx) => {
+      await Promise.resolve();
+      if (this.closed || this.removed || gen !== this.loadGen) return;
+      await this.runLoad(cx, gen);
+    });
   }
 
   canPreviewImage() {
@@ -217,81 +284,117 @@ export default class FileTab extends View {
     return { w: null, h: null };
   }
 
-  async loadImage(cx, file) {
+  async loadImage(cx, file, gen, prevLink = null) {
+    const stale = () => this.closed || this.removed || gen !== this.loadGen;
+    const ext = this.ext;
     // Locale-independent hex mode + byte size without reading file contents.
     const statArgs = onMac() ? ["-L", "-f", "%Xp %z", "--", file] : ["-L", "-c", "%f %s", "--", file];
     const sr = await exec("stat", statArgs);
     this.syncDocument();
+    if (stale()) return;
     if (file !== this.file) { this.load(cx); return; }
     const info = sr?.code === 0 ? parseStatOutput(sr.stdout) : null;
     if (!info || !info.isFile) {
       this.image = null;
       this.error = L("The file is missing or cannot be opened", "Файла нет или его не удалось открыть");
+      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
     if (info.size > MAX_IMAGE_BYTES) {
       this.image = { file, rel: null, size: info.size, w: null, h: null, tooLarge: true, empty: false, error: null };
       this.error = null;
+      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
     if (info.size === 0) {
       this.image = { file, rel: null, size: 0, w: null, h: null, tooLarge: false, empty: true, error: null };
       this.error = null;
+      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
     const cache = `${appHome()}/${IMAGE_CACHE_DIR}`;
-    const name = `ft-${imageHash(file)}.${this.ext}`;
+    const name = imageLinkName(file, ext);
     const dest = `${cache}/${name}`;
     const mk = await exec("mkdir", ["-p", "--", cache]);
+    if (stale()) return;
     const ln = mk?.code === 0 ? await exec("ln", ["-sf", "--", file, dest]) : mk;
     this.syncDocument();
-    if (file !== this.file) { this.load(cx); return; }
+    if (stale()) {
+      if (ln?.code === 0) await removeUnusedImageLink(name, activeImageLinkNames([imageLinkName(this.file, this.ext)]));
+      return;
+    }
+    if (file !== this.file) {
+      await removeUnusedImageLink(name, activeImageLinkNames([imageLinkName(this.file, this.ext)]));
+      this.load(cx);
+      return;
+    }
     if (ln?.code !== 0) {
       this.image = { file, rel: null, size: info.size, w: null, h: null, tooLarge: false, empty: false, error: L("Could not prepare image preview", "Не удалось подготовить превью картинки") };
       this.error = null;
+      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
     const dims = await this.probeImageSize(dest);
     this.syncDocument();
+    if (stale()) return;
     if (file !== this.file) { this.load(cx); return; }
     this.image = { file, rel: `${IMAGE_CACHE_DIR}/${name}`, size: info.size, w: dims.w, h: dims.h, tooLarge: false, empty: false, error: null };
     this.error = null;
     this.publish();
+    const keep = activeImageLinkNames([name]);
+    if (prevLink && prevLink !== name) await removeUnusedImageLink(prevLink, keep);
+    await pruneImageCache(keep);
+  }
+
+  async runLoad(cx, gen) {
+    const stale = () => this.closed || this.removed || gen !== this.loadGen;
+    try {
+      const file = this.file;
+      const prevLink = this.image?.rel ? this.image.rel.split("/").pop() : null;
+      this.error = null;
+      if (this.canPreviewImage()) {
+        if (this.code) {
+          const old = this.code;
+          this.code = null; this.original = null; this.editable = false;
+          this.disk?.watch?.cancel(); this.disk = null;
+          old.release();
+        }
+        await this.loadImage(cx, file, gen, prevLink);
+        if (!stale()) cx.notify();
+        return;
+      }
+      this.image = null;
+      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
+      const text = await readTextFile(file, { on: this.on });
+      this.syncDocument();
+      if (stale()) return;
+      if (file !== this.file) { this.load(cx); return; }
+      this.applySelection(cx);
+      if (text === null) this.error = L("The file is missing or larger than 1 MB", "Файла нет или он больше 1 МБ");
+      else if (text.includes("\0")) this.error = L("Binary file, cannot show as text", "Бинарный файл, текстом не показать");
+      else {
+        this.editable = !this.on; this.original = text;
+        let draft;
+        try { draft = JSON.parse(localStorage.getItem("draft") ?? "null"); } catch {}
+        if (draft?.file === this.file) this.original = draft.original;
+        const old = this.code;
+        this.code = this.makeEditor(draft?.file === this.file ? draft.text : text);
+        old?.release();
+        this.publish();
+        this.watchDisk(cx);
+      }
+    } catch (e) { if (!stale()) this.error = L(`Could not open: ${e}`, `Не открылся: ${e}`); }
+    if (!stale()) cx.notify();
   }
 
   load(cx) {
-    cx.spawn(async (cx) => {
-      try {
-        const file = this.file;
-        if (this.canPreviewImage()) {
-          await this.loadImage(cx, file);
-          cx.notify();
-          return;
-        }
-        this.image = null;
-        const text = await readTextFile(file, { on: this.on });
-        this.syncDocument();
-        if (file !== this.file) { this.load(cx); return; }
-        this.applySelection(cx);
-        if (text === null) this.error = L("The file is missing or larger than 1 MB", "Файла нет или он больше 1 МБ");
-        else if (text.includes("\0")) this.error = L("Binary file, cannot show as text", "Бинарный файл, текстом не показать");
-        else {
-          const t = safeTheme(theme());
-          this.editable = !this.on; this.original = text;
-          let draft;
-          try { draft = JSON.parse(localStorage.getItem("draft") ?? "null"); } catch {}
-          if (draft?.file === this.file) this.original = draft.original;
-          this.code = this.makeEditor(draft?.file === this.file ? draft.text : text);
-          this.publish();
-          this.watchDisk(cx);
-        }
-      } catch (e) { this.error = L(`Could not open: ${e}`, `Не открылся: ${e}`); }
-      cx.notify();
-    });
+    this.reloadPending = false;
+    const gen = this.loadGen = (this.loadGen ?? 0) + 1;
+    cx.spawn(async (cx) => { await this.runLoad(cx, gen); });
   }
 
   // One monitor per open document. Replacing it invalidates pending reads and timers.
@@ -426,7 +529,7 @@ export default class FileTab extends View {
       this.syncDocument();
       await operation({ action: "rename", path: this.file, on: this.on }, name);
       this.syncDocument(); this.publish();
-      if (!this.code && this.file !== prev && (this.image || this.canPreviewImage())) this.load(cx);
+      if (this.file !== prev && this.reloadPending) this.load(cx);
     } catch (e) { notify({ title: L("Not renamed", "Не переименован"), body: String(e.message ?? e), level: "error" }); }
     cx.notify();
   }
@@ -459,24 +562,31 @@ export default class FileTab extends View {
       // Hot reload or application quit: retain the path and unsaved buffer.
       this.snapshot();
     } else {
+      const link = this.image?.rel ? this.image.rel.split("/").pop() : imageLinkName(this.file, this.ext);
       const docs = activeDocuments(); delete docs[this.tab]; setShared("files.documents", docs);
       const map = { ...(shared("file-tab.open") ?? {}) };
       if (map[this.file] === this.tab) { delete map[this.file]; setShared("file-tab.open", map); }
+      if (link) await removeUnusedImageLink(link, activeImageLinkNames());
     }
   }
 
   renderImage(t, btn) {
     const img = this.image;
-    const availW = Math.max(80, (this.previewSize?.width ?? 820) - 32);
-    const availH = Math.max(80, (this.previewSize?.height ?? 620) - 96);
-    const fit = img.w > 0 && img.h > 0 ? fitImageSize(img.w, img.h, availW, availH) : null;
+    const stale = img.file !== this.file;
+    const outerW = Math.max(0, (this.previewSize?.width ?? 820) - IMAGE_PAD_X);
+    const availW = Math.floor(outerW - IMAGE_FRAME_BORDER);
+    const availH = Math.floor((this.previewSize?.height ?? 620) - IMAGE_PAD_Y - IMAGE_GAP_Y - IMAGE_FRAME_BORDER - IMAGE_CAPTION_H);
+    const hasRoom = availW >= 1 && availH >= 1;
+    const fit = !stale && hasRoom && img.w > 0 && img.h > 0 ? fitImageSize(img.w, img.h, availW, availH) : null;
     const meta = [
       this.file ? base(this.file) : "",
-      formatBytes(img.size),
-      img.w > 0 && img.h > 0 ? `${img.w} × ${img.h}` : "",
+      stale ? "" : formatBytes(img.size),
+      !stale && img.w > 0 && img.h > 0 ? `${img.w} × ${img.h}` : "",
     ].filter(Boolean).join(" · ");
-    let content;
-    if (img.tooLarge) {
+    let content = null;
+    if (stale) {
+      content = div().id("ft-image-loading").text_size(fontSize("fileTab.body")).text_color(t.dim).child(L("Opening…", "Открываю…"));
+    } else if (img.tooLarge) {
       content = div().id("ft-image-large").text_size(fontSize("fileTab.body")).text_color(t.dim)
         .child(L("Image is larger than 20 MB, preview is skipped", "Картинка больше 20 МБ, превью не загружено"));
     } else if (img.empty) {
@@ -485,7 +595,7 @@ export default class FileTab extends View {
     } else if (img.error || !img.rel) {
       content = div().id("ft-image-error").text_size(fontSize("fileTab.body")).text_color(t.blocked)
         .child(img.error ?? L("Could not preview image", "Не удалось показать картинку"));
-    } else {
+    } else if (hasRoom && (fit || !(img.w > 0 && img.h > 0))) {
       const el = fit
         ? image(img.rel).w(fit.w).h(fit.h).flex_none().rounded(radius(6))
         : image(img.rel).max_w(availW).max_h(availH).rounded(radius(6));
@@ -501,8 +611,8 @@ export default class FileTab extends View {
           cx.notify();
         }
       })
-      .child(content)
-      .child(h_flex().max_w(availW).gap(10).items_center().justify_center()
+      .when(Boolean(content), (el) => el.child(content))
+      .child(h_flex().max_w(outerW).gap(10).items_center().justify_center()
         .child(div().id("ft-image-meta").min_w(0).truncate().text_size(fontSize("fileTab.meta")).text_color(t.dim).child(meta))
         .when(!this.removed, (el) => el.child(btn("ft-open-app", L("Open in app", "Открыть в приложении"), () => { this.openDefault(); }, false).flex_none().border_1().border_color(t.border).bg(t.chrome))));
   }
@@ -518,6 +628,7 @@ export default class FileTab extends View {
 
   render(cx) {
     this.syncDocument();
+    this.scheduleReload(cx);
     this.watchDisk(cx);
     this.refreshEditorStyle(cx);
     const t = safeTheme(theme()), md = ["md", "markdown"].includes(this.ext);

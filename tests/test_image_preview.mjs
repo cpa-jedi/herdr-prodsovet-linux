@@ -263,6 +263,9 @@ try {
     assert.deepEqual({...fitImageSize(1600, 800, 800, 600)}, {w: 800, h: 400});
     assert.deepEqual({...fitImageSize(800, 1600, 800, 600)}, {w: 300, h: 600});
     assert.equal(fitImageSize(0, 100, 800, 600), null);
+    assert.equal(fitImageSize(1600, 800, 0, 24), null);
+    assert.equal(fitImageSize(1600, 800, 56, -5), null);
+    assert.equal(fitImageSize(10000, 10, 50, 50), null);
   });
 
   await test('PNG opens as fitted symlink preview with caption, Open buttons and zero IO in render', async () => {
@@ -293,7 +296,7 @@ try {
 
     assert.equal(images.length, 1);
     assert.equal(images[0].arg, view.image.rel);
-    assert.deepEqual([images[0].w, images[0].h], [788, 394]);
+    assert.deepEqual([images[0].w, images[0].h], [786, 393]);
     assert.ok(ids.includes('ft-open'));
     assert.ok(ids.includes('ft-open-app'));
     assert.ok(texts.some(t => t.includes('shot.png') && t.includes('1600 × 800')));
@@ -310,7 +313,7 @@ try {
     assert.equal(resizeCx.notifyCount, 1);
     resetObservations();
     view.render(newCx());
-    assert.deepEqual([images[0].w, images[0].h], [400, 200]);
+    assert.deepEqual([images[0].w, images[0].h], [398, 199]);
     zoom = 1;
 
     // "Open in app" button calls system.py open with the file path.
@@ -452,6 +455,220 @@ try {
     } finally {
       platform = 'linux';
     }
+  });
+
+  await test('R1-1: tiny tab fits within available bounds and hides image when too small, then restores', async () => {
+    const file = path.join(root, 'resize.png');
+    fs.writeFileSync(file, png(1600, 800));
+    const {view} = await openTab(file);
+    resetObservations();
+    view.render(newCx());
+    const resizeHandler = sizeHandlers.find(h => h.id === 'ft-image');
+    assert.ok(resizeHandler);
+
+    resizeHandler.fn({width: 90, height: 120}, newCx());
+    resetObservations();
+    view.render(newCx());
+    assert.equal(images.length, 1);
+    assert.ok(images[0].w <= 56 && images[0].h <= 24, `expected <= 56x24, got ${images[0].w}x${images[0].h}`);
+    assert.deepEqual([images[0].w, images[0].h], [48, 24]);
+
+    // Too little height: hide image instead of clamping up to 80px.
+    resizeHandler.fn({width: 90, height: 80}, newCx());
+    resetObservations();
+    view.render(newCx());
+    assert.equal(images.length, 0);
+    assert.ok(!ids.includes('ft-image-frame'));
+    assert.ok(ids.includes('ft-image-meta'));
+
+    // Grow back: image reappears fitted to the larger area.
+    resizeHandler.fn({width: 900, height: 600}, newCx());
+    resetObservations();
+    view.render(newCx());
+    assert.equal(images.length, 1);
+    assert.deepEqual([images[0].w, images[0].h], [866, 433]);
+    await view.close();
+  });
+
+  await test('R1-2: tree rename/move reloads preview off-render, ignores stale replies and switches file type', async () => {
+    const oldFile = path.join(root, 'orig.png');
+    const movedFile = path.join(root, 'moved.png');
+    const txtFile = path.join(root, 'moved.txt');
+    const img2File = path.join(root, 'back.png');
+    fs.writeFileSync(oldFile, png(200, 100));
+    const {view} = await openTab(oldFile);
+    const oldLink = path.join(appHomeDir, view.image.rel);
+    assert.equal(fs.readlinkSync(oldLink), oldFile);
+
+    // Move on disk and update shared files.documents like my-files tree does.
+    fs.renameSync(oldFile, movedFile);
+    const docs = {...shared.get('files.documents')};
+    docs['img-tab'] = {...docs['img-tab'], file: movedFile};
+    shared.set('files.documents', docs);
+
+    // render() itself must do zero IO/process/InputState/EditorState/setShared/notify.
+    resetObservations();
+    const rCx = newCx();
+    view.render(rCx);
+    assert.equal(execCalls.length, 0);
+    assert.equal(readCalls.length, 0);
+    assert.equal(writeCalls.length, 0);
+    assert.equal(inputNewCalls.length, 0);
+    assert.equal(editorNewCalls.length, 0);
+    assert.equal(setSharedCalls.length, 0);
+    assert.equal(rCx.notifyCount, 0);
+    assert.equal(images.length, 0);
+    assert.ok(ids.includes('ft-image-loading'));
+    await Promise.all(rCx.tasks);
+    assert.equal(view.image.file, movedFile);
+    const movedLink = path.join(appHomeDir, view.image.rel);
+    assert.equal(fs.readlinkSync(movedLink), movedFile);
+    assert.equal(fs.existsSync(oldLink), false);
+    resetObservations();
+    view.render(newCx());
+    assert.equal(images.length, 1);
+    assert.ok(textById.get('ft-image-meta')?.includes('moved.png'));
+
+    // Stale async result must not overwrite a newer path.
+    const slowFile = path.join(root, 'slow.png');
+    const finalFile = path.join(root, 'final.png');
+    fs.writeFileSync(slowFile, png(50, 50));
+    fs.writeFileSync(finalFile, png(32, 16));
+    let releaseSlow;
+    const slowGate = new Promise(resolve => { releaseSlow = resolve; });
+    statOverride = async args => {
+      if (args.includes(slowFile)) {
+        await slowGate;
+        return {code: 0, stdout: `81a4 ${fs.statSync(slowFile).size}\n`, stderr: ''};
+      }
+      const r = spawnSync('stat', args, {encoding: 'utf8'});
+      return {code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? ''};
+    };
+    try {
+      shared.set('files.documents', {...shared.get('files.documents'), 'img-tab': {...docs['img-tab'], file: slowFile}});
+      const c1 = newCx();
+      view.render(c1);
+      await new Promise(resolve => setImmediate(resolve));
+      shared.set('files.documents', {...shared.get('files.documents'), 'img-tab': {...docs['img-tab'], file: finalFile}});
+      const c2 = newCx();
+      view.render(c2);
+      await Promise.all(c2.tasks);
+      assert.equal(view.image.file, finalFile);
+      assert.equal(view.image.w, 32);
+      releaseSlow();
+      await Promise.all(c1.tasks);
+      assert.equal(view.image.file, finalFile);
+      assert.equal(view.image.w, 32);
+    } finally {
+      statOverride = null;
+    }
+
+    // Switch type: image -> text.
+    fs.writeFileSync(txtFile, 'now text');
+    shared.set('files.documents', {...shared.get('files.documents'), 'img-tab': {...docs['img-tab'], file: txtFile}});
+    const tCx = newCx();
+    view.render(tCx);
+    await tCx.tasks[0];
+    assert.equal(view.image, null);
+    assert.equal(view.code.value(), 'now text');
+
+    // Switch type: clean text -> image.
+    fs.writeFileSync(img2File, png(24, 12));
+    shared.set('files.documents', {...shared.get('files.documents'), 'img-tab': {...docs['img-tab'], file: img2File}});
+    const iCx = newCx();
+    view.render(iCx);
+    await iCx.tasks[0];
+    assert.equal(view.code, null);
+    assert.equal(view.image.file, img2File);
+    assert.equal(view.image.w, 24);
+    await view.close();
+  });
+
+  await test('R1-3: bounded ft-* cache preserves open tabs and Markdown links while removing unused/stale links', async () => {
+    const cacheDir = path.join(appHomeDir, 'data/md-preview');
+    fs.mkdirSync(cacheDir, {recursive: true});
+    const listFt = () => fs.readdirSync(cacheDir).filter(n => n.startsWith('ft-'));
+    // Clean any leftover links from prior tests first.
+    for (const n of listFt()) fs.unlinkSync(path.join(cacheDir, n));
+
+    // Seed a Markdown preview link (must never be touched).
+    const mdTarget = path.join(root, 'md-pic.png');
+    fs.writeFileSync(mdTarget, png(10, 10));
+    const mdLink = path.join(cacheDir, 'deadbeef.png');
+    fs.symlinkSync(mdTarget, mdLink);
+
+    // Seed 55 stale unused ft-* links (51 fresh unused + 4 aged > 24h).
+    const oldTarget = path.join(root, 'old-unused.png');
+    fs.writeFileSync(oldTarget, png(10, 10));
+    const oldTime = (Date.now() - 25 * 60 * 60 * 1000) / 1000;
+    for (let i = 0; i < 55; i++) {
+      const hex = i.toString(16).padStart(16, '0');
+      const p = path.join(cacheDir, `ft-${hex}.png`);
+      fs.symlinkSync(oldTarget, p);
+      if (i < 4) fs.lutimesSync(p, oldTime, oldTime);
+    }
+    const agedLink = path.join(cacheDir, 'ft-0000000000000000.png');
+    assert.equal(fs.existsSync(agedLink), true);
+
+    // Open and close several distinct files; close() removes unused links immediately.
+    for (let i = 0; i < 5; i++) {
+      const f = path.join(root, `seq-${i}.png`);
+      fs.writeFileSync(f, png(10, 10));
+      const opened = await openTab(f);
+      const linkPath = path.join(appHomeDir, opened.view.image.rel);
+      assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true);
+      const idx = allPanes.findIndex(p => p.tab === 'img-tab');
+      allPanes.splice(idx, 1);
+      await opened.view.close();
+      allPanes.push({tab: 'img-tab', mod: 'file-tab', cwd: null});
+      assert.equal(fs.existsSync(linkPath), false);
+    }
+    // Aged links removed and unused ft-* links capped at 50; Markdown link untouched.
+    assert.equal(fs.existsSync(agedLink), false);
+    assert.equal(listFt().length, 50);
+    assert.equal(fs.lstatSync(mdLink).isSymbolicLink(), true);
+
+    // Open the SAME image in two tabs; closing one must preserve the second tab's symlink.
+    const sharedImg = path.join(root, 'shared-two.png');
+    fs.writeFileSync(sharedImg, png(18, 12));
+    storage.clear();
+    space.tabs = [{id: 'tab-a', name: 'shared-two.png'}, {id: 'tab-b', name: 'shared-two.png'}];
+    allPanes.length = 0;
+    allPanes.push({tab: 'tab-a', mod: 'file-tab', cwd: null}, {tab: 'tab-b', mod: 'file-tab', cwd: null});
+    shared.delete('files.documents');
+    shared.delete('file-tab.open');
+
+    focus = {space: 's1', tab: 'tab-a', terminal: null};
+    props = {file: sharedImg, on: null, space: 's1'};
+    const cxA = newCx(), viewA = new FileTab();
+    viewA.init({}, cxA);
+    await cxA.tasks[0];
+
+    storage.clear();
+    focus = {space: 's1', tab: 'tab-b', terminal: null};
+    props = {file: sharedImg, on: null, space: 's1'};
+    const cxB = newCx(), viewB = new FileTab();
+    viewB.init({}, cxB);
+    await cxB.tasks[0];
+
+    const sharedLink = path.join(appHomeDir, viewA.image.rel);
+    assert.equal(viewA.image.rel, viewB.image.rel);
+    assert.equal(fs.lstatSync(sharedLink).isSymbolicLink(), true);
+
+    // Close tab-a while tab-b remains live.
+    allPanes.splice(allPanes.findIndex(p => p.tab === 'tab-a'), 1);
+    await viewA.close();
+    assert.equal(fs.lstatSync(sharedLink).isSymbolicLink(), true);
+
+    // Close tab-b: now symlink is unused and removed.
+    allPanes.splice(allPanes.findIndex(p => p.tab === 'tab-b'), 1);
+    await viewB.close();
+    assert.equal(fs.existsSync(sharedLink), false);
+
+    // Restore single-tab fixture state for any subsequent tests.
+    space.tabs = [{id: 'img-tab', name: 'shot.png'}];
+    allPanes.push({tab: 'img-tab', mod: 'file-tab', cwd: null});
+    focus = {space: 's1', tab: 'img-tab', terminal: null};
   });
 
   console.log(`${n} image preview tests passed`);
