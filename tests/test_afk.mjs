@@ -60,7 +60,8 @@ const hours = ms => Math.round((ms - Date.now()) / 3600000);
 await press('afk-push-90');
 assert.deepEqual({ ...record().push, until: 0 }, { until: 0, local: 'dev', remote: 'hub', branch: 'release', urlSha: 'abc' });
 assert.equal(record().until, undefined);
-assert.match(afkLabel('/repo'), /^PUSH until \d\d:\d\d$/);
+assert.match(afkLabel('/repo').text, /^↑\d\d:\d\d$/);
+assert.match(afkLabel('/repo').tip, /^PUSH until \d\d:\d\d$/);
 console.log('ok 1 - push window opens on its own');
 
 // Any whole number of hours from 1 to 24.
@@ -70,6 +71,8 @@ await press('afk-10');
 await press('afk-less');
 await press('afk-start');
 assert.equal(hours(record().until), 9);
+assert.match(afkLabel('/repo').text, /^\d\d:\d\d$/);
+assert.match(afkLabel('/repo').tip, /^AFK until \d\d:\d\d$/);
 const tab = runs.find(r => r.name === 'tab.new').args;
 assert.deepEqual([tab.space, tab.folder], ['s1', '/repo']);
 assert.deepEqual([...tab.argv.slice(0, -1)], ['claude', '--model', 'm', '--permission-mode', 'auto', '--settings', '{"permissions":{"denyInsteadOfPrompting":true}}']);

@@ -406,8 +406,8 @@ export class ProjectTree {
     const index = new Map(ordered.map((a, i) => [a.address, i]));
     const top = members => members.flatMap(a => [a.status, ...owner.tree(all, a.address).map(s => s.t.status)])
       .reduce((best, s) => (ranks[s] ?? 0) > (ranks[best] ?? 0) ? s : best, null);
-    const button = (id, icon, hint, act, size = 14) => div().id(id).size(22).flex_none().flex().items_center().justify_center()
-      .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(hint)
+    const button = (id, icon, hint, act, size = 14, color = t.dim) => div().id(id).size(22).flex_none().flex().items_center().justify_center()
+      .text_color(color).hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(hint)
       .on_click((_e, cx) => { cx.stop_propagation(); this.release(); act(cx); }).child(svg(px(icon)).size(size));
     const monoFont = mono();
     const fBody = fontSize("agents.body");
@@ -437,13 +437,12 @@ export class ProjectTree {
         // A worktree says what it is in words, not only with the branch icon.
         .when(nested, el => el.child(div().flex_none().h(15).px(4).flex().items_center().border_1().border_color(t.border)
           .font_family(monoFont).text_size(9).text_color(t.dim).tooltip(hint).child("WORKTREE")))
-        .when(Boolean(detail) && !TRUNK.has(detail), el => el.child(branchMark(detail)))
+        .when(Boolean(detail) && !afk && !TRUNK.has(detail), el => el.child(branchMark(detail)))
         .when(Boolean(status), el => el.child(owner.status(t, { status }, true)))
-        .when(Boolean(afk), el => el.child(div().flex_none().h(15).px(4).flex().items_center().border_1().border_color(t.foreground)
-          .font_family(monoFont).text_size(9).text_color(t.foreground).child(afk)))
         .when(members.length > 0, el => el.child(div().min_w(16).h(16).px(3).flex().items_center().justify_center().border_1().border_color(t.border)
           .font_family(monoFont).text_size(10).text_color(t.dim).tooltip(L(`Agents: ${members.length}`, `Агентов: ${members.length}`)).child(String(members.length))))
-        .when(Boolean(afkRoot), el => el.child(button(`afk-${id}`, "clock", "AFK Mode", () => openAfk(afkRoot, name, adds.id))))
+        .when(Boolean(afk), el => el.child(div().flex_none().font_family(monoFont).text_size(9).text_color(t.foreground).child(afk.text)))
+        .when(Boolean(afkRoot), el => el.child(button(`afk-${id}`, "clock", afk?.tip || "AFK Mode", () => openAfk(afkRoot, name, adds.id), 14, afk ? t.working : t.dim)))
         .when(Boolean(space), el => el.child(button(`${id}-add`, "plus", L("New session / worktree", "Новая сессия / worktree"), () => this.add(adds))));
     };
     // The rail is a line drawn first, so a card's selection bar can cover it.

@@ -46,8 +46,8 @@ const recordOf = root => Object.entries(shared(KEY) ?? {}).find(([, r]) => sameP
 // The project row's label: the mode's end, or the push window's when only that is open.
 export function afkLabel(root) {
   const [, r] = recordOf(root);
-  if (active(r?.until)) return L(`AFK until ${clock(r.until)}`, `AFK до ${clock(r.until)}`);
-  if (active(r?.push?.until)) return L(`PUSH until ${clock(r.push.until)}`, `PUSH до ${clock(r.push.until)}`);
+  if (active(r?.until)) return { text: clock(r.until), tip: L(`AFK until ${clock(r.until)}`, `AFK до ${clock(r.until)}`) };
+  if (active(r?.push?.until)) return { text: `↑${clock(r.push.until)}`, tip: L(`PUSH until ${clock(r.push.until)}`, `PUSH до ${clock(r.push.until)}`) };
   return null;
 }
 
