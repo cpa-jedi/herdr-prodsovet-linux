@@ -45,6 +45,11 @@ export function moved(list, from, to) {
   return out;
 }
 const ranks = { blocked: 4, done: 3, working: 2, idle: 1 };
+// The tabs that stand for a checkout: its root tabs, or its subfolder tabs when it has no other.
+const rootSpaces = c => {
+  const own = c.spaces.filter(s => !c.subfolders.has(s.id));
+  return own.length ? own : c.spaces;
+};
 const SECTION = () => ({ 4: L("NEED YOU", "ЖДУТ ТЕБЯ"), 3: L("DONE", "ГОТОВО"), 2: L("WORKING", "РАБОТАЮТ"), 1: L("RESTING", "ОТДЫХАЮТ") });
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -351,6 +356,7 @@ export class ProjectTree {
       view = chosen === "sessions" ? "sessions" : chosen === "archive" && !collapsed ? "archive" : "projects";
     }
     owner.caption = null;
+    owner.subfolderNames = null;
     owner.roleBadge = null;
     owner.rail = view === "projects" && !collapsed;
     if (view === "archive") {
@@ -374,6 +380,8 @@ export class ProjectTree {
       });
     }
     const ordered = projects.flatMap(p => p.checkouts.flatMap(c => c.members));
+    // A card from a subfolder tab names its folder; SESSIONS says it in the caption instead.
+    owner.subfolderNames = new Map(projects.flatMap(p => p.checkouts.flatMap(c => c.members.filter(a => c.subfolders.has(a.space)).map(a => [a.address, c.subfolders.get(a.space)]))));
     if (!collapsed) {
       const checkoutOf = new Map();
       for (const p of projects) {
@@ -407,7 +415,7 @@ export class ProjectTree {
     const branchMark = branch => h_flex().flex_none().max_w(96).gap(3).items_center().text_color(t.dim)
       .child(svg(px("branch")).size(12).flex_none())
       .child(div().min_w(0).truncate().font_family(monoFont).text_size(10).child(branch));
-    const head = (id, name, members, active, space, nested, hint, detail) => {
+    const head = (id, name, members, active, space, nested, hint, detail, adds = space) => {
       // Expanded, the agent cards below already show each status; folded, the
       // header carries the loudest one. Idle never adds a mark.
       const folded = this.folded.has(id), loud = folded ? top(members) : null, status = loud && loud !== "idle" ? loud : null;
@@ -429,7 +437,7 @@ export class ProjectTree {
         .when(Boolean(status), el => el.child(owner.status(t, { status }, true)))
         .when(members.length > 0, el => el.child(div().min_w(16).h(16).px(3).flex().items_center().justify_center().border_1().border_color(t.border)
           .font_family(monoFont).text_size(10).text_color(t.dim).tooltip(L(`Agents: ${members.length}`, `Агентов: ${members.length}`)).child(String(members.length))))
-        .when(Boolean(space), el => el.child(button(`${id}-add`, "plus", L("New session / worktree", "Новая сессия / worktree"), () => this.add(space))));
+        .when(Boolean(space), el => el.child(button(`${id}-add`, "plus", L("New session / worktree", "Новая сессия / worktree"), () => this.add(adds))));
     };
     // The rail is a line drawn first, so a card's selection bar can cover it.
     const rail = el => el.relative().pl(5).child(div().absolute().left(0).top(0).bottom(0).w(1).bg(t.border));
@@ -458,7 +466,8 @@ export class ProjectTree {
       for (const project of mine) {
         const id = `project-${project.key}`, members = project.checkouts.flatMap(c => c.members);
         const main = project.checkouts.find(c => !c.meta.linked);
-        const target = preferredSpace(main?.spaces ?? project.checkouts[0].spaces, allPanes, agentTabs);
+        const front = main ?? project.checkouts[0];
+        const target = preferredSpace(rootSpaces(front), allPanes, agentTabs);
         const active = project.checkouts.some(c => c.spaces.some(s => s.active));
         if (collapsed) {
           rows.push(h_flex().id(id).h(34).flex_none().items_center().justify_center()
@@ -468,7 +477,7 @@ export class ProjectTree {
           continue;
         }
         const tip = [main?.root || project.main, main?.branch && L(`Branch: ${main.branch}`, `Ветка: ${main.branch}`)].filter(Boolean).join("\n");
-        rows.push(this.drag(head(id, project.name, members, active, target, false, tip, main?.branch), t, "project", project.key, JSON.stringify(machine), peers,
+        rows.push(this.drag(head(id, project.name, members, active, target, false, tip, main?.branch, front.spaces.find(s => s.active) ?? target), t, "project", project.key, JSON.stringify(machine), peers,
           (from, to) => setShared(PROJECT_ORDER, moved(allProjectKeys, from, to))));
         if (this.folded.has(id)) continue;
         // Everything a project owns hangs on one rail under its fold arrow: the
@@ -506,7 +515,7 @@ export class ProjectTree {
     const home = new Map();
     for (const p of projects) {
       const main = p.checkouts.find(c => !c.meta.linked);
-      const tile = preferredSpace(main?.spaces ?? p.checkouts[0].spaces, allPanes, agentTabs);
+      const tile = preferredSpace(rootSpaces(main ?? p.checkouts[0]), allPanes, agentTabs);
       for (const c of p.checkouts) for (const s of c.spaces) home.set(s.id, { p, c, tile });
     }
     const cwdOf = new Map(entries.map(e => [e.space.id, e.cwd]));
@@ -638,10 +647,11 @@ export class ProjectTree {
     setAgentOrder([...new Set(flat.flatMap(a => [a.address, ...owner.tree(all, a.address).map(s => s.t.address)]))]);
     owner.caption = new Map(flat.map(a => {
       const where = home.get(a.space);
-      const name = where?.p.name ?? leaf(cwdOf.get(a.space) ?? "");
+      const sub = where?.c.subfolders.get(a.space);
+      const name = sub ?? where?.p.name ?? leaf(cwdOf.get(a.space) ?? "");
       const branch = where?.c.meta.linked ? where.c.branch || leaf(where.c.root) : null;
-      return [a.address, h_flex().min_w(0).gap(5).items_center().tooltip(where?.c.root || cwdOf.get(a.space) || name)
-        .child(projectTile(t, where?.tile, name, 13, colorMap))
+      return [a.address, h_flex().min_w(0).gap(5).items_center().tooltip((!sub && where?.c.root) || cwdOf.get(a.space) || name)
+        .child(projectTile(t, where?.tile, where?.p.name ?? name, 13, colorMap))
         .child(div().min_w(0).truncate().text_color(t.muted).child(name))
         .when(Boolean(branch), el => el.child(svg(px("branch")).size(11).flex_none()).child(div().min_w(0).max_w(90).truncate().font_family(monoFont).text_size(10).child(branch)))];
     }));

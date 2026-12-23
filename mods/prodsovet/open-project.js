@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Choose an explicit machine, folder and first session; reuse an open checkout.
+// Choose an explicit machine, folder and first session; reuse the tab of that folder.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { spaces, machines, knownAgents, pickFolder, exec, run, theme, props, closeOverlay, shared, setShared, home, appHome, checking } from "herdr";
 import { workspace, isAbsolute, localOperation, onWindows, onMac, thisComputer, alpha, safeTheme, python } from "./filesystem.js";
-import { inspectCheckout, pathKey, leaf } from "./project-model.js";
+import { inspectCheckout, pathKey, leaf, tabFolder } from "./project-model.js";
 import { preferredSpace } from "./project-context.js";
 import { L, radius, appearance, fontSize } from "./appearance.js";
 import { px, glitchy } from "./agency.js";
@@ -699,6 +699,7 @@ export default class OpenProject extends View {
         }
         const meta = await inspectCheckout(exec, cwd, on);
         const folder = meta.root || cwd;
+        const opened = tabFolder(cwd, meta.root);
         if (!on && agent && !roles.disabled) {
           await (this.rolesReady ?? roles.refresh(cx));
           if (this.closed) return;
@@ -785,7 +786,7 @@ export default class OpenProject extends View {
           launchArgv = launchSpec(effectiveRoles, agentType, resolvedKey, agent.run);
         }
         if (this.closed) return;
-        const cache = { ...(shared("projects.checkouts.v1") ?? {}), [pathKey(on, folder)]: { ...meta, cwd: folder } };
+        const cache = { ...(shared("projects.checkouts.v1") ?? {}), [pathKey(on, opened)]: { ...meta, cwd: opened } };
         setShared("projects.checkouts.v1", cache);
         // Resolve uncached roots too, so an existing project is never duplicated
         // just because its sidebar discovery hasn't completed yet.
@@ -793,12 +794,12 @@ export default class OpenProject extends View {
         for (const s of spaces().filter(s => (s.machine ?? null) === on)) {
           const root = workspace(s.id).cwd;
           const own = cache[pathKey(on, root)] ?? await inspectCheckout(exec, root, on);
-          if (pathKey(on, own.root || root) === pathKey(on, folder)) candidates.push(s);
+          if (pathKey(on, tabFolder(root, own.root)) === pathKey(on, opened)) candidates.push(s);
         }
         if (this.closed) return;
         const existing = preferredSpace(candidates);
         if (existing) run("space.select", { id: existing.id });
-        else run("space.new", { name: leaf(folder), folder, machine: on ?? "", tab: agent?.name ?? L("Terminal", "Терминал"), ...(agent ? { argv: launchArgv } : {}) });
+        else run("space.new", { name: leaf(opened), folder: opened, machine: on ?? "", tab: agent?.name ?? L("Terminal", "Терминал"), ...(agent ? { argv: launchArgv } : {}) });
         closeOverlay(props().overlay);
       } catch (e) { this.error = String(e.message ?? e); }
       this.busy = false; cx.notify();
