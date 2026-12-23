@@ -14,28 +14,30 @@ import { MdPreview } from "./md-preview.js";
 const LANG = { ts: "js", tsx: "js", mjs: "js", cjs: "js", jsx: "js", js: "js", json: "json", jsonc: "json", md: "markdown", markdown: "markdown", py: "python", sh: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", toml: "yaml", html: "html", css: "css", rs: "rust", go: "go", vue: "html", svelte: "html" };
 export const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico"]);
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-export const MAX_IMAGE_CACHE_LINKS = 50;
-const MAX_IMAGE_CACHE_AGE_SEC = 24 * 60 * 60;
+const IMAGE_CACHE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
 const IMAGE_CACHE_DIR = "data/md-preview";
-const IMAGE_LINK_RE = /^ft-[0-9a-f]{16}\.(?:png|jpe?g|gif|webp|svg|ico)$/;
 const PRUNE_CACHE_SCRIPT = [
   "import os, re, sys, time",
-  "cache, limit, max_age = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])",
-  "keep = set(sys.argv[4:])",
+  "cache, max_age = sys.argv[1], float(sys.argv[2])",
   "pat = re.compile(r'^ft-[0-9a-f]{16}\\.(?:png|jpe?g|gif|webp|svg|ico)$')",
   "if not os.path.isdir(cache): sys.exit(0)",
   "now = time.time()",
-  "unused = []",
   "for name in os.listdir(cache):",
-  "    if not pat.match(name) or name in keep: continue",
+  "    if not pat.match(name): continue",
   "    p = os.path.join(cache, name)",
   "    if not os.path.islink(p): continue",
-  "    mt = os.lstat(p).st_mtime_ns",
-  "    if now - mt / 1e9 > max_age: os.unlink(p)",
-  "    else: unused.append((mt, p))",
-  "unused.sort(reverse=True)",
-  "for _, p in unused[limit:]: os.unlink(p)",
+  "    if now - os.lstat(p).st_mtime_ns / 1e9 > max_age:",
+  "        try: os.unlink(p)",
+  "        except OSError: pass",
 ].join("\n");
+let prunePromise = null;
+function ensureCachePruned() {
+  if (!prunePromise) {
+    const cache = `${appHome()}/${IMAGE_CACHE_DIR}`;
+    prunePromise = python(["-I", "-B", "-c", PRUNE_CACHE_SCRIPT, cache, String(IMAGE_CACHE_MAX_AGE_SEC)], { timeout: 10000 }).catch(() => null);
+  }
+  return prunePromise;
+}
 const IMAGE_PAD_X = 32;
 const IMAGE_FRAME_BORDER = 2;
 const IMAGE_PAD_Y = 32;
@@ -68,26 +70,6 @@ function imageHash(s) {
 function imageLinkName(file, ext = extOfPath(file)) {
   const e = String(ext ?? "").toLowerCase();
   return file && isImageExt(e) ? `ft-${imageHash(file)}.${e}` : null;
-}
-function activeImageLinkNames(extra = []) {
-  const names = new Set();
-  for (const d of Object.values(activeDocuments())) {
-    if (!d || d.on || d.removed || !d.file) continue;
-    const name = imageLinkName(d.file);
-    if (name) names.add(name);
-  }
-  for (const name of extra) {
-    if (name && IMAGE_LINK_RE.test(name)) names.add(name);
-  }
-  return names;
-}
-async function removeUnusedImageLink(name, keep) {
-  if (!name || !IMAGE_LINK_RE.test(name) || keep.has(name)) return;
-  await exec("rm", ["-f", "--", `${appHome()}/${IMAGE_CACHE_DIR}/${name}`]).catch(() => null);
-}
-async function pruneImageCache(keep, limit = MAX_IMAGE_CACHE_LINKS, maxAgeSec = MAX_IMAGE_CACHE_AGE_SEC) {
-  const cache = `${appHome()}/${IMAGE_CACHE_DIR}`;
-  await python(["-I", "-B", "-c", PRUNE_CACHE_SCRIPT, cache, String(limit), String(maxAgeSec), ...keep], { timeout: 10000 }).catch(() => null);
 }
 function parseStatOutput(stdout) {
   const parts = String(stdout ?? "").trim().split(/\s+/);
@@ -167,7 +149,7 @@ export default class FileTab extends View {
     localStorage.setItem("tab", this.tab ?? "");
     workspace(this.space);
     this.h = cx.focus_handle();
-    this.code = null; this.original = null; this.image = null; this.previewSize = null; this.loadGen = 0; this.reloadPending = false; this.preview = Boolean(pr.preview); this.renaming = null; this.openMenu = Boolean(pr.menu);
+    this.code = null; this.original = null; this.image = null; this.previewSize = null; this.loadGen = 0; this.reloadPending = false; this.reloadInFlight = false; this.preview = Boolean(pr.preview); this.renaming = null; this.openMenu = Boolean(pr.menu);
     this.ext = extOfPath(this.file);
     this.register();
     if (!this.tab) this.retryTab(cx);
@@ -258,10 +240,14 @@ export default class FileTab extends View {
   scheduleReload(cx) {
     if (!this.reloadPending || this.closed || this.removed) return;
     this.reloadPending = false;
+    this.reloadInFlight = true;
     const gen = this.loadGen = (this.loadGen ?? 0) + 1;
     cx.spawn(async (cx) => {
       await Promise.resolve();
-      if (this.closed || this.removed || gen !== this.loadGen) return;
+      if (this.closed || this.removed || gen !== this.loadGen) {
+        if (gen === this.loadGen) this.reloadInFlight = false;
+        return;
+      }
       await this.runLoad(cx, gen);
     });
   }
@@ -284,7 +270,7 @@ export default class FileTab extends View {
     return { w: null, h: null };
   }
 
-  async loadImage(cx, file, gen, prevLink = null) {
+  async loadImage(cx, file, gen) {
     const stale = () => this.closed || this.removed || gen !== this.loadGen;
     const ext = this.ext;
     // Locale-independent hex mode + byte size without reading file contents.
@@ -297,24 +283,26 @@ export default class FileTab extends View {
     if (!info || !info.isFile) {
       this.image = null;
       this.error = L("The file is missing or cannot be opened", "Файла нет или его не удалось открыть");
-      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
     if (info.size > MAX_IMAGE_BYTES) {
       this.image = { file, rel: null, size: info.size, w: null, h: null, tooLarge: true, empty: false, error: null };
       this.error = null;
-      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
     if (info.size === 0) {
       this.image = { file, rel: null, size: 0, w: null, h: null, tooLarge: false, empty: true, error: null };
       this.error = null;
-      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
+    // Wait for the single module-level 7-day prune before creating any symlink.
+    await ensureCachePruned();
+    this.syncDocument();
+    if (stale()) return;
+    if (file !== this.file) { this.load(cx); return; }
     const cache = `${appHome()}/${IMAGE_CACHE_DIR}`;
     const name = imageLinkName(file, ext);
     const dest = `${cache}/${name}`;
@@ -322,19 +310,11 @@ export default class FileTab extends View {
     if (stale()) return;
     const ln = mk?.code === 0 ? await exec("ln", ["-sf", "--", file, dest]) : mk;
     this.syncDocument();
-    if (stale()) {
-      if (ln?.code === 0) await removeUnusedImageLink(name, activeImageLinkNames([imageLinkName(this.file, this.ext)]));
-      return;
-    }
-    if (file !== this.file) {
-      await removeUnusedImageLink(name, activeImageLinkNames([imageLinkName(this.file, this.ext)]));
-      this.load(cx);
-      return;
-    }
+    if (stale()) return;
+    if (file !== this.file) { this.load(cx); return; }
     if (ln?.code !== 0) {
       this.image = { file, rel: null, size: info.size, w: null, h: null, tooLarge: false, empty: false, error: L("Could not prepare image preview", "Не удалось подготовить превью картинки") };
       this.error = null;
-      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       this.publish();
       return;
     }
@@ -345,16 +325,12 @@ export default class FileTab extends View {
     this.image = { file, rel: `${IMAGE_CACHE_DIR}/${name}`, size: info.size, w: dims.w, h: dims.h, tooLarge: false, empty: false, error: null };
     this.error = null;
     this.publish();
-    const keep = activeImageLinkNames([name]);
-    if (prevLink && prevLink !== name) await removeUnusedImageLink(prevLink, keep);
-    await pruneImageCache(keep);
   }
 
   async runLoad(cx, gen) {
     const stale = () => this.closed || this.removed || gen !== this.loadGen;
     try {
       const file = this.file;
-      const prevLink = this.image?.rel ? this.image.rel.split("/").pop() : null;
       this.error = null;
       if (this.canPreviewImage()) {
         if (this.code) {
@@ -363,12 +339,11 @@ export default class FileTab extends View {
           this.disk?.watch?.cancel(); this.disk = null;
           old.release();
         }
-        await this.loadImage(cx, file, gen, prevLink);
+        await this.loadImage(cx, file, gen);
         if (!stale()) cx.notify();
         return;
       }
       this.image = null;
-      if (prevLink) await removeUnusedImageLink(prevLink, activeImageLinkNames());
       const text = await readTextFile(file, { on: this.on });
       this.syncDocument();
       if (stale()) return;
@@ -388,6 +363,7 @@ export default class FileTab extends View {
         this.watchDisk(cx);
       }
     } catch (e) { if (!stale()) this.error = L(`Could not open: ${e}`, `Не открылся: ${e}`); }
+    finally { if (gen === this.loadGen) this.reloadInFlight = false; }
     if (!stale()) cx.notify();
   }
 
@@ -562,11 +538,9 @@ export default class FileTab extends View {
       // Hot reload or application quit: retain the path and unsaved buffer.
       this.snapshot();
     } else {
-      const link = this.image?.rel ? this.image.rel.split("/").pop() : imageLinkName(this.file, this.ext);
       const docs = activeDocuments(); delete docs[this.tab]; setShared("files.documents", docs);
       const map = { ...(shared("file-tab.open") ?? {}) };
       if (map[this.file] === this.tab) { delete map[this.file]; setShared("file-tab.open", map); }
-      if (link) await removeUnusedImageLink(link, activeImageLinkNames());
     }
   }
 
@@ -629,11 +603,13 @@ export default class FileTab extends View {
   render(cx) {
     this.syncDocument();
     this.scheduleReload(cx);
-    this.watchDisk(cx);
-    this.refreshEditorStyle(cx);
+    if (!this.reloadInFlight) {
+      this.watchDisk(cx);
+      this.refreshEditorStyle(cx);
+    }
     const t = safeTheme(theme()), md = ["md", "markdown"].includes(this.ext);
     // theme switched (light/dark, another theme): re-derive the selection color
-    if (this.code && this.selKey !== `${t.background}/${t.selection}`) {
+    if (this.code && !this.reloadInFlight && this.selKey !== `${t.background}/${t.selection}`) {
       this.selKey = `${t.background}/${t.selection}`;
       cx.spawn(async (cx) => { await exec("true", []); this.applySelection(cx); cx.notify(); });
     }

@@ -24,6 +24,7 @@ const allPanes = [{tab: 'img-tab', mod: 'file-tab', cwd: null}];
 const execCalls = [];
 const readCalls = [];
 const writeCalls = [];
+const watchCalls = [];
 const inputNewCalls = [];
 const editorNewCalls = [];
 const notifyCalls = [];
@@ -35,6 +36,7 @@ let ids = [];
 let texts = [];
 const textById = new Map();
 let statOverride = null;
+let pruneOverride = null;
 let lnFail = false;
 
 function recordText(val) {
@@ -88,7 +90,8 @@ const host = {
   appHome: () => appHomeDir,
   window: () => ({platform}),
   nextCommand: () => new Promise(() => {}),
-  watchFolder: () => {
+  watchFolder: dir => {
+    watchCalls.push(dir);
     const p = new Promise(() => {});
     p.cancel = () => {};
     return p;
@@ -105,6 +108,9 @@ const host = {
     execCalls.push([command, ...args]);
     if (command === 'stat' && statOverride) return statOverride(args);
     if (command === 'ln' && lnFail) return {code: 1, stdout: '', stderr: 'ln failed'};
+    if (command === 'python3' && args?.[0] === '-I' && args?.[1] === '-B' && args?.[2] === '-c' && pruneOverride) {
+      return pruneOverride(args);
+    }
     if (command === 'python3' && args?.[0]?.endsWith('/mods/file-tab/image-size.py')) {
       const r = spawnSync('python3', ['-I', '-B', path.join(app, 'mods/file-tab/image-size.py'), ...args.slice(1)], {encoding: 'utf8'});
       return {code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? ''};
@@ -151,11 +157,12 @@ synthetic('gpui-base', {
   TextView: {markdown: () => makeElement('markdown')},
   set_theme() {},
 });
-async function load(name) {
+async function load(name, key = null) {
   const resolved = path.isAbsolute(name) ? path.resolve(name) : name;
-  if (cache.has(resolved)) return cache.get(resolved);
+  const cacheKey = key ? `${resolved}#${key}` : resolved;
+  if (cache.has(cacheKey)) return cache.get(cacheKey);
   const m = new vm.SourceTextModule(fs.readFileSync(resolved, 'utf8'), {context: ctx, identifier: resolved});
-  cache.set(resolved, m);
+  cache.set(cacheKey, m);
   await m.link((spec, ref) => load(spec.startsWith('.') ? path.resolve(path.dirname(ref.identifier), spec) : spec));
   return m;
 }
@@ -184,6 +191,7 @@ function resetObservations() {
   execCalls.length = 0;
   readCalls.length = 0;
   writeCalls.length = 0;
+  watchCalls.length = 0;
   inputNewCalls.length = 0;
   editorNewCalls.length = 0;
   notifyCalls.length = 0;
@@ -523,7 +531,6 @@ try {
     assert.equal(view.image.file, movedFile);
     const movedLink = path.join(appHomeDir, view.image.rel);
     assert.equal(fs.readlinkSync(movedLink), movedFile);
-    assert.equal(fs.existsSync(oldLink), false);
     resetObservations();
     view.render(newCx());
     assert.equal(images.length, 1);
@@ -572,11 +579,20 @@ try {
     assert.equal(view.image, null);
     assert.equal(view.code.value(), 'now text');
 
-    // Switch type: clean text -> image.
+    // Switch type: clean text -> image must do zero IO/process/watch/InputState/EditorState/setShared/notify in render().
     fs.writeFileSync(img2File, png(24, 12));
     shared.set('files.documents', {...shared.get('files.documents'), 'img-tab': {...docs['img-tab'], file: img2File}});
+    resetObservations();
     const iCx = newCx();
     view.render(iCx);
+    assert.equal(execCalls.length, 0);
+    assert.equal(readCalls.length, 0);
+    assert.equal(writeCalls.length, 0);
+    assert.equal(watchCalls.length, 0);
+    assert.equal(inputNewCalls.length, 0);
+    assert.equal(editorNewCalls.length, 0);
+    assert.equal(setSharedCalls.length, 0);
+    assert.equal(iCx.notifyCount, 0);
     await iCx.tasks[0];
     assert.equal(view.code, null);
     assert.equal(view.image.file, img2File);
@@ -584,91 +600,94 @@ try {
     await view.close();
   });
 
-  await test('R1-3: bounded ft-* cache preserves open tabs and Markdown links while removing unused/stale links', async () => {
+  await test('R2-2/R2-3: 7-day prune runs once before ln, preserves fresh/Markdown links, and close() deletes nothing', async () => {
     const cacheDir = path.join(appHomeDir, 'data/md-preview');
     fs.mkdirSync(cacheDir, {recursive: true});
     const listFt = () => fs.readdirSync(cacheDir).filter(n => n.startsWith('ft-'));
-    // Clean any leftover links from prior tests first.
     for (const n of listFt()) fs.unlinkSync(path.join(cacheDir, n));
 
-    // Seed a Markdown preview link (must never be touched).
-    const mdTarget = path.join(root, 'md-pic.png');
-    fs.writeFileSync(mdTarget, png(10, 10));
+    const target = path.join(root, 'prune-target.png');
+    fs.writeFileSync(target, png(12, 12));
     const mdLink = path.join(cacheDir, 'deadbeef.png');
-    fs.symlinkSync(mdTarget, mdLink);
+    if (!fs.existsSync(mdLink)) fs.symlinkSync(target, mdLink);
+    const oldLink = path.join(cacheDir, 'ft-0000000000000001.png');
+    const freshLink = path.join(cacheDir, 'ft-0000000000000002.png');
+    fs.symlinkSync(target, oldLink);
+    fs.symlinkSync(target, freshLink);
+    const eightDaysAgo = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    const oneDayAgo = (Date.now() - 24 * 60 * 60 * 1000) / 1000;
+    fs.lutimesSync(oldLink, eightDaysAgo, eightDaysAgo);
+    fs.lutimesSync(freshLink, oneDayAgo, oneDayAgo);
 
-    // Seed 55 stale unused ft-* links (51 fresh unused + 4 aged > 24h).
-    const oldTarget = path.join(root, 'old-unused.png');
-    fs.writeFileSync(oldTarget, png(10, 10));
-    const oldTime = (Date.now() - 25 * 60 * 60 * 1000) / 1000;
-    for (let i = 0; i < 55; i++) {
-      const hex = i.toString(16).padStart(16, '0');
-      const p = path.join(cacheDir, `ft-${hex}.png`);
-      fs.symlinkSync(oldTarget, p);
-      if (i < 4) fs.lutimesSync(p, oldTime, oldTime);
-    }
-    const agedLink = path.join(cacheDir, 'ft-0000000000000000.png');
-    assert.equal(fs.existsSync(agedLink), true);
+    // Fresh module instance so its module-level prunePromise has not run yet.
+    const freshMod = await load(path.join(app, 'mods/file-tab/main.js'), 'r2-prune');
+    await freshMod.evaluate();
+    const FreshFileTab = freshMod.namespace.default;
 
-    // Open and close several distinct files; close() removes unused links immediately.
-    for (let i = 0; i < 5; i++) {
-      const f = path.join(root, `seq-${i}.png`);
-      fs.writeFileSync(f, png(10, 10));
-      const opened = await openTab(f);
-      const linkPath = path.join(appHomeDir, opened.view.image.rel);
-      assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true);
+    let releasePrune;
+    const pruneGate = new Promise(resolve => { releasePrune = resolve; });
+    const events = [];
+    pruneOverride = async args => {
+      events.push('prune-start');
+      await pruneGate;
+      const r = spawnSync('python3', args, {encoding: 'utf8'});
+      events.push('prune-end');
+      return {code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? ''};
+    };
+
+    try {
+      const f1 = path.join(root, 'first-prune.png');
+      fs.writeFileSync(f1, png(16, 10));
+      storage.clear();
+      shared.delete('files.documents');
+      shared.delete('file-tab.open');
+      space.tabs = [{id: 'img-tab', name: 'first-prune.png'}];
+      props = {file: f1, on: null, space: 's1'};
+      resetObservations();
+      const cx1 = newCx();
+      const v1 = new FreshFileTab();
+      v1.init({}, cx1);
+      await new Promise(resolve => setImmediate(resolve));
+      // (b) ln must not start before prunePromise finishes.
+      assert.deepEqual(events, ['prune-start']);
+      assert.ok(!execCalls.some(c => c[0] === 'ln'));
+
+      releasePrune();
+      await cx1.tasks[0];
+      assert.deepEqual(events, ['prune-start', 'prune-end']);
+      assert.ok(execCalls.some(c => c[0] === 'ln'));
+
+      // (a) old ft-* (> 7 days) deleted; fresh ft-* (1 day) and Markdown link preserved.
+      assert.equal(fs.existsSync(oldLink), false);
+      assert.equal(fs.lstatSync(freshLink).isSymbolicLink(), true);
+      assert.equal(fs.lstatSync(mdLink).isSymbolicLink(), true);
+      const link1 = path.join(appHomeDir, v1.image.rel);
+      assert.equal(fs.lstatSync(link1).isSymbolicLink(), true);
+
+      // Reopening / loading another image does not re-run prunePromise and reuses the hash name.
+      const f2 = path.join(root, 'second-prune.png');
+      fs.writeFileSync(f2, png(20, 12));
+      resetObservations();
+      props = {file: f2, on: null, space: 's1'};
+      space.tabs = [{id: 'img-tab', name: 'second-prune.png'}];
+      const cx2 = newCx();
+      const v2 = new FreshFileTab();
+      v2.init({}, cx2);
+      await cx2.tasks[0];
+      assert.deepEqual(events, ['prune-start', 'prune-end']);
+      const link2 = path.join(appHomeDir, v2.image.rel);
+      assert.equal(fs.lstatSync(link2).isSymbolicLink(), true);
+
+      // (c) closing the tab deletes nothing.
       const idx = allPanes.findIndex(p => p.tab === 'img-tab');
       allPanes.splice(idx, 1);
-      await opened.view.close();
+      await v2.close();
       allPanes.push({tab: 'img-tab', mod: 'file-tab', cwd: null});
-      assert.equal(fs.existsSync(linkPath), false);
+      assert.equal(fs.lstatSync(link2).isSymbolicLink(), true);
+      assert.equal(fs.lstatSync(link1).isSymbolicLink(), true);
+    } finally {
+      pruneOverride = null;
     }
-    // Aged links removed and unused ft-* links capped at 50; Markdown link untouched.
-    assert.equal(fs.existsSync(agedLink), false);
-    assert.equal(listFt().length, 50);
-    assert.equal(fs.lstatSync(mdLink).isSymbolicLink(), true);
-
-    // Open the SAME image in two tabs; closing one must preserve the second tab's symlink.
-    const sharedImg = path.join(root, 'shared-two.png');
-    fs.writeFileSync(sharedImg, png(18, 12));
-    storage.clear();
-    space.tabs = [{id: 'tab-a', name: 'shared-two.png'}, {id: 'tab-b', name: 'shared-two.png'}];
-    allPanes.length = 0;
-    allPanes.push({tab: 'tab-a', mod: 'file-tab', cwd: null}, {tab: 'tab-b', mod: 'file-tab', cwd: null});
-    shared.delete('files.documents');
-    shared.delete('file-tab.open');
-
-    focus = {space: 's1', tab: 'tab-a', terminal: null};
-    props = {file: sharedImg, on: null, space: 's1'};
-    const cxA = newCx(), viewA = new FileTab();
-    viewA.init({}, cxA);
-    await cxA.tasks[0];
-
-    storage.clear();
-    focus = {space: 's1', tab: 'tab-b', terminal: null};
-    props = {file: sharedImg, on: null, space: 's1'};
-    const cxB = newCx(), viewB = new FileTab();
-    viewB.init({}, cxB);
-    await cxB.tasks[0];
-
-    const sharedLink = path.join(appHomeDir, viewA.image.rel);
-    assert.equal(viewA.image.rel, viewB.image.rel);
-    assert.equal(fs.lstatSync(sharedLink).isSymbolicLink(), true);
-
-    // Close tab-a while tab-b remains live.
-    allPanes.splice(allPanes.findIndex(p => p.tab === 'tab-a'), 1);
-    await viewA.close();
-    assert.equal(fs.lstatSync(sharedLink).isSymbolicLink(), true);
-
-    // Close tab-b: now symlink is unused and removed.
-    allPanes.splice(allPanes.findIndex(p => p.tab === 'tab-b'), 1);
-    await viewB.close();
-    assert.equal(fs.existsSync(sharedLink), false);
-
-    // Restore single-tab fixture state for any subsequent tests.
-    space.tabs = [{id: 'img-tab', name: 'shot.png'}];
-    allPanes.push({tab: 'img-tab', mod: 'file-tab', cwd: null});
-    focus = {space: 's1', tab: 'img-tab', terminal: null};
   });
 
   console.log(`${n} image preview tests passed`);
