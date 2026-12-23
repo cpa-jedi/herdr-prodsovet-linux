@@ -134,6 +134,7 @@ const host = {
       const r = onExec(cmd, args, opts);
       if (r !== undefined) return r;
     }
+    if (cmd === 'git' && args.includes('--git-path')) return gitResult.code ? gitResult : { code: 0, stdout: '/repo/.git/info/exclude\n', stderr: '' };
     if (cmd === 'git' && args[0] === 'rev-parse') return gitResult;
     if (cmd === 'git' && args[0] === 'worktree' && args[1] === 'list') {
       if (gitResult.code === 0 && gitResult.stdout.trim()) return { code: 0, stdout: `worktree ${gitResult.stdout.trim()}\n`, stderr: '' };
@@ -446,7 +447,7 @@ await test('missing file shows create button and creates BACKLOG.local.md templa
   assert.equal(view.state, 'missing');
   renderSafely(view, cx);
   assert.ok(elements.has('tasks-create'));
-  assert.equal(inputCreates, 2); // newInput + releaseInput created only in init()
+  assert.equal(inputCreates, 3); // newInput + releaseInput + listInput created only in init()
 
   elements.get('tasks-create').events.on_click({}, cx);
   await flush();
@@ -571,12 +572,12 @@ await test('UI renders sections with done collapsed, cycles status, edits releas
   const { cx } = makeCx();
   view.init({}, cx);
   await flush();
-  assert.equal(inputCreates, 2);
+  assert.equal(inputCreates, 3);
 
   renderSafely(view, cx);
   assert.equal(setSharedDuringRender, 0);
   assert.equal(notifyDuringRender, 0);
-  assert.equal(inputCreates, 2);
+  assert.equal(inputCreates, 3);
   assert.ok(elements.has('tasks-sec-new'));
   assert.ok(elements.has('tasks-sec-later'));
   assert.ok(elements.has('tasks-sec-done'));
@@ -613,7 +614,7 @@ await test('UI renders sections with done collapsed, cycles status, edits releas
   elements.get(`task-release-${doneTask.lineIndex}`).events.on_click({}, cx);
   assert.equal(view.releaseInput.text, 'v0.1');
   renderSafely(view, cx);
-  assert.equal(inputCreates, 2); // still zero InputState created during render!
+  assert.equal(inputCreates, 3); // still zero InputState created during render!
   assert.ok(elements.has(`task-release-editor-${doneTask.lineIndex}`));
 
   view.releaseInput.text = 'v0.7.0-linux.6';
@@ -962,7 +963,7 @@ await test('R6: render triggers zero IO, watcher cancels, timers, InputState, se
   assert.equal(timerDuringRender, 0);
   assert.equal(notifyDuringRender, 0);
   assert.equal(setSharedDuringRender, 0);
-  assert.equal(inputCreates, 2);
+  assert.equal(inputCreates, 3);
   await flush();
   assert.ok(execCalls.some((c) => c.opts?.on === 'box1'));
   assert.ok(readCalls.some((c) => c.opts?.on === 'box1'));
@@ -1135,11 +1136,21 @@ await test('R5 round 3: one-shot watcher re-arms strictly before readTextFile on
   view.close();
 });
 
+function openMenu(view, cx) {
+  renderSafely(view, cx);
+  if (!view.listMenu) elements.get('tasks-lists-button').events.on_click({}, cx);
+  renderSafely(view, cx);
+}
+function pickList(view, cx, name) {
+  openMenu(view, cx);
+  elements.get(`tasks-list-item-${name}`).events.on_click({}, cx);
+}
+
 function writeBacklogs(spaces) {
   disk.set(BACKLOGS, JSON.stringify({ version: 1, spaces }, null, 2) + '\n');
 }
 
-await test('multi-backlog: a single BACKLOG.local.md keeps the old header without a switcher', async () => {
+await test('multi-backlog: a single BACKLOG.local.md offers only itself and "New list" in the menu', async () => {
   resetHost();
   disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] only main\n');
   const view = new Tasks();
@@ -1151,12 +1162,13 @@ await test('multi-backlog: a single BACKLOG.local.md keeps the old header withou
   assert.equal(view.file, '/repo/BACKLOG.local.md');
   assert.equal(view.parsed.tasks[0].text, 'only main');
   renderSafely(view, cx);
-  assert.ok(!elements.has('tasks-lists'));
-  assert.ok(!elements.has('tasks-open-name'));
+  openMenu(view, cx);
+  assert.ok(elements.has('tasks-list-item-local'));
+  assert.ok(elements.has('tasks-lists-add'));
   view.close();
 });
 
-await test('multi-backlog: two files with no selection open BACKLOG.local.md and show the switcher', async () => {
+await test('multi-backlog: two files with no selection open BACKLOG.local.md; the menu is closed by default and a pick switches and closes it', async () => {
   resetHost();
   disk.set('/repo/BACKLOG.local.md', '## Новые\n-[ ] main task\n');
   disk.set('/repo/BACKLOG.site.local.md', '## Новые\n-[ ] site task\n');
@@ -1168,27 +1180,85 @@ await test('multi-backlog: two files with no selection open BACKLOG.local.md and
   assert.equal(view.file, '/repo/BACKLOG.local.md');
   assert.equal(view.parsed.tasks[0].text, 'main task');
   renderSafely(view, cx);
-  assert.ok(elements.has('tasks-lists'));
-  assert.ok(elements.has('tasks-open-name'));
-  assert.ok(elements.has('tasks-list-local'));
-  assert.ok(elements.has('tasks-list-site'));
+  assert.ok(elements.has('tasks-lists-button'));
+  assert.ok(!elements.has('tasks-lists-menu'));
+  openMenu(view, cx);
+  assert.ok(elements.has('tasks-list-item-local'));
+  assert.ok(elements.has('tasks-list-item-site'));
   assert.ok(texts.includes('main'));
   assert.ok(texts.includes('site'));
 
   // Clicking a list stores the choice for the active space and reloads the file.
-  elements.get('tasks-list-site').events.on_click({}, cx);
+  pickList(view, cx, 'site');
   await flush();
   assert.equal(JSON.parse(disk.get(BACKLOGS)).spaces.s1, 'site');
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
   assert.equal(view.parsed.tasks[0].text, 'site task');
+  renderSafely(view, cx);
+  assert.ok(!elements.has('tasks-lists-menu'));
 
   renderSafely(view, cx);
-  elements.get('tasks-list-local').events.on_click({}, cx);
+  pickList(view, cx, 'local');
   await flush();
   assert.equal(Object.hasOwn(JSON.parse(disk.get(BACKLOGS)).spaces, 's1'), false);
   assert.equal(view.file, '/repo/BACKLOG.local.md');
   assert.equal(view.parsed.tasks[0].text, 'main task');
   view.close();
+});
+
+async function newList(name) {
+  const view = new Tasks();
+  const { cx } = makeCx();
+  view.init({}, cx);
+  await flush();
+  renderSafely(view, cx);
+  openMenu(view, cx);
+  elements.get('tasks-lists-add').events.on_click({}, cx);
+  renderSafely(view, cx);
+  assert.ok(!elements.has('tasks-lists-menu'));
+  assert.ok(elements.has('tasks-list-new'));
+  view.listInput.text = name;
+  view.listInput.events.submit({}, cx);
+  await flush();
+  return view;
+}
+
+await test('new list: the menu item and Enter create the file from the template and select it for the tab', async () => {
+  resetHost();
+  disk.set('/repo/BACKLOG.local.md', '## Новые\n');
+  const view = await newList('site');
+  assert.equal(disk.get('/repo/BACKLOG.site.local.md'), createTemplate('repo'));
+  assert.equal(JSON.parse(disk.get(BACKLOGS)).spaces.s1, 'site');
+  assert.equal(view.file, '/repo/BACKLOG.site.local.md');
+  assert.equal(view.addingList, false);
+  view.close();
+});
+
+await test('new list: a bad or taken name writes nothing and shows a note', async () => {
+  for (const name of ['Bad Name', 'main', 'local', 'site']) {
+    resetHost();
+    disk.set('/repo/BACKLOG.local.md', '## Новые\n');
+    disk.set('/repo/BACKLOG.site.local.md', 'keep me');
+    const before = [...disk];
+    const view = await newList(name);
+    assert.deepEqual([...disk], before);
+    assert.ok(view.note);
+    view.close();
+  }
+});
+
+await test('new list: the exclude line is added once and the rest is preserved', async () => {
+  const exclude = '/repo/.git/info/exclude';
+  for (const [before, after] of [
+    ['# keep\r\n*.tmp', '# keep\r\n*.tmp\r\nBACKLOG.site.local.md\r\n'],
+    ['BACKLOG.site.local.md\n*.log\n', 'BACKLOG.site.local.md\n*.log\n'],
+  ]) {
+    resetHost();
+    disk.set(exclude, before);
+    const view = await newList('site');
+    assert.equal(disk.get(exclude), after);
+    view.close();
+  }
 });
 
 await test('multi-backlog: selection is per space — space A opens site while space B in the same folder opens main', async () => {
@@ -1310,8 +1380,8 @@ await test('multi-backlog: a worktree lists and edits the main checkout backlogs
   assert.equal(view.file, '/main/BACKLOG.site.local.md');
   assert.equal(view.parsed.tasks[0].text, 'site task');
   assert.ok(!execCalls.some((c) => c.cmd === 'git' && c.args[0] === 'rev-parse' && c.args.includes('--show-toplevel')));
-  renderSafely(view, cx);
-  assert.ok(elements.has('tasks-list-site'));
+  openMenu(view, cx);
+  assert.ok(elements.has('tasks-list-item-site'));
   view.close();
 });
 
@@ -1390,11 +1460,11 @@ await test('fix1: only regular files with exact names count; a lone custom list 
   assert.equal(view.file, '/repo/BACKLOG.local.md');
   assert.equal(view.state, 'missing');
   renderSafely(view, cx);
-  assert.ok(elements.has('tasks-lists'));
-  assert.ok(elements.has('tasks-list-local'));
-  assert.ok(elements.has('tasks-list-site'));
+  openMenu(view, cx);
+  assert.ok(elements.has('tasks-list-item-local'));
+  assert.ok(elements.has('tasks-list-item-site'));
 
-  elements.get('tasks-list-site').events.on_click({}, cx);
+  pickList(view, cx, 'site');
   await flush();
   assert.equal(JSON.parse(disk.get(BACKLOGS)).spaces.s1, 'site');
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
@@ -1422,7 +1492,7 @@ await test('fix2: panel selection retries conflicts and preserves other spaces',
   view.init({}, cx);
   await flush();
   renderSafely(view, cx);
-  elements.get('tasks-list-site').events.on_click({}, cx);
+  pickList(view, cx, 'site');
   await flush();
   assert.equal(conflicts, 2);
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
@@ -1445,7 +1515,7 @@ await test('fix4: stale task callback and release editor cannot edit another lis
   await flush();
   renderSafely(view, cx);
   const staleToggle = elements.get('task-toggle-1').events.on_click;
-  elements.get('tasks-list-site').events.on_click({}, cx);
+  pickList(view, cx, 'site');
   await flush();
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
   staleToggle({}, cx);
@@ -1469,7 +1539,7 @@ await test('fix4: stale task callback and release editor cannot edit another lis
   staleReleaseOpen({}, cx2);
   assert.equal(doneView.editingRelease, 1);
   doneView.releaseInput.text = 'v1';
-  elements.get('tasks-list-site').events.on_click({}, cx2);
+  pickList(doneView, cx2, 'site');
   await flush();
   assert.equal(doneView.file, '/repo/BACKLOG.site.local.md');
   assert.equal(doneView.editingRelease, null);
@@ -1501,7 +1571,7 @@ await test('fix4: read failure while switching lists blocks writes and leaves bo
     if (p === '/repo/BACKLOG.site.local.md') throw new Error('read failed');
     return disk.has(p) ? disk.get(p) : null;
   };
-  elements.get('tasks-list-site').events.on_click({}, cx);
+  pickList(view, cx, 'site');
   await flush();
   assert.notEqual(view.state, 'ready');
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
@@ -1643,7 +1713,7 @@ await test('fix2-3: stale release editor save/cancel/submit handlers do not touc
   const mainCancel = elements.get('task-release-cancel-1').events.on_click;
   const mainSubmit = view.releaseInput.events.submit;
 
-  elements.get('tasks-list-site').events.on_click({}, cx);
+  pickList(view, cx, 'site');
   await flush();
   assert.equal(view.file, '/repo/BACKLOG.site.local.md');
   renderSafely(view, cx);
@@ -1661,7 +1731,7 @@ await test('fix2-3: stale release editor save/cancel/submit handlers do not touc
   assert.equal(disk.get('/repo/BACKLOG.site.local.md'), doneText);
 
   renderSafely(view, cx);
-  elements.get('tasks-list-local').events.on_click({}, cx);
+  pickList(view, cx, 'local');
   await flush();
   assert.equal(view.file, '/repo/BACKLOG.local.md');
   renderSafely(view, cx);
