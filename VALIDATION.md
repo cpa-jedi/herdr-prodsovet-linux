@@ -1,6 +1,24 @@
 # Validation record
 
-## Fonts from Settings (2026-12-23, unreleased)
+## Release v0.7.0-linux.7 (2026-12-24)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: appearance profiles synchronized, package structure,
+  JSON, module copies and privacy scan PASS, 163 Python tests (`OK (skipped=6)`),
+  all Node suites passed.
+- Temporary homes with stub built-in mods: a clean `--apply` installed 208 files
+  and 38 themes; no layout names `font`, `font_size` or `ui_font`.
+- Update from tag v0.7.0-linux.6 (18 themes) after choosing other themes in both
+  layouts: 30 files written, 38 themes, the chosen themes kept, the font fields
+  gone, the earlier layouts kept as `….json.before-update`; a second update wrote
+  nothing. `appearance.local.json` with `Avenir Next` put that font back.
+- Fonts were checked in a separate Herdr App 0.1.21 window (below) and work in
+  the maintainer's installed window.
+- Not checked: the 20 new themes one by one in a running window, Wayland, macOS,
+  Windows.
+
+### Fonts from Settings (2026-12-23)
 
 Linux, Herdr App 0.1.21 in a separate window (X11, Xephyr) with its own home,
 core session and plain shells.
@@ -18,7 +36,7 @@ core session and plain shells.
 - Not checked: clicking through the Settings screen (values were written to
   `settings.json`), Wayland, macOS, Windows.
 
-## Unreleased: Add 20 color themes (10 dark, 10 light) (2026-12-23)
+### Add 20 color themes (10 dark, 10 light) (2026-12-23)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
 
