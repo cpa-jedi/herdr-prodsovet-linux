@@ -265,14 +265,10 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 
 ## Themes
 
-`install.py` installs 12 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
-`PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`; dark `Catppuccin Mocha`, `Tokyo Night`,
-`Gruvbox Material Dark`, `Nord`; light `Catppuccin Latte`, `Rose Pine Dawn`, `GitHub Light`, `Everforest Light`.
+`install.py` installs all 38 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
 
-The other 26 themes are in `extras/themes/`. You can copy any of them into Herdr's `themes` folder, but with too
-many themes there the Settings window may show an `interrupted` error.
-
-All 38 themes of the repository and their licenses:
+With this many themes, the Settings window of Herdr 0.1.21 may show an `interrupted` error; opening the window
+again helps. Terminals and your selected theme are not affected, and the cause is in Herdr itself.
 
 - **PA layouts:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
 - **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (light), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (dark)

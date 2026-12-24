@@ -236,7 +236,7 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 
 **What it does**
 
-- Makes all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`) cross-theme compatible with Herdr's built-in presets (`Graphite`, `Ink`, `Moss`, `Paper`, `Herdr 98`/`win98`), repo themes (`themes/*.json`, `extras/themes/*.json`), and user themes (`~/.config/herdr-app/themes/*.json`, including `atom-one-dark` with 8-digit translucent tokens).
+- Makes all five mods (`prodsovet`, `my-files`, `file-tab`, `find`, `session_fork`) cross-theme compatible with Herdr's built-in presets (`Graphite`, `Ink`, `Moss`, `Paper`, `Herdr 98`/`win98`), repo themes (`themes/*.json`), and user themes (`~/.config/herdr-app/themes/*.json`, including `atom-one-dark` with 8-digit translucent tokens).
 - Replaces hardcoded UI color literals (`KIND_COLORS`, `MARK`, `#000000` tile letters, `#000000a0`/`#ffffff` video overlay badge, and non-theme brand/agent/pane accents when another theme is selected in `settings().theme_dark`/`theme_light`) with `theme()` fields, `alpha()`, `safeTheme()` fallbacks for partial themes, and WCAG-luminance `contrastText()` ink selection on colored tiles.
 - Enforces the ban on new hardcoded color literals in `verify.py` (with an explicit allowlist limited to generated `appearance.js` theme palettes and legacy layout-cleanup constants in `palette.js`) and verifies all views across every theme in `tests/test_theme_matrix.mjs`.
 
@@ -246,7 +246,7 @@ This is [cpa-jedi/herdr-prodsovet-linux](https://github.com/cpa-jedi/herdr-prods
 
 **Limitations**
 
-- Verified on mocked host renders across built-in presets, repo `themes/*.json` and `extras/themes/*.json`, and readable user themes (`tests/test_theme_matrix.mjs`), plus `verify.py` and `herdr-app check`; live visual inspection in an open Herdr window is done after merge and install.
+- Verified on mocked host renders across built-in presets, repo `themes/*.json`, and readable user themes (`tests/test_theme_matrix.mjs`), plus `verify.py` and `herdr-app check`; live visual inspection in an open Herdr window is done after merge and install.
 
 ## Planned
 

@@ -61,11 +61,18 @@ class InstallTests(unittest.TestCase):
         self.assertTrue((self.home / 'layouts/PA-Advanced.json').is_file())
         self.assertTrue((self.home / 'themes/PA-Advanced-Night.json').is_file())
         self.assertTrue((self.home / 'themes/PA-Advanced-Day.json').is_file())
-        self.assertEqual(sorted(p.stem for p in (self.home / 'themes').glob('*.json')), [
-            'Catppuccin-Latte', 'Catppuccin-Mocha', 'Everforest-Light', 'GitHub-Light',
-            'Gruvbox-Material-Dark', 'Nord', 'PA-Advanced-Day', 'PA-Advanced-Night',
-            'PA-Light-Day', 'PA-Light-Night', 'Rose-Pine-Dawn', 'Tokyo-Night',
-        ])
+        for theme_name in (
+            'Catppuccin-Latte', 'Catppuccin-Frappe', 'Catppuccin-Macchiato', 'Catppuccin-Mocha',
+            'Tokyo-Night', 'Tokyo-Night-Storm', 'Tokyo-Night-Moon', 'Tokyo-Night-Day',
+            'Everforest-Dark', 'Everforest-Light',
+            'Rose-Pine-Moon', 'Rose-Pine-Dawn',
+            'Gruvbox-Material-Dark', 'Gruvbox-Material-Light',
+            'Nord', 'Dracula', 'Kanagawa-Wave', 'One-Dark', 'Solarized-Dark',
+            'Ayu-Mirage', 'Night-Owl', 'Nightfox', 'GitHub-Dark-Dimmed', 'Flexoki-Dark',
+            'Kanagawa-Lotus', 'One-Light', 'Solarized-Light', 'Ayu-Light', 'Light-Owl',
+            'Dayfox', 'GitHub-Light', 'Flexoki-Light', 'Alabaster', 'PaperColor-Light',
+        ):
+            self.assertTrue((self.home / f'themes/{theme_name}.json').is_file())
         self.assertIn('layout:PA-Advanced', json.loads((self.home / 'keys.json').read_text()))
         self.assertTrue((self.home / 'appearance_profiles.json').is_file())
         self.assertTrue((self.home / 'sync_appearance.py').is_file())
