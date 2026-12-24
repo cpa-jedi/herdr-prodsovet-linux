@@ -1,5 +1,35 @@
 # Validation record
 
+## Release v0.7.0-linux.8 (2026-12-24)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: appearance profiles synchronized, package structure,
+  JSON, module copies and privacy scan PASS, 163 Python tests (`OK (skipped=6)`),
+  all Node suites passed; the theme matrix still covers the 38 themes in
+  `themes/` and `extras/themes/`.
+- Temporary homes with stub built-in mods: a clean `--apply` installed 182 files
+  and 12 themes.
+- Update from tag v0.7.0-linux.7 (38 themes): 26 themes removed, the ones now in
+  `extras/themes/`; `win98`, `atom-one-dark`, `settings.json`, `shared.json`,
+  `keys.json` and `appearance.local.json` unchanged. With `Solarized-Light` and
+  `Dracula` chosen in PA-Advanced, it switched to `PA-Advanced-Day` and
+  `PA-Advanced-Night`. In PA-Light the chosen `Catppuccin-Latte` stayed and the
+  removed `Catppuccin-Frappe` became `PA-Light-Night`. A second update left every
+  file as it was.
+- Herdr App 0.1.21 in a separate window (X11, Xephyr, own home and core),
+  updated from linux.7 with removed themes selected: it started on PA-Advanced
+  without errors. With the 12 themes plus `win98` and `atom-one-dark`, 60 openings
+  of Settings > Look (124 renders) and 60 theme changes with `app.theme`
+  (60 renders) had 0 interrupted renders; median/max 25/46 ms and 31/44 ms.
+- Control in the same window with the 26 other themes copied back: 18 of 123 and
+  17 of 61 renders were interrupted.
+- Renders were counted by log lines added to the test window's copy of the
+  Settings screen. Zoom 1.2, dark appearance, a single machine; the 50 ms limit
+  is Herdr's, so a slower or busier computer has less margin.
+- Not checked: a layout of your own that names a removed theme, Wayland, macOS,
+  Windows.
+
 ## Release v0.7.0-linux.7 (2026-12-24)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

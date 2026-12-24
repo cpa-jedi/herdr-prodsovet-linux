@@ -27,7 +27,7 @@ You need macOS, Windows or Linux, Herdr (opened at least once), Git, `python3` a
 
 ```text
 Install the Herdr layout PA-Advanced from https://github.com/cpa-jedi/herdr-prodsovet-linux
-at tag v0.7.0-linux.7. Clone that tag, read ACCESS.md and tell me what the mods run and read.
+at tag v0.7.0-linux.8. Clone that tag, read ACCESS.md and tell me what the mods run and read.
 Run `python3 install.py` on macOS and Linux or `py install.py` on Windows (a dry run,
 it writes nothing) and show me the plan. After I agree, run it again with --apply, without
 --with-limits. If a name or a key is already taken, stop and ask me. Then run
@@ -47,7 +47,7 @@ macOS:
 ```sh
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.7
+git checkout v0.7.0-linux.8
 python3 install.py           # the plan; writes nothing
 python3 install.py --apply
 herdr-app do layout.switch --name PA-Advanced
@@ -59,7 +59,7 @@ Windows 10/11 x64, in PowerShell, with [Python 3](https://www.python.org/downloa
 winget install BurntSushi.ripgrep.MSVC   # if rg is missing; then restart Herdr
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.7
+git checkout v0.7.0-linux.8
 py install.py --apply
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -74,7 +74,7 @@ need the same programs from their own packages):
 sudo apt install git ripgrep
 git clone https://github.com/cpa-jedi/herdr-prodsovet-linux
 cd herdr-prodsovet-linux
-git checkout v0.7.0-linux.7                  # the release tag
+git checkout v0.7.0-linux.8                  # the release tag
 python3 install.py --apply
 herdr-app do layout.switch --name PA-Advanced
 ```
@@ -265,7 +265,14 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 
 ## Themes
 
-`install.py` installs all 38 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
+`install.py` installs 12 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
+`PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`; dark `Catppuccin Mocha`, `Tokyo Night`,
+`Gruvbox Material Dark`, `Nord`; light `Catppuccin Latte`, `Rose Pine Dawn`, `GitHub Light`, `Everforest Light`.
+
+The other 26 themes are in `extras/themes/`. You can copy any of them into Herdr's `themes` folder, but with too
+many themes there the Settings window may show an `interrupted` error.
+
+All 38 themes of the repository and their licenses:
 
 - **PA layouts:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
 - **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (light), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (dark)
@@ -288,12 +295,12 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 
 ## Update and remove
 
-Update, from the clone (`py` instead of `python3` on Windows). `v0.7.0-linux.7` is an example,
+Update, from the clone (`py` instead of `python3` on Windows). `v0.7.0-linux.8` is an example,
 use the tag of the release you want:
 
 ```sh
 git fetch --tags
-git checkout v0.7.0-linux.7
+git checkout v0.7.0-linux.8
 python3 install.py --update          # the plan
 python3 install.py --update --apply
 ```

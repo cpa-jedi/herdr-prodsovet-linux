@@ -25,27 +25,32 @@ No Rust runtime, gpui-kit runtime, terminal engine or fonts are redistributed.
 mods/my-files/{file,folder,chevron-down,chevron-right}.svg:
 Lucide/Feather icons distributed with Herdr. See licenses/Lucide.txt.
 
-themes/Catppuccin-{Latte,Frappe,Macchiato,Mocha}.json:
+themes/Catppuccin-{Latte,Mocha}.json,
+extras/themes/Catppuccin-{Frappe,Macchiato}.json:
 Color palettes derived from Catppuccin (https://github.com/catppuccin/palette,
 https://github.com/catppuccin/ghostty), MIT License, Copyright (c) 2021 Catppuccin.
 See licenses/Catppuccin-MIT.txt.
 
-themes/Tokyo-Night{,-Storm,-Moon,-Day}.json:
+themes/Tokyo-Night.json,
+extras/themes/Tokyo-Night-{Storm,Moon,Day}.json:
 Color palettes derived from tokyonight.nvim (https://github.com/folke/tokyonight.nvim),
 Apache License 2.0, Copyright Folke Lemaitre and tokyonight.nvim contributors.
 See licenses/TokyoNight-Apache-2.0.txt.
 
-themes/Everforest-{Dark,Light}.json:
+themes/Everforest-Light.json,
+extras/themes/Everforest-Dark.json:
 Color palettes derived from Everforest (https://github.com/sainnhe/everforest),
 MIT License, Copyright (c) 2019 sainnhe.
 See licenses/Everforest-MIT.txt.
 
-themes/Rose-Pine-{Moon,Dawn}.json:
+themes/Rose-Pine-Dawn.json,
+extras/themes/Rose-Pine-Moon.json:
 Color palettes derived from Rosé Pine (https://github.com/rose-pine/palette,
 https://github.com/rose-pine/ghostty), MIT License, Copyright (c) mvllow.
 See licenses/RosePine-MIT.txt.
 
-themes/Gruvbox-Material-{Dark,Light}.json:
+themes/Gruvbox-Material-Dark.json,
+extras/themes/Gruvbox-Material-Light.json:
 Color palettes derived from Gruvbox Material (https://github.com/sainnhe/gruvbox-material),
 MIT License, Copyright (c) 2020 sainnhe.
 See licenses/GruvboxMaterial-MIT.txt.
@@ -56,61 +61,62 @@ https://github.com/nordtheme/visual-studio-code),
 MIT License, Copyright (c) 2016-present Sven Greb.
 See licenses/Nord-MIT.txt.
 
-themes/Dracula.json:
+extras/themes/Dracula.json:
 Color palette derived from Dracula Theme (https://github.com/dracula/dracula-theme,
 https://github.com/dracula/alacritty),
 MIT License, Copyright (c) 2023 Dracula Theme.
 See licenses/Dracula-MIT.txt.
 
-themes/Kanagawa-{Wave,Lotus}.json:
+extras/themes/Kanagawa-{Wave,Lotus}.json:
 Color palettes derived from kanagawa.nvim (https://github.com/rebelot/kanagawa.nvim),
 MIT License, Copyright (c) 2021 Tommaso Laurenzi.
 See licenses/Kanagawa-MIT.txt.
 
-themes/One-{Dark,Light}.json:
+extras/themes/One-{Dark,Light}.json:
 Color palettes derived from Atom One Dark/Light syntax
 (https://github.com/atom/one-dark-syntax, https://github.com/atom/one-light-syntax),
 MIT License, Copyright (c) 2016 GitHub Inc.
 See licenses/AtomOne-MIT.txt.
 
-themes/Solarized-{Dark,Light}.json:
+extras/themes/Solarized-{Dark,Light}.json:
 Color palettes derived from Solarized (https://github.com/altercation/solarized),
 MIT License, Copyright (c) 2011 Ethan Schoonover.
 See licenses/Solarized-MIT.txt.
 
-themes/Ayu-{Mirage,Light}.json:
+extras/themes/Ayu-{Mirage,Light}.json:
 Color palettes derived from Ayu (https://github.com/ayu-theme/vscode-ayu),
 MIT License, Copyright (c) 2016 Ike Kurghinyan.
 See licenses/Ayu-MIT.txt.
 
-themes/{Night,Light}-Owl.json:
+extras/themes/{Night,Light}-Owl.json:
 Color palettes derived from Night Owl (https://github.com/sdras/night-owl-vscode-theme),
 MIT License, Copyright (c) 2018 Sarah Drasner.
 See licenses/NightOwl-MIT.txt.
 
-themes/{Nightfox,Dayfox}.json:
+extras/themes/{Nightfox,Dayfox}.json:
 Color palettes derived from nightfox.nvim (https://github.com/EdenEast/nightfox.nvim),
 MIT License, Copyright (c) 2021 James Simpson.
 See licenses/Nightfox-MIT.txt.
 
-themes/GitHub-{Dark-Dimmed,Light}.json:
+themes/GitHub-Light.json,
+extras/themes/GitHub-Dark-Dimmed.json:
 Color palettes derived from GitHub VS Code Theme
 (https://github.com/primer/github-vscode-theme, MIT License, Copyright (c) 2020 Primer,
 see licenses/GitHubVSCodeTheme-MIT.txt) and Primer Primitives v7.10.0
 (https://github.com/primer/primitives, MIT License, Copyright (c) 2018 GitHub Inc.,
 see licenses/PrimerPrimitives-MIT.txt).
 
-themes/Flexoki-{Dark,Light}.json:
+extras/themes/Flexoki-{Dark,Light}.json:
 Color palettes derived from Flexoki (https://github.com/kepano/flexoki),
 MIT License, Copyright (c) 2023 Steph Ango.
 See licenses/Flexoki-MIT.txt.
 
-themes/Alabaster.json:
+extras/themes/Alabaster.json:
 Color palette derived from Alabaster (https://github.com/tonsky/vscode-theme-alabaster),
 MIT License, Copyright (c) 2017 Nikita Prokopov.
 See licenses/Alabaster-MIT.txt.
 
-themes/PaperColor-Light.json:
+extras/themes/PaperColor-Light.json:
 Color palette derived from PaperColor Theme (https://github.com/NLKNguyen/papercolor-theme),
 MIT License, Copyright (c) 2015-2020 Nikyle Nguyen.
 See licenses/PaperColor-MIT.txt.

@@ -22,6 +22,8 @@ for mod in ('file-tab', 'find', 'prodsovet', 'session_fork'):
 helpers = [read(ROOT / 'mods' / name / 'appearance.js') for name in manifest['mods']]
 assert len(set(helpers)) == 1, 'Appearance helper copies drifted'
 subprocess.run([sys.executable, '-B', str(ROOT / 'sync_appearance.py'), '--check'], check=True)
+# Herdr stops a render() after 50 ms; more theme tiles than this and Settings shows "interrupted".
+assert len(list((ROOT / 'themes').glob('*.json'))) <= 12, 'More than 12 themes in themes/: put extra ones in extras/themes/'
 for path in ROOT.rglob('*'):
     if not path.is_file() or '.git' in path.parts or '__pycache__' in path.parts:
         continue

@@ -6,6 +6,14 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+## 0.7.0-linux.8 (2026-12-24)
+
+### Highlights
+
+- Fixed the `This view could not be re-rendered` error in Settings, which appeared with 0.7.0-linux.7 because of the number of themes: Herdr interrupts drawing a view after 50 ms.
+- The package now installs 12 themes. The other 26 stay in the repository, in `extras/themes`; copying many of them into Herdr's `themes` folder can bring the error back.
+- The update removes those 26. If one of them is selected in PA-Advanced or PA-Light, that layout switches to its own theme of the same lightness (`PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night` or `PA-Light-Day`). Your other themes and settings are not changed.
+
 ## 0.7.0-linux.7 (2026-12-24)
 
 ### Highlights
