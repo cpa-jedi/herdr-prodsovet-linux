@@ -6,6 +6,8 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- All 38 themes are installed again; `extras/themes` is gone. With this many themes the Settings window of Herdr 0.1.21 may show an `interrupted` error; opening it again helps (see README).
+
 ## 0.7.0-linux.8 (2026-12-24)
 
 ### Highlights

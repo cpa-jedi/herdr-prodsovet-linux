@@ -154,7 +154,7 @@ function loadJsonThemes(dir, sourceLabel) {
   return out;
 }
 
-const repoThemes = ['themes', 'extras/themes'].flatMap(dir => loadJsonThemes(path.join(root, dir), 'repo'));
+const repoThemes = loadJsonThemes(path.join(root, 'themes'), 'repo');
 const EXPECTED_REPO_THEMES = [
   ['repo:PA-Advanced-Day', true],
   ['repo:PA-Advanced-Night', false],
