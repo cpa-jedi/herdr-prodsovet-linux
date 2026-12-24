@@ -6,6 +6,17 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+## 0.7.0-linux.7 (2026-12-24)
+
+### Highlights
+
+- The fonts you choose in Settings > Look now work in PA-Advanced and PA-Light: the terminal font, its size and the interface font. Pick a monospaced font for the terminal.
+- 20 new color themes (10 dark, 10 light), 38 in total. Your selected theme does not change.
+- PA-Advanced now uses Geist as the default interface font. To get Avenir Next back on macOS, put `{"PA-Advanced": {"fonts": {"ui": "Avenir Next"}}}` into `appearance.local.json` and run `python3 ~/.config/herdr-app/sync_appearance.py`.
+
+- The terminal font must be monospaced: a proportional font breaks the alignment of the terminal grid.
+- The update replaces the layout files. A layout that differs from the installed one, for example because Herdr saved panel sizes in it, is kept beside the new one as `….json.before-update`.
+
 - Fonts chosen in Settings > Look now work in PA-Advanced and PA-Light: terminal font, size and interface font. The file editor uses the chosen terminal font too. Without a choice the terminal stays JetBrains Mono 14. A font set in `appearance.local.json` still wins.
 - PA-Advanced's default interface font is now Geist instead of Avenir Next. On macOS this changes the look; set `fonts.ui` to `Avenir Next` in `appearance.local.json` to keep it.
 - Added 20 color themes (10 dark: `Nord`, `Dracula`, `Kanagawa-Wave`, `One-Dark`, `Solarized-Dark`, `Ayu-Mirage`, `Night-Owl`, `Nightfox`, `GitHub-Dark-Dimmed`, `Flexoki-Dark`; 10 light: `Kanagawa-Lotus`, `One-Light`, `Solarized-Light`, `Ayu-Light`, `Light-Owl`, `Dayfox`, `GitHub-Light`, `Flexoki-Light`, `Alabaster`, `PaperColor-Light`), bringing the package total to 38 themes. Added corresponding upstream MIT license files in `licenses/` and attribution in `NOTICE`, updated `manifest.json`, `README.md`, `README.ru.md`, `tests/test_theme_matrix.mjs`, and `tests/test_install.py`. All 38 repo themes pass WCAG >= 4.5:1 contrast checks.
