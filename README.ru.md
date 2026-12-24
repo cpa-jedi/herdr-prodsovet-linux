@@ -185,7 +185,14 @@ python3 install.py --uninstall --apply
 
 ## Темы
 
-`install.py` устанавливает в папку `themes/` Herdr 38 тем (доступны в **Settings → Look**, выбранная вами тема не меняется):
+`install.py` устанавливает в папку `themes/` Herdr 12 тем (доступны в **Settings → Look**, выбранная вами тема не меняется):
+`PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`; тёмные `Catppuccin Mocha`, `Tokyo Night`,
+`Gruvbox Material Dark`, `Nord`; светлые `Catppuccin Latte`, `Rose Pine Dawn`, `GitHub Light`, `Everforest Light`.
+
+Остальные 26 тем лежат в `extras/themes/`. Любую можно скопировать в папку `themes` Herdr, но если тем там
+много, окно Settings может показать ошибку `interrupted`.
+
+Все 38 тем репозитория и их лицензии:
 
 - **Темы оформлений PA:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
 - **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (светлая), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (тёмные)
