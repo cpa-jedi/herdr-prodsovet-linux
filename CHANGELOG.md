@@ -6,6 +6,9 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+- Fonts chosen in Settings > Look now work in PA-Advanced and PA-Light: terminal font, size and interface font. The file editor uses the chosen terminal font too. Without a choice the terminal stays JetBrains Mono 14. A font set in `appearance.local.json` still wins.
+- PA-Advanced's default interface font is now Geist instead of Avenir Next. On macOS this changes the look; set `fonts.ui` to `Avenir Next` in `appearance.local.json` to keep it.
+
 ## 0.7.0-linux.6 (2026-12-23)
 
 ### Highlights

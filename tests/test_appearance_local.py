@@ -75,6 +75,44 @@ class AppearanceLocal(unittest.TestCase):
         self.assertEqual(status_body((self.home / 'mods/find/appearance.js').read_text(), 'PA-Advanced'), 13)
         self.assertEqual(status_block(self.layout())['size'], {'px': 26})
 
+    def fonts(self, name):
+        layout = json.loads((self.home / f'layouts/{name}.json').read_text())
+        return {k: layout[k] for k in ('font', 'font_size', 'ui_font') if k in layout}
+
+    def editor(self):
+        helper = (self.home / 'mods/file-tab/appearance.js').read_text()
+        return re.findall(r'"editor": (null|"[^"]*")', helper)
+
+    def test_the_package_look_leaves_fonts_to_settings(self):
+        installer.install(self.home, apply=True)
+        for name in ('PA-Light', 'PA-Advanced'):
+            self.assertEqual(self.fonts(name), {})
+        self.assertEqual(self.editor(), ['null', 'null'])
+
+    def test_a_font_set_in_the_local_file_wins_even_when_it_is_the_default(self):
+        fonts = {'terminal': 'JetBrains Mono', 'terminalSize': 20, 'editor': 'JetBrains Mono'}
+        (self.home / 'appearance.local.json').write_text(json.dumps({'PA-Advanced': {'fonts': fonts}}))
+        installer.install(self.home, apply=True)
+        self.assertEqual(self.fonts('PA-Advanced'), {'font': 'JetBrains Mono', 'font_size': 20})
+        self.assertEqual(self.editor(), ['null', '"JetBrains Mono"'])
+        self.assertEqual(sync.apply(self.home, self.home / 'appearance_profiles.json'), [])
+
+    def test_an_installed_bound_layout_is_released_and_keeps_its_theme(self):
+        installer.install(self.home, apply=True)
+        # What an earlier release installed: fonts in the layout, recorded as the package's own.
+        path = self.home / 'layouts/PA-Advanced.json'
+        bound = dict(self.layout(), font='JetBrains Mono', font_size=14, ui_font='Avenir Next')
+        path.write_text(json.dumps(bound))
+        receipt_path = self.home / installer.RECEIPT
+        receipt = json.loads(receipt_path.read_text())
+        receipt['files']['layouts/PA-Advanced.json'] = installer.digest(path.read_bytes())
+        receipt_path.write_text(json.dumps(receipt))
+        path.write_text(json.dumps(dict(bound, theme='graphite')))
+        installer.update(self.home, apply=True)
+        sync.apply(self.home, self.home / 'appearance_profiles.json')
+        self.assertEqual(self.fonts('PA-Advanced'), {})
+        self.assertEqual(self.layout()['theme'], 'graphite')
+
     def test_layouts_keep_the_package_digest(self):
         installer.install(self.home, apply=True)
         receipt = json.loads((self.home / installer.RECEIPT).read_text())

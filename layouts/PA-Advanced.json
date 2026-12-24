@@ -243,8 +243,5 @@
     16
   ],
   "toast": "prodsovet",
-  "preview": "layouts/pa-advanced.png",
-  "ui_font": "Avenir Next",
-  "font": "JetBrains Mono",
-  "font_size": 14
+  "preview": "layouts/pa-advanced.png"
 }

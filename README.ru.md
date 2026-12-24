@@ -74,8 +74,8 @@ herdr-app do layout.switch --name PA-Advanced
   запускаются, для них есть «Показать в Проводнике»;
 - `--with-limits` включает лимиты Codex и Antigravity: лимиты Claude на Windows не
   переносились, подробнее в [ACCESS.md](ACCESS.md);
-- в PA-Advanced маковские шрифты Avenir Next и Bodoni 72 заменяются системными;
-  PA-Light выглядит так же, как на Mac (его шрифты встроены в Herdr).
+- в PA-Advanced маковский шрифт Bodoni 72 заменяется системным; PA-Light
+  выглядит так же, как на Mac (его шрифты встроены в Herdr).
 
 ### Linux
 

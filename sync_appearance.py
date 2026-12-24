@@ -18,6 +18,9 @@ import re
 
 ROOT = Path(__file__).resolve().parent
 MODS = ('prodsovet', 'my-files', 'file-tab', 'find', 'session_fork')
+# Herdr's own fonts. A font named in a layout overrides the person's Settings, so
+# a profile value equal to these is left out unless appearance.local.json sets it.
+HERDR_FONTS = {'ui': 'Geist', 'terminal': 'JetBrains Mono', 'terminalSize': 14, 'editor': 'JetBrains Mono'}
 # Optional per-profile drawing style. A profile without `style` draws exactly as
 # the classic ProdAdvice code did; these constants are that classic look, not
 # values borrowed from another profile.
@@ -244,6 +247,11 @@ def plan(home, config_path=None):
             raise ValueError(f'{LOCAL}: unknown profile {name}')
         config['profiles'][name] = overlay(config['profiles'][name], part, name)
     profiles = validate(config)
+    own = {name: {k for k, v in p['fonts'].items() if v != HERDR_FONTS.get(k) or k in overlays.get(name, {}).get('fonts', {})}
+           for name, p in profiles.items()}
+    for name, p in profiles.items():
+        if 'editor' not in own[name]:
+            p['fonts']['editor'] = None  # the Files editor then follows Settings
     result = {}
     helper = generated(profiles)
     for mod in MODS:
@@ -265,8 +273,11 @@ def plan(home, config_path=None):
         else:
             layout = copy.deepcopy(base)
             theme = default_theme
-        layout.update(ui_font=p['fonts']['ui'], font=p['fonts']['terminal'], font_size=p['fonts']['terminalSize'],
-                      theme=theme, preview=p['preview'])
+        layout.update(theme=theme, preview=p['preview'])
+        for field, key in (('ui_font', 'ui'), ('font', 'terminal'), ('font_size', 'terminalSize')):
+            layout.pop(field, None)
+            if key in own[name]:
+                layout[field] = p['fonts'][key]
         if blocks.get(name):
             found = set()
             resize(layout, blocks[name], found)
