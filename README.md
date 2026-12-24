@@ -265,7 +265,7 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 
 ## Themes
 
-`install.py` installs all 18 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
+`install.py` installs all 38 themes into Herdr's `themes/` directory (selectable in **Settings → Look** without overwriting your current theme choice):
 
 - **PA layouts:** `PA-Advanced-Night`, `PA-Advanced-Day`, `PA-Light-Night`, `PA-Light-Day`
 - **Catppuccin** (MIT, `licenses/Catppuccin-MIT.txt`): `Catppuccin Latte` (light), `Catppuccin Frappe`, `Catppuccin Macchiato`, `Catppuccin Mocha` (dark)
@@ -273,6 +273,18 @@ panels, rounded panes, Files and Changes at the right. New things come to PA-Adv
 - **Everforest** (MIT, `licenses/Everforest-MIT.txt`): `Everforest Dark` (medium), `Everforest Light` (medium)
 - **Rosé Pine** (MIT, `licenses/RosePine-MIT.txt`): `Rose Pine Moon` (dark), `Rose Pine Dawn` (light)
 - **Gruvbox Material** (MIT, `licenses/GruvboxMaterial-MIT.txt`): `Gruvbox Material Dark` (medium), `Gruvbox Material Light` (medium)
+- **Nord** (MIT, `licenses/Nord-MIT.txt`): `Nord` (dark)
+- **Dracula** (MIT, `licenses/Dracula-MIT.txt`): `Dracula` (dark)
+- **Kanagawa** (MIT, `licenses/Kanagawa-MIT.txt`): `Kanagawa Wave` (dark), `Kanagawa Lotus` (light)
+- **Atom One** (MIT, `licenses/AtomOne-MIT.txt`): `One Dark` (dark), `One Light` (light)
+- **Solarized** (MIT, `licenses/Solarized-MIT.txt`): `Solarized Dark` (dark), `Solarized Light` (light)
+- **Ayu** (MIT, `licenses/Ayu-MIT.txt`): `Ayu Mirage` (dark), `Ayu Light` (light)
+- **Night Owl** (MIT, `licenses/NightOwl-MIT.txt`): `Night Owl` (dark), `Light Owl` (light)
+- **Nightfox** (MIT, `licenses/Nightfox-MIT.txt`): `Nightfox` (dark), `Dayfox` (light)
+- **GitHub** (MIT, `licenses/GitHubVSCodeTheme-MIT.txt`, `licenses/PrimerPrimitives-MIT.txt`): `GitHub Dark Dimmed` (dark), `GitHub Light` (light)
+- **Flexoki** (MIT, `licenses/Flexoki-MIT.txt`): `Flexoki Dark` (dark), `Flexoki Light` (light)
+- **Alabaster** (MIT, `licenses/Alabaster-MIT.txt`): `Alabaster` (light)
+- **PaperColor** (MIT, `licenses/PaperColor-MIT.txt`): `PaperColor Light` (light)
 
 ## Update and remove
 

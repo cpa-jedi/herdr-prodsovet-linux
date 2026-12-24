@@ -67,6 +67,10 @@ class InstallTests(unittest.TestCase):
             'Everforest-Dark', 'Everforest-Light',
             'Rose-Pine-Moon', 'Rose-Pine-Dawn',
             'Gruvbox-Material-Dark', 'Gruvbox-Material-Light',
+            'Nord', 'Dracula', 'Kanagawa-Wave', 'One-Dark', 'Solarized-Dark',
+            'Ayu-Mirage', 'Night-Owl', 'Nightfox', 'GitHub-Dark-Dimmed', 'Flexoki-Dark',
+            'Kanagawa-Lotus', 'One-Light', 'Solarized-Light', 'Ayu-Light', 'Light-Owl',
+            'Dayfox', 'GitHub-Light', 'Flexoki-Light', 'Alabaster', 'PaperColor-Light',
         ):
             self.assertTrue((self.home / f'themes/{theme_name}.json').is_file())
         self.assertIn('layout:PA-Advanced', json.loads((self.home / 'keys.json').read_text()))
