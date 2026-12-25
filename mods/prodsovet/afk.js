@@ -44,6 +44,13 @@ async function save(key, change) {
 const active = until => typeof until === "number" && until > Date.now();
 const clock = ms => [new Date(ms).getHours(), new Date(ms).getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
 const recordOf = root => Object.entries(shared(KEY) ?? {}).find(([, r]) => samePath(r?.root, root)) ?? [];
+function sendError(r) {
+  let msg = (r?.stderr?.trim() || r?.stdout?.trim() || "").split("\n")[0];
+  for (const s of [r?.stderr, r?.stdout])
+    try { const m = JSON.parse(s)?.error?.message; if (typeof m === "string" && m.trim()) { msg = m.trim(); break; } } catch {}
+  return L(`The open AFK session did not accept the task: ${msg || "unknown error"}. Reply to it or close the AFK tab.`,
+    `Открытая AFK-сессия не приняла задачу: ${msg || "неизвестная ошибка"}. Ответьте ей или закройте вкладку AFK.`);
+}
 const findAfkSession = space => (space ? terminals() : [])
   .filter(t => t?.state === "live" && typeof t.address === "string" && t.address && !t.address.includes("/")
     && !t.parent && t.labels?.["herdr.space"] === space
@@ -103,7 +110,7 @@ export class AfkMenu extends View {
       await this.write(r => ({ ...r, until }));
       try {
         const r = await hc(["send", session.address, text]);
-        if (r?.code !== 0) throw new Error(r?.stderr?.trim() || r?.stdout?.trim() || L("Could not send to the AFK session.", "Не удалось отправить задачу в AFK-сессию."));
+        if (r?.code !== 0) throw new Error(sendError(r));
       } catch (e) {
         await this.write(() => prev);
         throw e;
