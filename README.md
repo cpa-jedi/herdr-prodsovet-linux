@@ -253,7 +253,7 @@ The coffee cup button on a project's row in PROJECTS (projects on this computer)
 2, 5, 10 or any number of hours from 1 to 24 and press Start. A new Claude Code lead opens in that
 project (in your tab's folder, if that tab is in a subfolder of it), takes the `-[ ]` tasks from «Новые» of its backlog list, never waits for you, merges and
 installs finished work into the local main branch and ends with a summary; the row shows until
-when, and Turn off ends it early. Separately, a 30, 60 or 90 minute button lets agents push, with
+when, and Turn off ends it early. Pressing Start again continues the open AFK session of that project tab; close the AFK tab to start fresh. Separately, a 30, 60 or 90 minute button lets agents push, with
 or without the mode: `team/afk.py push` sends the main copy's branch only to its Git upstream,
 shown on the panel before you confirm, without force or tags (no upstream, no button). Installing
 outside the project may still be stopped by a personal prohibition in your Claude settings.

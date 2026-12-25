@@ -3,7 +3,7 @@
 // buttons turn the mode and the push window on; team/afk.py reads and checks.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, readTextFile, writeTextFile, shared, setShared, props, spaces, theme, run, openOverlay, closeOverlay, knownAgents } from "herdr";
+import { appHome, readTextFile, writeTextFile, shared, setShared, props, spaces, terminals, hc, theme, run, openOverlay, closeOverlay, knownAgents } from "herdr";
 import { L, radius, fontSize } from "./appearance.js";
 import { safeTheme, samePath, python } from "./filesystem.js";
 import { roles } from "./roles.js";
@@ -15,6 +15,7 @@ import { tabFolder } from "./project-model.js";
 const KEY = "afk.projects.v1";
 const FILE = () => `${appHome()}/data/prodsovet/afk.json`;
 const TEAM = () => `${appHome()}/mods/prodsovet/team`;
+const AFK_SETTINGS = JSON.stringify({ permissions: { denyInsteadOfPrompting: true } });
 
 function parse(text) {
   try { const { projects } = JSON.parse(text); return isRecord(projects) ? projects : {}; } catch { return {}; }
@@ -43,6 +44,19 @@ async function save(key, change) {
 const active = until => typeof until === "number" && until > Date.now();
 const clock = ms => [new Date(ms).getHours(), new Date(ms).getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
 const recordOf = root => Object.entries(shared(KEY) ?? {}).find(([, r]) => samePath(r?.root, root)) ?? [];
+function sendError(r) {
+  let msg = (r?.stderr?.trim() || r?.stdout?.trim() || "").split("\n")[0];
+  for (const s of [r?.stderr, r?.stdout])
+    try { const m = JSON.parse(s)?.error?.message; if (typeof m === "string" && m.trim()) { msg = m.trim(); break; } } catch {}
+  return L(`The open AFK session did not accept the task: ${msg || "unknown error"}. Reply to it or close the AFK tab.`,
+    `Открытая AFK-сессия не приняла задачу: ${msg || "неизвестная ошибка"}. Ответьте ей или закройте вкладку AFK.`);
+}
+const findAfkSession = space => (space ? terminals() : [])
+  .filter(t => t?.state === "live" && typeof t.address === "string" && t.address && !t.address.includes("/")
+    && !t.parent && t.labels?.["herdr.space"] === space
+    && Array.isArray(t.argv) && t.argv.includes(AFK_SETTINGS)
+    && typeof t.status === "string" && t.status.trim().length > 0)
+  .sort((a, b) => (b.created_ms ?? 0) - (a.created_ms ?? 0))[0] ?? null;
 
 // The project row's label: the mode's end, or the push window's when only that is open.
 export function afkLabel(root) {
@@ -90,10 +104,26 @@ export class AfkMenu extends View {
 
   async start() {
     const { space } = props(), until = Date.now() + this.hours * 3600000;
+    const text = firstTask(until), session = findAfkSession(space);
+    if (session) {
+      const prev = recordOf(props().root)[1] ?? null;
+      await this.write(r => ({ ...r, until }));
+      try {
+        const r = await hc(["send", session.address, text]);
+        if (r?.code !== 0) throw new Error(sendError(r));
+      } catch (e) {
+        await this.write(() => prev);
+        throw e;
+      }
+      run("space.select", { id: space });
+      run("pane.focus", { terminal: session.address });
+      closeOverlay(props().overlay);
+      return;
+    }
     const claude = (await knownAgents({ on: null })).find(a => normalizeAgentType(a) === "claude" && a.installed);
     if (!claude) throw new Error(L("Claude Code is not installed.", "Claude Code не установлен."));
     const argv = [...launchSpec(roles.data, "claude", this.target.project, claude.run),
-      "--permission-mode", "auto", "--settings", JSON.stringify({ permissions: { denyInsteadOfPrompting: true } }), firstTask(until)];
+      "--permission-mode", "auto", "--settings", AFK_SETTINGS, text];
     await this.write(r => ({ ...r, until }));
     run("space.select", { id: space });
     run("tab.new", { space, folder: tabFolder(spaces().find(s => s.id === space)?.folder, this.target.root ?? props().root), name: "AFK", argv });
