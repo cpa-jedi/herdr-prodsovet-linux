@@ -1,5 +1,22 @@
 # Validation record
 
+## Unreleased: Project roles menu and dialog live check (2026-12-25)
+
+Linux, Herdr App 0.1.21 in an isolated Xephyr window (`PA-Advanced`, separate
+`HOME`/`HERDR_APP_HOME`, plain shell terminals, two Git repos with one linked
+worktree, one plain folder, and a `roles.json` entry with an uninstalled agent).
+
+- Live checks `a–f` passed via `xdotool` and inspected screenshots with zero
+  errors in `herdr-app status`: right-click menu items (including
+  `Remove worktree` only on the linked checkout and no worktree items on the
+  plain folder), arrows/Enter/Esc, `Rename`, `New worktree`, and `Open worktree`
+  dialogs, `ROLES` dialog scrolling and dim-to-solid `Save`, home-folder EN/RU
+  text fix, saving edits without adding spaces/tabs, 3 s external `roles.json`
+  refresh preserving unsaved edits and merging both on `Save`, slow typing and
+  cursor stability plus full model deletion across 2 s refreshes, and
+  `OPEN PROJECT` blocks. Not checked live: remote space menu, clicking `Close`
+  or `Remove worktree`, dark theme, running agents, Wayland, macOS, Windows.
+
 ## Release v0.7.0-linux.9 (2026-12-25)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).

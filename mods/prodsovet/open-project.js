@@ -1097,7 +1097,7 @@ export default class OpenProject extends View {
         .child(div().id("project-esc").cursor_pointer().on_click(() => { if (idle) closeOverlay(p.overlay); }).child(kbd(t, "Esc"))))
       .child(v_flex().id("project-roles-body").flex_1().min_h(0).px(20).pt(16).pb(16).gap(10).overflow_y_scrollbar()
         .when(this.rolesHome, el => el.child(div().id("project-roles-home").px(4).text_size(11).text_color(t.dim)
-          .child(L("Home folder cannot have project-specific roles; check 'Default' instead.", "Для домашней папки нельзя задать роль только для проекта — отметь «По умолчанию»."))))
+          .child(L("The home folder has no project roles. Set default roles in OPEN PROJECT.", "У домашней папки нет ролей проекта. Роли по умолчанию задаются в окне «Открыть проект»."))))
         .when(!this.rolesHome, el => el.child(this.rolesSection(t, this.roleEntries(), canEdit)))
         .child(div().id("project-roles-hint").text_size(11).text_color(t.dim)
           .child(L("Already running agents take the new role at their next task; a model applies at the next start.", "Уже запущенные агенты возьмут новую роль со следующей задачи, модель — при следующем запуске.")))
