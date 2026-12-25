@@ -6,6 +6,10 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+### Fixed
+
+- Pressing Start in AFK Mode again continues the open AFK session in that project tab instead of opening a second tab.
+
 ## 0.7.0-linux.9 (2026-12-25)
 
 ### Highlights

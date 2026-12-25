@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 // afk.js alone, on a mock host: what the popup's buttons store and launch.
-const state = new Map(), disk = new Map(), runs = [], nodes = new Map();
+const state = new Map(), disk = new Map(), runs = [], nodes = new Map(), sends = [];
 const FILE = '/app/data/prodsovet/afk.json';
-let folder = '/repo/sub';
+let folder = '/repo/sub', termList = [], hcReply = async () => ({ code: 0, stdout: '', stderr: '' }), closed = 0, agentCalls = 0;
 const element = () => {
   const el = new Proxy({ events: {} }, { get: (o, k) => k === 'events' ? o.events : k === 'then' ? undefined : (...a) => {
     if (k === 'id') nodes.set(a[0], el);
@@ -23,9 +23,10 @@ const mocks = {
     writeTextFile: async (f, text, was) => { assert.equal(disk.get(f) ?? null, was); disk.set(f, text); },
     shared: k => state.get(k), setShared: (k, v) => state.set(k, v), theme: () => ({}),
     props: () => ({ root: '/repo', name: 'repo', space: 's1', overlay: 'o' }),
-    spaces: () => [{ id: 's1', folder }],
-    run: (name, args) => runs.push({ name, args }), openOverlay() {}, closeOverlay() {},
-    knownAgents: async () => [{ key: 'claude', installed: true, run: ['claude'] }],
+    spaces: () => [{ id: 's1', folder }], terminals: () => termList,
+    hc: async args => { sends.push(args); return hcReply(args); },
+    run: (name, args) => runs.push({ name, args }), openOverlay() {}, closeOverlay() { closed++; },
+    knownAgents: async () => { agentCalls++; return [{ key: 'claude', installed: true, run: ['claude'] }]; },
   },
   './appearance.js': { L: en => en, radius: n => n, fontSize: () => 12 },
   './filesystem.js': {
@@ -88,3 +89,35 @@ await press('afk-off');
 assert.deepEqual(JSON.parse(disk.get(FILE)).projects, {});
 assert.equal(afkLabel('/repo'), null);
 console.log('ok 3 - turn off closes the mode and the push window');
+
+const afkArg = '{"permissions":{"denyInsteadOfPrompting":true}}';
+const baseTerm = { state: 'live', parent: null, labels: { 'herdr.space': 's1' }, argv: ['claude', '--settings', afkArg], status: 'done', created_ms: 10 };
+runs.length = 0; sends.length = 0; closed = 0; agentCalls = 0;
+termList = [
+  { ...baseTerm, address: 't-old', created_ms: 10 }, { ...baseTerm, address: 't-new', status: 'idle', created_ms: 20 },
+  { ...baseTerm, address: 'm/t1', created_ms: 30 }, { ...baseTerm, address: 't-kid', parent: 't-old', created_ms: 40 },
+];
+await press('afk-5'); await press('afk-start');
+assert.equal(runs.some(r => r.name === 'tab.new'), false); assert.equal(agentCalls, 0); assert.equal(closed, 1);
+assert.equal(sends.length, 1); assert.deepEqual([...sends[0].slice(0, 2)], ['send', 't-new']);
+assert.match(sends[0][2], /AFK Mode is on[\s\S]*afk\.py status/); assert.equal(hours(record().until), 5);
+assert.deepEqual(runs.map(r => [r.name, { ...r.args }]), [['space.select', { id: 's1' }], ['pane.focus', { terminal: 't-new' }]]);
+console.log('ok 4 - start resumes newest live AFK session in this space');
+
+runs.length = 0; sends.length = 0; agentCalls = 0;
+termList = [
+  { ...baseTerm, address: 't-s2', labels: { 'herdr.space': 's2' } }, { ...baseTerm, address: 't-shell', status: '' },
+  { ...baseTerm, address: 't-plain', argv: ['claude'] }, { ...baseTerm, address: 't-dead', state: 'finished' },
+];
+await press('afk-off'); await press('afk-start');
+assert.equal(sends.length, 0); assert.equal(agentCalls, 1); assert.equal(runs.filter(r => r.name === 'tab.new').length, 1);
+console.log('ok 5 - non-matching sessions open a new tab');
+
+await press('afk-off'); await press('afk-push-90');
+const before = record(); runs.length = 0; sends.length = 0; closed = 0;
+termList = [{ ...baseTerm, address: 't-err' }];
+hcReply = async () => ({ code: 1, stdout: '', stderr: 'terminal is blocked' });
+nodes.clear(); view.render(cx); pending = null; nodes.get('afk-start').events.on_click({}, cx); await pending;
+assert.deepEqual(record(), before); assert.match(view.error, /terminal is blocked/);
+assert.equal(runs.some(r => r.name === 'tab.new'), false); assert.equal(closed, 0);
+console.log('ok 6 - failed hc send restores record and shows error');
