@@ -1,5 +1,25 @@
 # Validation record
 
+## Release v0.7.0-linux.9 (2026-12-25)
+
+On Linux (Python 3.12.3, Node.js v26.8.1).
+
+- `python3 -I -B verify.py`: PASS, 163 Python tests (`OK (skipped=6)`), all Node
+  suites passed.
+- Temporary homes with stub built-in mods: a clean `--apply` installed 208 files
+  and 38 themes.
+- Update from tag v0.7.0-linux.8: 38 themes, 0 files removed, the chosen themes
+  kept; hand-made copies of the 26 `extras/themes` files, identical to the
+  package's, caused no `Name collision`. A second update wrote nothing.
+- Update from tag v0.7.0-linux.7 with `Solarized-Dark` chosen: the choice kept.
+  Updates from tags v0.7.0-linux.1 to linux.6 also kept the chosen theme.
+- Through linux.8 (from linux.7, `Solarized-Dark` chosen): linux.8 switched to
+  `PA-Advanced-Night`, and linux.9 does not switch back.
+- Timings of drawing Settings > Look in a separate Herdr App 0.1.21 window (X11,
+  Xephyr, 38 themes): median 44–48 ms, maximum 90 ms, against Herdr's limit of
+  50 ms. With `layouts()` called only once: median 17–25 ms, maximum 33 ms.
+- Not checked: Wayland, macOS, Windows.
+
 ## Release v0.7.0-linux.8 (2026-12-24)
 
 On Linux (Python 3.12.3, Node.js v26.8.1).
