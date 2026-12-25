@@ -6,6 +6,10 @@ committed; the release moves it under the new version.
 
 ## Unreleased
 
+### Added
+
+- Right-click a project in the PROJECTS sidebar and choose "Agent roles…" to change its roles, models and effort without opening a project or tab. The dialog follows external changes to `roles.json` and saves only the agents you edited.
+
 ### Fixed
 
 - Pressing Start in AFK Mode again continues the open AFK session in that project tab instead of opening a second tab.

@@ -27,6 +27,7 @@ import Tabs from "./file-tabs.js";
 import NewMenu from "./file-new-menu.js";
 import TabMenu from "./file-tab-menu.js";
 import SubAgentMenu from "./sub-menu.js";
+import ProjectMenu from "./project-menu.js";
 import { SessionMenu, RenameSession, getSessionCustomName } from "./session-rename.js";
 import { tabLeadPane, manualTabName } from "./session-names.js";
 import { Issues } from "./issues.js";
@@ -306,7 +307,7 @@ class Zoo {
   }
 }
 
-const ROLES = { afk: AfkMenu, tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, tasks: Tasks, pane: PaneHead, status: Status, limits: LimitsView };
+const ROLES = { afk: AfkMenu, tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, "project-menu": ProjectMenu, "project-roles": OpenProject, "session-menu": SessionMenu, "rename-session": RenameSession, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, tasks: Tasks, pane: PaneHead, status: Status, limits: LimitsView };
 
 let filesAgentsOwner = null;
 
