@@ -86,6 +86,7 @@ const OpenProjectView=openerModule.namespace.default;
 const openProjectRender=OpenProjectView.prototype.render;
 OpenProjectView.prototype.render=function(...args){rendering=true;try{return openProjectRender.apply(this,args);}finally{rendering=false;}};
 const subMenuModule=await load(path.join(root,'mods/prodsovet/sub-menu.js'));await subMenuModule.evaluate();
+const projectMenuModule=await load(path.join(root,'mods/prodsovet/project-menu.js'));await projectMenuModule.evaluate();
 const tabMenuModule=await load(path.join(root,'mods/prodsovet/file-tab-menu.js'));await tabMenuModule.evaluate();
 const renameModule=await load(path.join(root,'mods/prodsovet/session-rename.js'));await renameModule.evaluate();
 const contextModule=await load(path.join(root,'mods/prodsovet/project-context.js'));await contextModule.evaluate();
@@ -3204,6 +3205,135 @@ try {
      rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();
      pr=savedProps;knownAgentsFixture=savedKnown;machineList=savedMachines;calls.length=0;
    }
+ });
+
+ await test('HPS-A81: project menu opens for the clicked project with old items plus roles, remote has no roles',async()=>{
+   const savedProps=pr,savedSpaces=sp;
+   const localPending=[];
+   const localCx={notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn:(fn)=>{let done=false;const p=Promise.resolve().then(()=>fn(localCx)).finally(()=>{done=true;});localPending.push(p);return {cancel(){done=true;},is_done:()=>done}}};
+   const flushLocal=async()=>{while(localPending.length)await Promise.all(localPending.splice(0));};
+   pr={role:'projects'};tree=owner.render(cx);
+   calls.length=0;byId(tree,pid).events.on_mouse_down_right({},cx);
+   const ov=calls.find(c=>c.overlay)?.overlay;
+   assert.equal(ov?.props?.role,'project-menu');assert.equal(ov?.props?.space,'main');
+   pr={...ov.props,overlay:'pm'};
+   const menuView=new projectMenuModule.namespace.default();menuView.init({},localCx);await flushLocal();
+   let ui=menuView.render();
+   for(const id of ['roles','rename','worktree-new','worktree-open','close']) assert.ok(byId(ui,`project-menu-${id}`),`missing ${id}`);
+   assert.equal(byId(ui,'project-menu-worktree-remove'),undefined);
+   assert.ok(text(byId(ui,'project-menu-roles')).includes('Роли агентов'));
+   pr={role:'project-menu',space:'wt',overlay:'pm2'};
+   const linkedMenu=new projectMenuModule.namespace.default();linkedMenu.init({},localCx);await flushLocal();ui=linkedMenu.render();
+   assert.ok(byId(ui,'project-menu-worktree-remove'));assert.ok(byId(ui,'project-menu-worktree-open'));
+   calls.length=0;byId(ui,'project-menu-worktree-open').events.on_click({},localCx);
+   assert.deepEqual(plain(calls),[{close:'pm2'},{overlay:{mod:'worktree',kind:'dialog',width:560,height:480,props:{space:'wt',action:'open'}}}]);
+   calls.length=0;byId(ui,'project-menu-rename').events.on_click({},localCx);
+   assert.deepEqual(plain(calls),[{close:'pm2'},{name:'space.rename',args:{id:'wt'}}]);
+   calls.length=0;byId(ui,'project-menu-roles').events.on_click({},localCx);
+   assert.equal(calls[0].close,'pm2');assert.equal(calls[1].overlay.props.role,'project-roles');
+   assert.equal(calls[1].overlay.props.path,linked.root);assert.equal(calls[1].overlay.props.name,'feature');
+   calls.length=0;byId(ui,'project-menu').events.on_key_down({key:'escape'},localCx);assert.deepEqual(plain(calls),[{close:'pm2'}]);
+   calls.length=0;byId(ui,'project-menu').events.on_key_down({key:'down'},localCx);assert.equal(linkedMenu.at,1);
+   byId(linkedMenu.render(),'project-menu').events.on_key_down({key:'enter'},localCx);
+   assert.ok(calls.some(c=>c.name==='space.rename'));
+   sp=[...savedSpaces,{id:'rem',name:'remote',machine:'server',folder:'/srv/other',tabs:[]}];
+   execFixture=async(cmd,args)=>cmd==='git'?{code:0,stdout:args.includes('--show-toplevel')?'/srv/other':args.includes('--git-common-dir')?'/srv/other/.git':'false',stderr:''}:{code:1,stdout:'',stderr:'unavailable'};
+   pr={role:'project-menu',space:'rem',overlay:'pm3'};
+   const remote=new projectMenuModule.namespace.default();remote.init({},localCx);await flushLocal();ui=remote.render();
+   assert.equal(byId(ui,'project-menu-roles'),undefined);assert.ok(byId(ui,'project-menu-rename'));assert.ok(byId(ui,'project-menu-close'));assert.ok(byId(ui,'project-menu-worktree-new'));
+   execFixture=null;sp=savedSpaces;pr=savedProps;calls.length=0;
+ });
+
+ await test('HPS-A81: roles dialog shows saved roles and saves only edited agents without creating a space',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedKnown=knownAgentsFixture;
+   const localPending=[];
+   const localCx={notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn:(fn)=>{let done=false;const p=Promise.resolve().then(()=>fn(localCx)).finally(()=>{done=true;});localPending.push(p);return {cancel(){done=true;},is_done:()=>done}}};
+   const flushLocal=async()=>{while(localPending.length)await Promise.all(localPending.splice(0));};
+   const dir=fs.realpathSync(repo);
+   knownAgentsFixture=()=>[{key:'claude',name:'Claude',run:['claude'],installed:true},{key:'codex',name:'Codex',run:['codex'],installed:true},{key:'hermes',name:'Hermes',run:['hermes'],installed:true}];
+   rolesDisk.set(rolesJsonPath(),JSON.stringify({version:2,defaults:{pi:'helper'},projects:{[dir]:{
+     claude:{roles:['orchestrator'],models:{orchestrator:{model:'claude-opus-5-6',effort:'high'}}},
+     codex:'helper',hermes:'reviewer',
+   }}})+'\n');
+   try {
+     pr={role:'project-roles',path:dir,name:'project',overlay:'roles1'};
+     const d=new openerModule.namespace.default();d.init({},localCx);await flushLocal();
+     let ui=d.render();
+     assert.ok(text(byId(ui,'project-roles')).includes('РОЛИ · project'));
+     for(const type of ['claude','codex','hermes']) assert.ok(byId(ui,`open-project-role-${type}`));
+     assert.equal(byId(ui,'project-roles-save').events.on_click,undefined);
+     assert.ok(text(ui).includes('Уже запущенные агенты возьмут новую роль со следующей задачи, модель — при следующем запуске'));
+     for(const id of ['project-machine-local','project-agent-claude','open-project-skills','project-open','project-browse']) assert.equal(byId(ui,id),undefined);
+     byId(d.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     byId(d.render(),'open-project-role-codex-helper').events.on_click({},localCx);
+     byId(d.render(),'open-project-role-codex-reviewer').events.on_click({},localCx);
+     calls.length=0;byId(d.render(),'project-roles-save').events.on_click({},localCx);await flushLocal();
+     assert.ok(calls.some(c=>c.close==='roles1'));
+     assert.equal(calls.some(c=>c.name==='space.new'||c.name==='space.select'),false);
+     const saved=JSON.parse(rolesDisk.get(rolesJsonPath()));
+     assert.deepEqual(saved.projects[dir].claude,{roles:['orchestrator','helper'],models:{orchestrator:{model:'claude-opus-5-6',effort:'high'}}});
+     assert.equal(saved.projects[dir].codex,'reviewer');assert.equal(saved.projects[dir].hermes,'reviewer');assert.equal(saved.defaults.pi,'helper');
+     d.close();
+     rolesFailWrite=true;
+     pr={role:'project-roles',path:dir,name:'project',overlay:'roles2'};
+     const dErr=new openerModule.namespace.default();dErr.init({},localCx);await flushLocal();
+     byId(dErr.render(),'open-project-role-codex-helper').events.on_click({},localCx);
+     calls.length=0;byId(dErr.render(),'project-roles-save').events.on_click({},localCx);await flushLocal();
+     rolesFailWrite=false;
+     assert.ok(dErr.error);assert.ok(byId(dErr.render(),'project-roles-error'));
+     assert.equal(calls.some(c=>'close' in c||c.name==='space.new'||c.name==='space.select'),false);
+     dErr.close();
+   } finally {rolesFailWrite=false;rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();pr=savedProps;knownAgentsFixture=savedKnown;calls.length=0;}
+ });
+
+ await test('HPS-A81: external roles.json change shows in open roles dialog, unsaved edits stay and both survive Save',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedKnown=knownAgentsFixture;
+   const localPending=[],timers=[];
+   const localCx={notify(){},stop_propagation(){},timer:{every(ms,fn){const t={ms,fn,cancelled:false};timers.push(t);return {cancel(){t.cancelled=true;}};},after(){}},focus_handle:()=>({focus(){}}),spawn:(fn)=>{let done=false;const p=Promise.resolve().then(()=>fn(localCx)).finally(()=>{done=true;});localPending.push(p);return {cancel(){done=true;},is_done:()=>done}}};
+   const flushLocal=async()=>{while(localPending.length)await Promise.all(localPending.splice(0));};
+   const dir=fs.realpathSync(repo);
+   knownAgentsFixture=()=>[{key:'claude',name:'Claude',run:['claude'],installed:true},{key:'codex',name:'Codex',run:['codex'],installed:true}];
+   rolesDisk.set(rolesJsonPath(),JSON.stringify({version:2,defaults:{},projects:{[dir]:{claude:'orchestrator',codex:'helper'}}})+'\n');
+   try {
+     pr={role:'project-roles',path:dir,name:'project',overlay:'roles3'};
+     const d=new openerModule.namespace.default();d.init({},localCx);await flushLocal();
+     const timer=timers.find(t=>t.ms===2000);assert.ok(timer);
+     byId(d.render(),'open-project-role-claude-helper').events.on_click({},localCx);
+     rolesDisk.set(rolesJsonPath(),JSON.stringify({version:2,defaults:{},projects:{[dir]:{claude:'reviewer',codex:'reviewer',hermes:'helper'}}})+'\n');
+     await d.pollRoles(localCx);await flushLocal();
+     assert.deepEqual(plain(d.roleDraft.get('claude').roles),['orchestrator','helper']);
+     assert.deepEqual(plain(d.roleDraft.get('codex').roles),['reviewer']);
+     assert.deepEqual(plain(d.roleDraft.get('hermes')?.roles),['helper']);
+     assert.ok(byId(d.render(),'open-project-role-hermes'));
+     calls.length=0;byId(d.render(),'project-roles-save').events.on_click({},localCx);await flushLocal();
+     const saved=JSON.parse(rolesDisk.get(rolesJsonPath()));
+     assert.deepEqual(saved.projects[dir].claude,{roles:['orchestrator','helper']});
+     assert.equal(saved.projects[dir].codex,'reviewer');assert.equal(saved.projects[dir].hermes,'helper');
+     d.close();assert.equal(timer.cancelled,true);
+   } finally {rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();pr=savedProps;knownAgentsFixture=savedKnown;calls.length=0;}
+ });
+
+ await test('HPS-A81: normal OPEN PROJECT still saves roles and opens the project',async()=>{
+   rolesStorageOn=true;rolesDisk.clear();rolesSvc.resetCache();
+   const savedProps=pr,savedKnown=knownAgentsFixture;
+   const localPending=[];
+   const localCx={notify(){},stop_propagation(){},timer:{every(){},after(){}},focus_handle:()=>({focus(){}}),spawn:(fn)=>{let done=false;const p=Promise.resolve().then(()=>fn(localCx)).finally(()=>{done=true;});localPending.push(p);return {cancel(){done=true;},is_done:()=>done}}};
+   const flushLocal=async()=>{while(localPending.length)await Promise.all(localPending.splice(0));};
+   const dir=path.join(temp,'a81-open');fs.mkdirSync(dir);
+   knownAgentsFixture=()=>[{key:'codex',name:'Codex',run:['codex'],installed:true}];
+   rolesDisk.set(rolesJsonPath(),JSON.stringify({version:2,defaults:{},projects:{}})+'\n');
+   try {
+     pr={role:'open-project'};
+     const d=new openerModule.namespace.default();d.init({},localCx);await flushLocal();
+     byId(d.render(),'open-project-role-codex-reviewer').events.on_click({},localCx);
+     d.path=dir;calls.length=0;d.submit(localCx);await flushLocal();
+     assert.ok(!d.error,d.error);
+     assert.equal(JSON.parse(rolesDisk.get(rolesJsonPath())).projects[fs.realpathSync(dir)].codex,'reviewer');
+     assert.ok(calls.some(c=>c.name==='space.new'));
+     d.close();
+   } finally {rolesStorageOn=false;rolesDisk.clear();rolesSvc.resetCache();pr=savedProps;knownAgentsFixture=savedKnown;calls.length=0;}
  });
 
  console.log(`${n} project tree tests passed`);

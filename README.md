@@ -193,6 +193,8 @@ and the next task uses the new role. The file covers the task protocol
 writes code, short reviews (diff only, checks once per round, up to 4 rounds, a fresh
 reviewer session per task), usage limits and cleanup.
 
+Right-click a project row in `PROJECTS` and choose "Agent roles…" to edit that project's roles, models and effort in the same editor without opening a project or tab.
+
 `roles.json` format version 2 lets one agent hold several roles in the same project
 and attach a model and effort level to each role: an entry is a role string, `null`
 (no role in this project) or an object `{ "roles": ["orchestrator", "helper"],

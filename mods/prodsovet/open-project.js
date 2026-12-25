@@ -37,7 +37,13 @@ function cloneModels(models) {
 
 export default class OpenProject extends View {
   init(_props, cx) {
-    this.on = null; this.path = ""; this.choice = "terminal"; this.agents = []; this.busy = false;
+    const p = props() ?? {};
+    this.rolesOnly = p.role === "project-roles";
+    this.rolesName = p.name ?? "";
+    this.rolesHome = false;
+    this.projectResolving = this.rolesOnly;
+    this.rolesTimer = null;
+    this.on = null; this.path = this.rolesOnly ? String(p.path ?? "") : ""; this.choice = "terminal"; this.agents = []; this.busy = false;
     this.roleDraft = new Map();
     this.projectDrafts = new Map();
     this.pendingDrafts = new Map();
@@ -65,6 +71,7 @@ export default class OpenProject extends View {
     this.handle = cx.focus_handle(); this.handle.focus();
     roles.register(cx);
     this.rolesReady = roles.refresh(cx, { force: true });
+    if (this.rolesOnly) this.rolesTimer = cx.timer.every(2000, timerCx => { this.pollRoles(timerCx); });
     cx.spawn(async cx => {
       await this.rolesReady;
       if (this.closed || this.on) return;
@@ -72,8 +79,18 @@ export default class OpenProject extends View {
       this.syncProjectRoles(cx);
     });
     this.loadAgents(cx);
-    this.loadHome(cx);
-    cx.timer.after(100, () => this.input.focus());
+    if (!this.rolesOnly) {
+      this.loadHome(cx);
+      cx.timer.after(100, () => this.input.focus());
+    }
+  }
+
+  async pollRoles(cx) {
+    if (this.closed || roles.disabled) return;
+    await roles.refresh(cx, { force: true });
+    if (this.closed) return;
+    this.rebuildActiveDrafts();
+    cx.notify();
   }
 
   // The chosen machine's home folder is the default, so Open works at once;
@@ -188,6 +205,7 @@ export default class OpenProject extends View {
   }
 
   applyLoadedProject(key, cx) {
+    if (this.rolesOnly) this.projectResolving = false;
     if (this.loadedProjectKey === key) return;
     const wasUndetermined = this.loadedProjectKey == null;
     this.loadedProjectKey = key;
@@ -340,8 +358,9 @@ export default class OpenProject extends View {
   syncProjectRoles(cx) {
     const request = this.pathRequest = (this.pathRequest ?? 0) + 1;
     const doRoles = roles.loaded && !roles.disabled;
-    const doSkills = !this.skillsDisabled();
+    const doSkills = !this.rolesOnly && !this.skillsDisabled();
     if (this.closed || this.on || (!doRoles && !doSkills)) return;
+    if (this.rolesOnly) { this.projectResolving = true; this.rolesHome = false; }
     const raw = this.path.trim();
     if (!raw || !isAbsolute(raw)) {
       if (doRoles) this.applyLoadedProject(null, cx);
@@ -376,7 +395,10 @@ export default class OpenProject extends View {
         const physHome = await roles.physicalHome();
         if (this.closed || this.on || this.pathRequest !== request) return;
         if (!physHome || R.isHomePath(cwd, physHome)) {
-          if (doRoles) this.applyLoadedProject(null, cx);
+          if (doRoles) {
+            if (this.rolesOnly) this.rolesHome = Boolean(physHome && R.isHomePath(cwd, physHome));
+            this.applyLoadedProject(null, cx);
+          }
           if (doSkills) {
             this.skillResolving = false;
             this.skillRequest = (this.skillRequest ?? 0) + 1;
@@ -388,6 +410,7 @@ export default class OpenProject extends View {
         if (this.closed || this.on || this.pathRequest !== request) return;
         if (doRoles) {
           const key = R.projectKey({ cwd, home: physHome, on: null, meta });
+          if (this.rolesOnly) { this.rolesCwd = cwd; this.rolesMeta = meta; }
           this.applyLoadedProject(key, cx);
         }
         if (doSkills) {
@@ -651,7 +674,7 @@ export default class OpenProject extends View {
     return { model, effort, label: effort ? `${sessionName} · ${model} · ${effort}` : `${sessionName} · ${model}` };
   }
 
-  close() { this.closed = true; roles.detach(this.rolesCx); }
+  close() { this.closed = true; this.rolesTimer?.cancel?.(); roles.detach(this.rolesCx); }
 
   handlePathChange(cx) {
     this.path = this.input.value();
@@ -678,6 +701,72 @@ export default class OpenProject extends View {
     });
   }
 
+  async saveRoleDrafts(cx, { on, cwd, meta, agent = null, projectKey }) {
+    if (on || roles.disabled) return { effectiveRoles: roles.data, physHome: null, resolvedKey: null };
+    if (agent) {
+      await (this.rolesReady ?? roles.refresh(cx));
+      if (this.closed) return null;
+    }
+    const out = { effectiveRoles: roles.data, physHome: null, resolvedKey: null };
+    const hasPending = this.loadedProjectKey == null && [...this.pendingDrafts.entries()].some(([t, e]) => !this.defaultDrafts.has(t) && (e.none || e.roles.length > 0));
+    const needsProjectKey = hasPending || Boolean(agent) || projectKey !== undefined;
+    // Validate defaults and pending drafts before checking project root / HOME.
+    const preDefault = this.plannedRoleOps(null, roles.data, { strict: true });
+    let targetProjectKey = projectKey ?? null;
+    if (projectKey === undefined && (needsProjectKey || this.projectDrafts.size > 0)) {
+      out.physHome = await roles.physicalHome().catch(() => null);
+      out.resolvedKey = out.physHome ? R.projectKey({ cwd, home: out.physHome, on, meta }) : null;
+      targetProjectKey = out.resolvedKey;
+    }
+    const planned = this.plannedRoleOps(targetProjectKey, roles.data, { strict: true });
+    const hasNonDeleteProjectDraft = Boolean(
+      (targetProjectKey && [...(this.projectDrafts.get(targetProjectKey)?.entries() ?? [])].some(([t, e]) => !this.defaultDrafts.has(t) && e !== null && (e.none || e.roles.length > 0)))
+      || hasPending,
+    );
+    if (!targetProjectKey && hasNonDeleteProjectDraft) {
+      const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
+      if (out.physHome && (R.isHomePath(cwd, out.physHome) || R.isHomePath(metaRoot, out.physHome))) {
+        throw Error(L("Home folder cannot have project-specific roles; check 'Default' instead.", "Для домашней папки нельзя задать роль только для проекта — отметь «По умолчанию»."));
+      }
+      throw Error(L("Could not determine project root for saving roles.", "Не удалось определить корень проекта для сохранения ролей."));
+    }
+    const ops = targetProjectKey ? [...planned.defaultOps, ...planned.projectOps] : preDefault.defaultOps;
+    if (ops.length > 0) {
+      if (this.closed) return null;
+      const committed = await roles.commit(ops, cx);
+      if (committed && typeof committed === "object") out.effectiveRoles = committed;
+    }
+    return out;
+  }
+
+  hasRoleChanges(key) {
+    const bad = [...this.roleDraft.values()].some(d => Object.values(d?.models ?? {}).some(m => (m?.model && !R.isValidModel(m.model)) || (m?.effort && !R.isValidEffort(m.effort))));
+    if (bad) return true;
+    const { defaultOps, projectOps } = this.plannedRoleOps(key, roles.data, { strict: false });
+    const ops = [...defaultOps, ...projectOps];
+    return ops.length > 0 && R.serializeRoles(R.applyOperations(roles.data, ops)) !== R.serializeRoles(roles.data);
+  }
+
+  rolesEditable() {
+    return !this.busy && !this.projectResolving && !this.rolesHome && this.loadedProjectKey != null
+      && roles.loaded && !roles.disabled && !roles.readOnly;
+  }
+
+  saveRolesOnly(cx) {
+    if (this.closed || !this.rolesEditable() || !this.hasRoleChanges(this.loadedProjectKey)) return;
+    this.busy = true; this.error = ""; cx.notify();
+    cx.spawn(async cx => {
+      try {
+        await (this.rolesReady ?? roles.refresh(cx));
+        if (this.closed) return;
+        const saved = await this.saveRoleDrafts(cx, { on: null, cwd: this.rolesCwd, meta: this.rolesMeta, projectKey: this.loadedProjectKey });
+        if (!saved || this.closed) return;
+        closeOverlay(props().overlay);
+      } catch (e) { this.error = String(e?.message ?? e); }
+      this.busy = false; cx.notify();
+    });
+  }
+
   submit(cx) {
     if (this.busy || this.picking || this.closed || (this.loading && this.choice !== "terminal")) return;
     const path = this.path.trim(), on = this.on;
@@ -700,43 +789,10 @@ export default class OpenProject extends View {
         const meta = await inspectCheckout(exec, cwd, on);
         const folder = meta.root || cwd;
         const opened = tabFolder(cwd, meta.root);
-        if (!on && agent && !roles.disabled) {
-          await (this.rolesReady ?? roles.refresh(cx));
-          if (this.closed) return;
-        }
-        let effectiveRoles = roles.data;
-        let physHome = null;
-        let resolvedKey = null;
-        if (!on && !roles.disabled) {
-          const hasPending = this.loadedProjectKey == null && [...this.pendingDrafts.entries()].some(([t, e]) => !this.defaultDrafts.has(t) && (e.none || e.roles.length > 0));
-          const needsProjectKey = hasPending || Boolean(agent);
-          // Validate defaults and pending drafts before checking project root / HOME.
-          const preDefault = this.plannedRoleOps(null, roles.data, { strict: true });
-          let targetProjectKey = null;
-          if (needsProjectKey || this.projectDrafts.size > 0) {
-            physHome = await roles.physicalHome().catch(() => null);
-            resolvedKey = physHome ? R.projectKey({ cwd, home: physHome, on, meta }) : null;
-            targetProjectKey = resolvedKey;
-          }
-          const planned = this.plannedRoleOps(targetProjectKey, roles.data, { strict: true });
-          const hasNonDeleteProjectDraft = Boolean(
-            (targetProjectKey && [...(this.projectDrafts.get(targetProjectKey)?.entries() ?? [])].some(([t, e]) => !this.defaultDrafts.has(t) && e !== null && (e.none || e.roles.length > 0)))
-            || hasPending,
-          );
-          if (!targetProjectKey && hasNonDeleteProjectDraft) {
-            const metaRoot = meta?.main || R.stripTrailingDotGit(meta?.repo) || meta?.root;
-            if (physHome && (R.isHomePath(cwd, physHome) || R.isHomePath(metaRoot, physHome))) {
-              throw Error(L("Home folder cannot have project-specific roles; check 'Default' instead.", "Для домашней папки нельзя задать роль только для проекта — отметь «По умолчанию»."));
-            }
-            throw Error(L("Could not determine project root for saving roles.", "Не удалось определить корень проекта для сохранения ролей."));
-          }
-          const ops = targetProjectKey ? [...planned.defaultOps, ...planned.projectOps] : preDefault.defaultOps;
-          if (ops.length > 0) {
-            if (this.closed) return;
-            const committed = await roles.commit(ops, cx);
-            if (committed && typeof committed === "object") effectiveRoles = committed;
-          }
-        }
+        const savedRoles = await this.saveRoleDrafts(cx, { on, cwd, meta, agent });
+        if (!savedRoles) return;
+        let { effectiveRoles, physHome, resolvedKey } = savedRoles;
+        if (this.closed) return;
         if (!on && !this.skillsDisabled()) {
           const skillChanges = this.getSkillChanges(folder);
           if (Object.keys(skillChanges).length > 0) {
@@ -845,7 +901,8 @@ export default class OpenProject extends View {
       seen.add(type);
       out.push({ type, name: a.name || type, program: a });
     }
-    for (const type of Object.keys(roles.data?.defaults ?? {})) {
+    const extra = this.rolesOnly && this.loadedProjectKey != null ? Object.keys(roles.data?.projects?.[this.loadedProjectKey] ?? {}) : [];
+    for (const type of [...Object.keys(roles.data?.defaults ?? {}), ...extra]) {
       if (seen.has(type)) continue;
       seen.add(type);
       out.push({ type, name: type, program: { key: type } });
@@ -1018,8 +1075,44 @@ export default class OpenProject extends View {
     return { header, body };
   }
 
+  rolesSection(t, items, canEdit) {
+    const rolesNotice = roles.errorMessage || roles.rulesError;
+    return v_flex().id("open-project-roles").gap(5)
+      .when(Boolean(rolesNotice), el => el.child(div().px(8).py(5).rounded(radius(6)).border_1().border_color(alpha(t.blocked, "50")).bg(alpha(t.blocked, "14")).text_size(11).text_color(t.blocked).child(rolesNotice)))
+      .when(!roles.loaded && !roles.disabled, el => el.child(div().px(4).text_size(11).text_color(t.dim).child(L("Loading roles…", "Загружаю роли…"))))
+      .when(items.length > 0, el => el.children(items.map(entry => this.roleRow(t, entry, canEdit))))
+      .when(items.length === 0, el => el.child(div().px(4).text_size(11).text_color(t.dim)
+        .child(this.loading ? L("Loading agents…", "Загружаю агентов…") : L("No installed agents found.", "Установленные агенты не найдены."))));
+  }
+
+  renderRolesOnly(t, p) {
+    const idle = !this.busy;
+    const canEdit = this.rolesEditable();
+    const canSave = canEdit && this.hasRoleChanges(this.loadedProjectKey);
+    return v_flex().id("project-roles").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_color(t.foreground)
+      .on_key_down((e, cx) => { if (e.key === "escape" && idle) { closeOverlay(p.overlay); cx.stop_propagation(); } })
+      .child(h_flex().h(46).flex_none().px(20).items_center().border_b(1).border_color(t.border)
+        .child(glitchy(() => div().font_family(mono()).text_size(fontSize("files.body")).font_weight(appearance().weights.semibold), `${L("ROLES", "РОЛИ")} · ${this.rolesName}`, t, { at: 30, length: 200 }))
+        .child(div().flex_1())
+        .child(div().id("project-esc").cursor_pointer().on_click(() => { if (idle) closeOverlay(p.overlay); }).child(kbd(t, "Esc"))))
+      .child(v_flex().id("project-roles-body").flex_1().min_h(0).px(20).pt(16).pb(16).gap(10).overflow_y_scrollbar()
+        .when(this.rolesHome, el => el.child(div().id("project-roles-home").px(4).text_size(11).text_color(t.dim)
+          .child(L("Home folder cannot have project-specific roles; check 'Default' instead.", "Для домашней папки нельзя задать роль только для проекта — отметь «По умолчанию»."))))
+        .when(!this.rolesHome, el => el.child(this.rolesSection(t, this.roleEntries(), canEdit)))
+        .child(div().id("project-roles-hint").text_size(11).text_color(t.dim)
+          .child(L("Already running agents take the new role at their next task; a model applies at the next start.", "Уже запущенные агенты возьмут новую роль со следующей задачи, модель — при следующем запуске.")))
+        .when(Boolean(this.error), el => el.child(h_flex().id("project-roles-error").gap(8).px(10).py(7).items_center().rounded(radius(6)).bg(alpha(t.blocked, "18")).border_1().border_color(alpha(t.blocked, "50"))
+          .child(div().size(6).flex_none().bg(t.blocked)).child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(this.error))))
+        .child(h_flex().justify_end().child(h_flex().id("project-roles-save").h(38).px(14).gap(7).flex_none().items_center().rounded(radius(6))
+          .bg(canSave ? t.solid : t.raised).text_color(canSave ? t.solid_foreground : t.dim)
+          .text_size(fontSize("agents.secondary")).font_weight(appearance().weights.semibold)
+          .when(canSave, el => el.cursor_pointer().hover(s => s.opacity(0.88)).on_click((_e, cx) => this.saveRolesOnly(cx)))
+          .child(this.busy ? L("Saving…", "Сохраняю…") : L("Save", "Сохранить")))));
+  }
+
   render() {
     const t = safeTheme(theme()), p = props();
+    if (this.rolesOnly) return this.renderRolesOnly(t, p);
     const idle = !this.busy && !this.picking;
     const choices = [{ name: null, layout: "ready" }, ...machines().filter(m => m.name)];
     const agent = this.agents.find(a => a.key === this.choice);
@@ -1030,14 +1123,8 @@ export default class OpenProject extends View {
 
     const local = !this.on;
     const roleItems = local ? this.roleEntries() : [];
-    const rolesNotice = roles.errorMessage || roles.rulesError;
     const canEditRoles = idle && roles.loaded && !roles.disabled && !roles.readOnly;
-    const rolesSection = v_flex().id("open-project-roles").gap(5)
-      .when(Boolean(rolesNotice), el => el.child(div().px(8).py(5).rounded(radius(6)).border_1().border_color(alpha(t.blocked, "50")).bg(alpha(t.blocked, "14")).text_size(11).text_color(t.blocked).child(rolesNotice)))
-      .when(!roles.loaded && !roles.disabled, el => el.child(div().px(4).text_size(11).text_color(t.dim).child(L("Loading roles…", "Загружаю роли…"))))
-      .when(roleItems.length > 0, el => el.children(roleItems.map(entry => this.roleRow(t, entry, canEditRoles))))
-      .when(roleItems.length === 0, el => el.child(div().px(4).text_size(11).text_color(t.dim)
-        .child(this.loading ? L("Loading agents…", "Загружаю агентов…") : L("No installed agents found.", "Установленные агенты не найдены."))));
+    const rolesSection = this.rolesSection(t, roleItems, canEditRoles);
     const browseLabel = this.picking ? L("Waiting…", "Жду…") : onMac() ? L("Finder…", "Finder…") : L("Choose…", "Выбрать…");
     const folder = v_flex().gap(6)
       .child(h_flex().gap(6).items_center()

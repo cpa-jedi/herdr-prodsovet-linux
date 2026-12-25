@@ -291,7 +291,7 @@ export class ProjectTree {
   }
 
   menu(space) {
-    openOverlay({ mod: "menu", kind: "popup", width: 200, height: 300, props: { tab: "space", target: { id: space.id } } });
+    openOverlay({ mod: "prodsovet", kind: "popup", width: 220, height: 300, props: { role: "project-menu", space: space.id } });
   }
 
   add(space) {
